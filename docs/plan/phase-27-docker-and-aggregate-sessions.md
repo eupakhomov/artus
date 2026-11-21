@@ -340,11 +340,20 @@ required (a real model would have been rejected unless it always sent `model` an
 the create endpoint demanded a branch for an aggregate; a child stopped by its aggregate's budget said `cost budget exhausted
 ($null)`.
 
+**UI slice (B4, partly) — built and checked in a real browser in both themes (2026-11-21):** create dialog Type "Aggregate" (Ecosystem
++ Children group — provider/model/effort/permissions —, repo-only rows hidden, bypass chip hidden, Create gated on name +
+ecosystem; created through the actual dialog against the real backend); store folding of `aggregate_plan` /
+`aggregate_task_changed` / `aggregate_summary` into `SessionView.aggregate` (6 tests, 197 frontend tests green); widget: aggregate
+chip, plan strip with live child cost, summary card (markdown), no Git/Changes/Visualize buttons or hotkeys; the plan prompt as a table
+(`PermissionCard`, **not seen rendering in a browser** — it needs a real permission request, which the scripted run bypassed; type-checked
+only). Found by running it: the widget polled `/changes` for the aggregate (409 on every poll) — now skipped. **Still missing from B4:**
+"close children too" on closing an aggregate, the template editor's session type, Slack mirroring of plan approval/summary, a tasks
+row for a plan before approval, the demo build's fixtures (none needed so far).
+
 **Not done yet (still planned):** decision 5a's publishing chain (`publishes` is rejected with an explanation until it exists —
 push + PR, awaiting merge, publish check, awaiting-version card); decision 5's nudge + automatic `HandoffService` handover for a
 child that goes idle without reporting; `open_child_prs` (B3); the `orchestration.max-children` setting (a constant `MAX_TASKS = 5`
-for now, `MAX_CHILDREN` untouched for 7.4); **all of B4** — create dialog/template type + "Children" group, plan card table with
-edit-before-allow, task strip, summary card, parent chip, "close children too", Slack mirroring; the aggregate's reflection scope
+for now, `MAX_CHILDREN` untouched for 7.4); the remaining B4 items listed above; the aggregate's reflection scope
 (it follows from `servicePath` = ecosystem root but is untested). Known gap: a child the *startup sweep* marks CRASHED
 (`backend_restart`) does not block its task — it is "interrupted" and resumable; the aggregate is not told.
 

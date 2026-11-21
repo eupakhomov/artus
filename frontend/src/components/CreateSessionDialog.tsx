@@ -49,6 +49,12 @@ export default function CreateSessionDialog({
   const [name, setName] = useState('');
   const [servicePath, setServicePath] = useState('');
   const [sessionType, setSessionType] = useState<SessionType>('development');
+  /** phase 27 track B: orchestrates child sessions across services — no repo, branch or worktree of its own */
+  const aggregate = sessionType === 'aggregate';
+  const [childProvider, setChildProvider] = useState('');
+  const [childModel, setChildModel] = useState('');
+  const [childEffort, setChildEffort] = useState('');
+  const [childPermission, setChildPermission] = useState('');
   const [branch, setBranch] = useState('');
   const branchRef = useRef<HTMLInputElement>(null);
   const [baseBranch, setBaseBranch] = useState('main');
@@ -366,18 +372,28 @@ export default function CreateSessionDialog({
       } else if (initialPrompt.trim()) {
         overrides['kickoffPrompt'] = initialPrompt.trim();
       }
+      if (aggregate) {
+        // defaults for the children it will plan; everything left empty falls back to this session's own settings
+        const childConfig: Record<string, unknown> = {};
+        if (childProvider) childConfig['provider'] = childProvider;
+        if (childModel) childConfig['model'] = childModel;
+        if (childEffort) childConfig['effort'] = childEffort;
+        if (childPermission) childConfig['permissionMode'] = childPermission;
+        if (Object.keys(childConfig).length > 0) overrides['childConfig'] = childConfig;
+      }
       if (advanced.trim()) Object.assign(overrides, JSON.parse(advanced) as Record<string, unknown>);
 
       const created = await api.createSession({
         name: name.trim() || (sessionType === 'review' ? `review: ${branch.trim()}` : branch.trim()),
-        branch: branch.trim(),
-        baseBranch,
-        repoPath: selectedRepoPath,
-        servicePath,
+        // an aggregate has no repo, branch or worktree (the backend fills the placeholders in)
+        branch: aggregate ? null : branch.trim(),
+        baseBranch: aggregate ? null : baseBranch,
+        repoPath: aggregate ? null : selectedRepoPath,
+        servicePath: aggregate ? null : servicePath,
         templateId: templateId || null,
         overrides,
         kickoffValues,
-        syncBaseBranch,
+        syncBaseBranch: aggregate ? false : syncBaseBranch,
         continuedFromId: continuedFromId || null,
         sessionType,
         prUrl: sessionType === 'review' ? prUrl : null,
@@ -400,27 +416,76 @@ export default function CreateSessionDialog({
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <h2>New Session</h2>
         <div className="form-grid">
-          <label>Service</label>
-          <select value={servicePath} onChange={(e) => setServicePath(e.target.value)}>
-            {(servicesInfo?.services ?? []).map((s) => (
-              <option key={s.path} value={s.path}>{s.name}{s.monorepo ? ' · monorepo' : ''}</option>
-            ))}
-          </select>
+          {!aggregate && (
+            <>
+              <label>Service</label>
+              <select value={servicePath} onChange={(e) => setServicePath(e.target.value)}>
+                {(servicesInfo?.services ?? []).map((s) => (
+                  <option key={s.path} value={s.path}>{s.name}{s.monorepo ? ' · monorepo' : ''}</option>
+                ))}
+              </select>
+            </>
+          )}
 
           <label>Type</label>
           <div className="chip-row full" style={{ gridColumn: '2 / -1' }}>
-            {(['development', 'review'] as SessionType[]).map((t) => (
+            {(['development', 'review', 'aggregate'] as SessionType[]).map((t) => (
               <span
                 key={t}
                 className={`chip clickable${sessionType === t ? ' selected' : ''}`}
-                title={t === 'review' ? 'review an existing PR/branch — commit/push/PR are disabled' : 'develop on a new branch'}
-                onClick={() => setSessionType(t)}
+                title={t === 'review' ? 'review an existing PR/branch — commit/push/PR are disabled'
+                  : t === 'aggregate' ? 'a task that spans several services: plans one child session per service, starts them in dependency order and summarizes — no code or branch of its own'
+                    : 'develop on a new branch'}
+                onClick={() => {
+                  setSessionType(t);
+                  if (t === 'aggregate' && permissionMode === 'bypassPermissions') setPermissionMode('acceptEdits');
+                }}
               >
-                {t === 'development' ? 'Development' : 'Review'}
+                {t === 'development' ? 'Development' : t === 'review' ? 'Review' : 'Aggregate'}
               </span>
             ))}
           </div>
 
+          {aggregate && (
+            <>
+              <label>Ecosystem</label>
+              <input
+                value={ecosystemPath}
+                onChange={(e) => setEcosystemPath(e.target.value)}
+                placeholder="required — the folder whose services this task spans"
+                title="the services it plans over live under this folder; it is attached read-only"
+              />
+              <label>Children</label>
+              <div style={{ color: 'var(--muted)', fontSize: 'calc(12.5px * var(--font-scale))' }}>
+                defaults for the child sessions it starts (this session's own provider and model are set below). Empty = same as this session.
+              </div>
+              <label>Child provider</label>
+              <select value={childProvider} onChange={(e) => { setChildProvider(e.target.value); setChildModel(''); }}>
+                <option value="">same as this session</option>
+                {providers.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}
+              </select>
+              <label>Child model</label>
+              <ModelSelect
+                value={childModel}
+                onChange={setChildModel}
+                capabilities={providers.find((p) => p.id === (childProvider || provider))?.capabilities ?? activeCapabilities}
+              />
+              <label>Child effort</label>
+              <select value={childEffort} onChange={(e) => setChildEffort(e.target.value)}>
+                <option value="">provider default</option>
+                {['low', 'medium', 'high', 'xhigh', 'max'].map((l) => <option key={l} value={l}>{l}</option>)}
+              </select>
+              <label>Child permissions</label>
+              <select value={childPermission} onChange={(e) => setChildPermission(e.target.value)}>
+                <option value="">same as this session</option>
+                <option value="default">ask for edits &amp; commands</option>
+                <option value="acceptEdits">accept edits</option>
+              </select>
+            </>
+          )}
+
+          {!aggregate && (
+          <>
           <label className="full" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <input type="checkbox" checked={syncBaseBranch} onChange={(e) => setSyncBaseBranch(e.target.checked)} />
             Update {baseBranch || 'base branch'} from origin before branching
@@ -506,6 +571,8 @@ export default function CreateSessionDialog({
             )}
           </div>
           {continuationError && <div className="error-text full" style={{ gridColumn: '2 / -1' }}>{continuationError}</div>}
+          </>
+          )}
 
           <label>Initial prompt</label>
           <textarea
@@ -513,7 +580,8 @@ export default function CreateSessionDialog({
             rows={2}
             value={initialPrompt}
             onChange={(e) => setInitialPrompt(e.target.value)}
-            placeholder="optional — overrides the template's kickoff prompt; filled in automatically by ticket import"
+            placeholder={aggregate ? 'the cross-service task — it plans one child session per service from this'
+              : "optional — overrides the template's kickoff prompt; filled in automatically by ticket import"}
           />
 
           <label>Provider</label>
@@ -537,7 +605,7 @@ export default function CreateSessionDialog({
 
           <label>Permissions</label>
           <div className="chip-row full" style={{ gridColumn: '2 / -1' }}>
-            {(activeCapabilities?.permissionModes ?? MODE_CYCLE).map((m) => (
+            {(activeCapabilities?.permissionModes ?? MODE_CYCLE).filter((m) => !(aggregate && m === 'bypassPermissions')).map((m) => (
               <span
                 key={m}
                 className={`chip clickable mode-${m}${permissionMode === m ? ' selected' : ''}`}
@@ -558,8 +626,9 @@ export default function CreateSessionDialog({
           <summary>Advanced options</summary>
           <div className="form-grid">
             <label>Name</label>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="defaults to branch name" />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={aggregate ? 'required — name this task' : 'defaults to branch name'} />
 
+            {!aggregate && (<>
             <label>Base branch</label>
             <select
               value={baseBranch}
@@ -570,6 +639,7 @@ export default function CreateSessionDialog({
               {(branches.length ? branches : ['main']).map((b) => <option key={b} value={b}>{b}</option>)}
               {sessionType === 'review' && !branches.includes(baseBranch) && <option value={baseBranch}>{baseBranch}</option>}
             </select>
+            </>)}
 
             <label>Template</label>
             <select value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
@@ -595,13 +665,14 @@ export default function CreateSessionDialog({
               {['low', 'medium', 'high', 'xhigh', 'max'].map((l) => <option key={l} value={l}>{l}</option>)}
             </select>
 
-            <label>Ecosystem</label>
+            {!aggregate && (<><label>Ecosystem</label>
             <input
               value={ecosystemPath}
               onChange={(e) => setEcosystemPath(e.target.value)}
               placeholder="read-only context folder; empty = no wider context"
               title="parent folder attached read-only so the agent can read sibling services; in a monorepo the session's own worktree is attached instead"
             />
+            </>)}
 
             <label>Reflection</label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 'normal' }}>
@@ -626,7 +697,7 @@ export default function CreateSessionDialog({
                   <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 'normal' }}>
                     <input type="checkbox" checked={dockerEnabled && dockerStatus.available} disabled={!dockerStatus.available}
                            onChange={(e) => setDockerEnabled(e.target.checked)} />
-                    run this session in a container — only the worktree is writable and the host home is not visible, so bypass mode stays contained
+                    {aggregate ? 'run it and the child sessions it starts in containers — ' : 'run this session in a container — '}only the worktree is writable and the host home is not visible, so bypass mode stays contained
                   </label>
                   {!dockerStatus.available && (
                     <div className="error-text">Docker is not available: {dockerStatus.error ?? 'no answer from the engine'}</div>
@@ -734,7 +805,7 @@ export default function CreateSessionDialog({
         {error && <div className="error-text" style={{ marginTop: 10 }}>{error}</div>}
         <div className="actions">
           <button onClick={onCancel}>Cancel</button>
-          <button className="primary" disabled={busy || !branch.trim()} onClick={() => void create()}>
+          <button className="primary" disabled={busy || (aggregate ? !name.trim() || !ecosystemPath.trim() : !branch.trim())} onClick={() => void create()}>
             {busy ? 'Creating…' : 'Create'}
           </button>
         </div>

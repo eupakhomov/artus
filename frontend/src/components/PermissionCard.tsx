@@ -10,6 +10,32 @@ export type PermissionResponse =
 
 type PermissionItem = Extract<TranscriptItem, { kind: 'permission' }>;
 
+const text = (v: unknown) => (typeof v === 'string' ? v : '');
+
+function PlanTable({ tasks }: { tasks: Record<string, unknown>[] }) {
+  return (
+    <table className="plan-table">
+      <thead><tr><th>Task</th><th>Service</th><th>Branch</th><th>After</th><th>Model</th><th>Prompt</th></tr></thead>
+      <tbody>
+        {tasks.map((t, i) => {
+          const deps = Array.isArray(t['dependsOn']) ? (t['dependsOn'] as unknown[]).map(String) : [];
+          const prompt = text(t['prompt']);
+          return (
+            <tr key={`${text(t['key'])}-${i}`}>
+              <td><b>{text(t['key'])}</b></td>
+              <td title={text(t['servicePath'])}>{text(t['servicePath']).split('/').filter(Boolean).pop()}</td>
+              <td>{text(t['branch'])}</td>
+              <td>{deps.length > 0 ? deps.join(', ') : 'starts now'}</td>
+              <td>{text(t['model']) || 'default'}</td>
+              <td className="prompt" title={prompt}>{prompt.length > 140 ? `${prompt.slice(0, 140)}…` : prompt}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
 export default function PermissionCard({
   item,
   onRespond,
@@ -47,6 +73,10 @@ export default function PermissionCard({
     );
   }
 
+  // phase 27 track B: an aggregate's plan, shown as a table (the JSON stays one Edit click away)
+  const planTasks = item.toolName.endsWith('plan_children') && Array.isArray(item.input['tasks'])
+    ? (item.input['tasks'] as Record<string, unknown>[]) : null;
+
   const bashCommand = item.toolName === 'Bash' && typeof item.input['command'] === 'string'
     ? (item.input['command'] as string)
     : null;
@@ -67,17 +97,30 @@ export default function PermissionCard({
   return (
     <div className={`perm-card${resolved ? ' resolved' : ''}`}>
       <div className="head">
-        {resolved
-          ? `${item.toolName} — ${item.decision === 'allow' ? 'approved' : 'denied'}`
-          : `Permission required: ${item.toolName}`}
+        {planTasks
+          ? (resolved ? `Plan — ${item.decision === 'allow' ? 'approved' : 'denied'}` : `Approve this plan: ${planTasks.length} child session${planTasks.length === 1 ? '' : 's'}`)
+          : resolved
+            ? `${item.toolName} — ${item.decision === 'allow' ? 'approved' : 'denied'}`
+            : `Permission required: ${item.toolName}`}
       </div>
+      {planTasks && !editing && (
+        <>
+          <PlanTable tasks={planTasks} />
+          {!resolved && (
+            <div className="t-text" style={{ color: 'var(--muted)', fontSize: 'calc(12px * var(--font-scale))' }}>
+              Approving starts every task without a dependency right away, as its own session on a new branch; the rest start when their
+              dependencies report done. Edit changes the plan before it is stored.
+            </div>
+          )}
+        </>
+      )}
       {editing ? (
         <textarea
           style={{ width: '100%', minHeight: 70, fontFamily: 'monospace' }}
           value={edited}
           onChange={(e) => setEdited(e.target.value)}
         />
-      ) : (
+      ) : planTasks ? null : (
         <pre>{bashCommand ?? JSON.stringify(item.input, null, 2)}</pre>
       )}
       {!resolved && (
@@ -89,7 +132,7 @@ export default function PermissionCard({
             </>
           ) : (
             <>
-              <button className="primary" onClick={() => onRespond({ behavior: 'allow' })}>Approve</button>
+              <button className="primary" onClick={() => onRespond({ behavior: 'allow' })}>{planTasks ? 'Approve plan & start' : 'Approve'}</button>
               <button onClick={startEdit}>Edit</button>
               <button className="danger" onClick={() => onRespond({ behavior: 'deny' })}>Deny</button>
             </>

@@ -4,7 +4,7 @@ export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermiss
 
 /** 'development' (default) — normal branch/PR workflow. 'review' — targets an existing PR/branch,
  * commit/push/PR are disabled (docs/plan/phase-15-review-sessions.md). */
-export type SessionType = 'development' | 'review';
+export type SessionType = 'development' | 'review' | 'aggregate';
 
 export type SessionState =
   | 'CREATING' | 'PROVISIONING' | 'STARTING' | 'IDLE' | 'RUNNING'

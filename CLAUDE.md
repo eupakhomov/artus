@@ -387,8 +387,13 @@ config — never copied via `configOverridesFrom`/`lastSessionConfig`, but `dupl
 template's own `sessionType` config key both carry it explicitly.
 
 **Aggregate sessions** (`sessionType: aggregate`; phase 27 track B, `docs/plan/phase-27-docker-and-aggregate-sessions.md`, V27;
-**backend only so far — no UI yet**, create via `POST /api/sessions` with `sessionType: "aggregate"`, `overrides.ecosystemPath` and
-optional `overrides.childConfig {provider, model, effort, permissionMode, templateId, tools}`; branch/baseBranch not needed): an
+create dialog → Type "Aggregate" (Ecosystem + a "Children" group; no service/branch/base/ticket rows, no bypass chip), or `POST
+/api/sessions` with `sessionType: "aggregate"`, `overrides.ecosystemPath` and optional `overrides.childConfig {provider, model,
+effort, permissionMode, templateId, tools}` — branch/baseBranch not needed; the widget shows an `aggregate` chip, **a plan strip**
+(one row per task: state dot, service · branch, "waiting on …", child cost, click opens the child; `store.SessionView.aggregate` is
+folded from `aggregate_plan`/`aggregate_task_changed`/`aggregate_summary`), the cross-service summary card, and no Git/Changes/Visualize
+(none of them is fetched either — an aggregate has no checkout); `plan_children`'s permission prompt renders as a table, Edit still
+edits the JSON; children show the existing parent chip and nest under it in the sidebar): an
 orchestrator with **no worktree** — cwd is a scratch dir `<worktree-root>/<id>/` (removed on close), `repoPath = "(aggregate)"`,
 `servicePath` = the ecosystem root (required). With Docker selected it runs in the same container isolation as its children
 (scratch dir rw, ecosystem ro, no git plumbing) and that choice is also its children's default (`session.child_config`) — it
@@ -409,7 +414,7 @@ contractChanges, openIssues, testStatus)`; `done` is **refused while its worktre
 is blocked/failed/crashed/closed-unreported (`ChildSessionEnded`) or when every task is done (once per plan; it then calls
 `record_summary`). `costBudgetUsd` on an aggregate is a **tree budget** (its own + all children; children have none). Not built yet:
 publishing chain (`publishes`), nudge/auto-handover for a silent child, `open_child_prs`, `orchestration.max-children` setting
-(constant 5), the whole UI.
+(constant 5), "close children too", the template editor's type, Slack mirroring of plan/summary.
 
 **Permission modes** (create dialog, or click the widget's mode chip to cycle at
 runtime): `default` (ask for edits & commands), `acceptEdits`, `plan`, and
