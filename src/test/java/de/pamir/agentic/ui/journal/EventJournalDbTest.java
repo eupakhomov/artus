@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * real batching/flush behaviour, not just the SQL text. Rolled back after each test.
  */
 @Tag("integration")
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Transactional
 class EventJournalDbTest {
 

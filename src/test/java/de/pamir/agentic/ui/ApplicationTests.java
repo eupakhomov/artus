@@ -10,7 +10,7 @@ import org.springframework.boot.test.context.SpringBootTest;
  * excludes it via {@code -DexcludedGroups=integration}.
  */
 @Tag("integration")
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ApplicationTests {
 
 	@Test

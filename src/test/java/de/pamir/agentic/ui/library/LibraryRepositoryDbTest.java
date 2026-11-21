@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * content; rolled back after each test.
  */
 @Tag("integration")
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Transactional
 class LibraryRepositoryDbTest {
 
