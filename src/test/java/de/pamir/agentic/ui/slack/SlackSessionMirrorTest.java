@@ -457,4 +457,19 @@ class SlackSessionMirrorTest {
 		String text = slack.of("post").stream().map(SlackSessionMirrorTest::textOf).reduce("", (a, b) -> a + "\n" + b);
 		assertThat(text).contains("Cross-service summary", "merge lib first").doesNotContain("<!here>");
 	}
+
+	@Test
+	void aTaskThatNeedsTheUserToMergeOrNameAVersionIsPosted_butProgressIsNot() throws Exception {
+		SessionEntity s = session("rollout");
+		emit(s, "state_changed", "{\"state\":\"CREATING\"}");
+		FakeSlack.await(() -> slack.of("post").size() == 1);
+		emit(s, "aggregate_task_changed", "{\"key\":\"lib\",\"state\":\"publishing\",\"summary\":\"merged\"}");
+		Thread.sleep(300);
+		assertThat(slack.of("post")).hasSize(1);
+
+		emit(s, "aggregate_task_changed", "{\"key\":\"lib\",\"state\":\"awaiting_version\",\"needsYou\":true,\"summary\":\"CI is green \\u2014 which version was published? <!channel>\"}");
+		FakeSlack.await(() -> slack.of("post").size() == 2);
+		String text = textOf(slack.of("post").get(1));
+		assertThat(text).contains("lib", "needs you", "which version was published").doesNotContain("<!channel>");
+	}
 }

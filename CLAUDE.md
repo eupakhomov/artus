@@ -422,8 +422,15 @@ children have none). Slack mirrors the plan approval (task list in the message, 
 `open_child_prs(title)` (NOT pre-approved — it pushes and posts to GitHub as the user; `AggregatePrService`) opens one PR per DONE child that has
 commits and no PR yet (`createPullRequest` + `attachPr`, so the CI poller tracks it), then rewrites every PR body with a "Related pull
 requests — merge in this order" list (dependencies first); re-runnable (existing PRs are kept, bodies refreshed), per-child failures are
-reported and never stop the others, and child-written text is defanged of `@mentions` (the PR is the user's). Not built yet: publishing
-chain (`publishes`). Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
+reported and never stop the others, and child-written text is defanged of `@mentions` (the PR is the user's). **Publish chain** (`publishes: true`
+on a task whose service publishes an artifact others consume; decision 5a): the child's `done` is not "done" — the backend pushes its branch
+and opens the PR (`pushing`), CI is watched by the 30 s tick (`awaiting_merge`; green → a "ready to merge" notice; failing → the child is
+asked to fix it and report again; **merging stays with the user, Artus never merges**), once merged the default branch's CI run for the merge
+commit is watched (`publishing`, `gh api …/commits/{sha}/check-runs`; failure or 30 min without a result → blocked; no run at all for 3 ticks →
+nothing to wait for), then `awaiting_version`: the strip asks "Published version of X?" (`POST /api/sessions/{id}/tasks/{key}/versions`,
+accepted from the moment the PR exists) — **done only when CI is green and every artifact has a version**, and only then do dependents start,
+with `published versions (use exactly these): …` in their prompt. All state is in the `aggregate_task` row (restart-safe, conditional
+`transition`/`finishIfRunning` updates); the child is told not to bump versions (CI does). Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
 the close dialog's checkbox, default on) closes the aggregate first (so its scheduler cannot start another child), then every open child
 with a clean worktree (`SessionService.closeChildren`, never commits/stashes/discards for you); a child that cannot be closed stays
 open and gets a `warning` in its own transcript (the aggregate's widget — and its dialog — are gone by then). 400 for a non-aggregate.

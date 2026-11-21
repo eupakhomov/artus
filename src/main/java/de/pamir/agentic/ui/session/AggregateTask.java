@@ -20,6 +20,14 @@ public record AggregateTask(UUID aggregateId, String key, String servicePath, St
 	public static final String RUNNING = "running";
 	/** The child reported {@code done}; its dependents may start. */
 	public static final String DONE = "done";
+	/** Publishing chain (a {@code publishes} task, decision 5a): the child reported done; the backend is pushing and opening its PR. */
+	public static final String PUSHING = "pushing";
+	/** The PR is open and its CI is watched; the user merges on GitHub (Artus never merges). */
+	public static final String AWAITING_MERGE = "awaiting_merge";
+	/** Merged; the default branch's CI run for the merge commit is being watched. */
+	public static final String PUBLISHING = "publishing";
+	/** CI is green but the user has not yet said which version was published. */
+	public static final String AWAITING_VERSION = "awaiting_version";
 	/** The child reported {@code blocked}, crashed or was closed unreported; dependents keep waiting. */
 	public static final String BLOCKED = "blocked";
 	/** The child reported {@code failed}; dependents keep waiting. */
@@ -27,6 +35,11 @@ public record AggregateTask(UUID aggregateId, String key, String servicePath, St
 
 	public AggregateTask {
 		dependsOn = dependsOn == null ? List.of() : List.copyOf(dependsOn);
+	}
+
+	/** Phase 27 decision 5a: states of a {@code publishes} task between "the child is done" and "its artifact is out". */
+	public boolean inPublishChain() {
+		return PUSHING.equals(state) || AWAITING_MERGE.equals(state) || PUBLISHING.equals(state) || AWAITING_VERSION.equals(state);
 	}
 
 	/** Only a task that has not started may be replaced by a plan amendment. */

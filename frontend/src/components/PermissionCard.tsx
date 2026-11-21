@@ -16,7 +16,7 @@ const text = (v: unknown) => (typeof v === 'string' ? v : '');
 function PlanTable({ tasks }: { tasks: Record<string, unknown>[] }) {
   return (
     <table className="plan-table">
-      <thead><tr><th>Task</th><th>Service</th><th>Branch</th><th>After</th><th>Model</th><th>Prompt</th></tr></thead>
+      <thead><tr><th>Task</th><th>Service</th><th>Branch</th><th>After</th><th>Model</th><th>Publishes</th><th>Prompt</th></tr></thead>
       <tbody>
         {tasks.map((t, i) => {
           const deps = Array.isArray(t['dependsOn']) ? (t['dependsOn'] as unknown[]).map(String) : [];
@@ -28,6 +28,9 @@ function PlanTable({ tasks }: { tasks: Record<string, unknown>[] }) {
               <td>{text(t['branch'])}</td>
               <td>{deps.length > 0 ? deps.join(', ') : 'starts now'}</td>
               <td>{text(t['model']) || 'default'}</td>
+              <td title="after its child is done: push, open a PR, wait for your merge and CI, then ask you for the version — only then do the tasks that depend on it start">
+                {t['publishes'] === true ? 'yes — waits for merge + version' : 'no'}
+              </td>
               <td className="prompt" title={prompt}>{prompt.length > 140 ? `${prompt.slice(0, 140)}…` : prompt}</td>
             </tr>
           );

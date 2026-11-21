@@ -372,8 +372,23 @@ the silent-child chase takes seconds to generate, and when it finished it uncond
 meanwhile with `blocked`. It is now a conditional update (`finishIfRunning`, one statement) and the finished brief is dropped when the
 task is no longer running (regression test reproduces the sequence).
 
-**Not done yet (still planned):** decision 5a's publishing chain (`publishes` is rejected with an explanation until it exists — push + PR,
-awaiting merge, publish check, awaiting-version card).
+**Publish chain (decision 5a, built 2026-11-21).** `publishes: true` is accepted; a `publishes` task's `done` report now starts `pushing` (the
+backend pushes and opens the PR — `AggregatePrService.openForTask`) → `awaiting_merge` (the 30 s tick asks `gh pr view`: CI green posts a
+"ready to merge" notice once; failing CI sends the child back to fix and re-report, its typed-in versions survive; closed-unmerged blocks) →
+`publishing` once merged (`GitOpsService.mergeCommitChecks`: failure or 30 minutes → blocked, no check run for 3 ticks → nothing to wait for,
+a transient gh error is retried) → `awaiting_version` → **done only when CI is green and every artifact has a version**. Versions can be
+entered from the moment the PR exists (`POST /api/sessions/{id}/tasks/{key}/versions`, validated). Strip: new states, an amber "needs the
+version" row with the PR link and one field per artifact; the plan card has a "Publishes" column; Slack posts `needsYou` events and marks
+publishing tasks in the plan approval. 29 new backend tests, 2 frontend. **Verified live (real app + Postgres):** `publishes` accepted; a
+real done report really pushed (branch in the bare remote) and `gh pr create` failed → `blocked` with the reason, dependent still waiting,
+aggregate woken; the conditional-transition SQL and `findInStates` via a task forced to `awaiting_version` — the prompt rendered, a bad
+version showed its 400 inline, `2.4.0` took the task to `done` and the dependent started with `published versions … orders-client 2.4.0`.
+**NOT verified against GitHub** (none here): `gh pr view` merge detection, `gh api …/check-runs`, a real merge — those paths are unit-tested
+with mocks and `summarizeCheckRuns` against hand-written GitHub payloads only. Endpoint is `…/versions` (plural: one entry per artifact), not
+the `…/version` this plan first wrote.
+
+**Nothing from decisions A and B is left unbuilt; open items are limited to what could not be verified without GitHub/Slack/a model credential
+(above) and a macOS/Codex-in-container spike (Track A).**
 
 **Review finding on slice 1, fixed and verified live: the aggregate must not be the unsandboxed link.** The first cut ran the
 aggregate on the host (only its Docker *choice* went to the children) while it consumes their reports — a compromised Docker child

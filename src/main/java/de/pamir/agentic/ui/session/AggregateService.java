@@ -1,6 +1,7 @@
 package de.pamir.agentic.ui.session;
 
 import de.pamir.agentic.ui.config.SettingsService;
+import de.pamir.agentic.ui.git.GitOpsService;
 import de.pamir.agentic.ui.git.GitWorktreeService;
 import de.pamir.agentic.ui.journal.JournalPublisher;
 import org.slf4j.Logger;
@@ -71,6 +72,10 @@ public class AggregateService {
 	private final OrchestrationSettingsService limits;
 	/** Null in unit tests built without it: a silent child then gets a plain "never reported" handover. */
 	private final HandoffService handoff;
+	/** Publish chain (decision 5a). Null in tests built without them: a {@code publishes} task then simply completes. */
+	private final GitOpsService gitOps;
+	private final AggregatePrService prs;
+	private java.util.function.Supplier<java.time.Instant> clock = java.time.Instant::now;
 	/** How many times each running child settled (went idle) without reporting: 1st = nudge, 2nd = automatic handover. */
 	private final Map<UUID, Integer> settles = new ConcurrentHashMap<>();
 	/** Runs the slow automatic handover off the child's session lock; replaced by a direct call in unit tests. */
@@ -92,10 +97,19 @@ public class AggregateService {
 		this(tasks, sessions, sessionService, worktrees, settings, journal, mapper, limits, null);
 	}
 
-	@org.springframework.beans.factory.annotation.Autowired
 	public AggregateService(AggregateTaskRepository tasks, SessionRepository sessions, SessionService sessionService,
 							GitWorktreeService worktrees, SettingsService settings, JournalPublisher journal,
 							ObjectMapper mapper, OrchestrationSettingsService limits, HandoffService handoff) {
+		this(tasks, sessions, sessionService, worktrees, settings, journal, mapper, limits, handoff, null, null);
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired
+	public AggregateService(AggregateTaskRepository tasks, SessionRepository sessions, SessionService sessionService,
+							GitWorktreeService worktrees, SettingsService settings, JournalPublisher journal,
+							ObjectMapper mapper, OrchestrationSettingsService limits, HandoffService handoff,
+							GitOpsService gitOps, AggregatePrService prs) {
+		this.gitOps = gitOps;
+		this.prs = prs;
 		this.handoff = handoff;
 		this.limits = limits;
 		this.tasks = tasks;
@@ -160,10 +174,6 @@ public class AggregateService {
 			}
 			if (t.prompt() == null || t.prompt().isBlank()) {
 				throw new IllegalArgumentException("task '" + t.key() + "': prompt is required");
-			}
-			if (t.publishes()) {
-				throw new IllegalArgumentException("task '" + t.key() + "': publishing tasks (publishes=true) are not "
-						+ "supported yet — leave it out and merge/publish that service yourself");
 			}
 		}
 		// the complete graph after this plan: every proposed task, plus started ones the proposal did not repeat
@@ -368,6 +378,11 @@ public class AggregateService {
 						.append(untrusted(dep.key(), describe(dep.handover())));
 			}
 		}
+		if (task.publishes()) {
+			sb.append("\n\nThis service PUBLISHES an artifact that other tasks consume. Its CI publishes it when the pull request is merged and "
+					+ "bumps the version itself — do NOT change any version number. List the published artifact names in report_result's "
+					+ "`artifacts`. After you report done, Artus pushes your branch, opens the pull request and waits for the user to merge it.");
+		}
 		sb.append("\n\nWhen you are done, COMMIT your work on this branch (report_result refuses status \"done\" with "
 				+ "uncommitted changes), then call report_result with your own sessionId (given in your system prompt) and: "
 				+ "status (done | blocked | failed), summary, contractChanges (public API/contract changes other services "
@@ -407,6 +422,13 @@ public class AggregateService {
 		if (handover.path("artifacts").isArray() && !handover.get("artifacts").isEmpty()) {
 			sb.append("\nartifacts: ").append(String.join(", ", handover.get("artifacts").valueStream().map(JsonNode::asText).toList()));
 		}
+		if (handover.path("versions").isObject() && !handover.get("versions").isEmpty()) {
+			sb.append("\npublished versions (use exactly these): ");
+			handover.get("versions").properties().forEach(e -> sb.append(e.getKey()).append(' ').append(e.getValue().asText()).append("; "));
+		}
+		if (handover.hasNonNull("prUrl")) {
+			sb.append("\npull request: ").append(handover.get("prUrl").asText());
+		}
 		return sb.toString();
 	}
 
@@ -418,6 +440,243 @@ public class AggregateService {
 		} catch (RuntimeException e) {
 			log.warn("aggregate scheduler tick failed: {}", e.getMessage());
 		}
+		publishTick();
+	}
+
+	// ------------------------------------------------------------------ publish chain (decision 5a)
+
+	private static final java.time.Duration PUBLISH_TIMEOUT = java.time.Duration.ofMinutes(30);
+	/** A repo whose merge commit never shows a check run is not waited for forever: 3 empty ticks = nothing to wait for. */
+	private static final int NO_CHECKS_TICKS = 3;
+	private static final Pattern VERSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+-]{0,63}");
+
+	/** Test hook: the clock behind the 30-minute publish timeout. */
+	void useClock(java.util.function.Supplier<java.time.Instant> clock) {
+		this.clock = clock;
+	}
+
+	/** Polls CI for every task between "merged or waiting to be" and "published". Restart-safe: all state is in the row. */
+	void publishTick() {
+		if (gitOps == null) {
+			return;
+		}
+		try {
+			for (AggregateTask task : tasks.findInStates(List.of(AggregateTask.AWAITING_MERGE, AggregateTask.PUBLISHING, AggregateTask.AWAITING_VERSION))) {
+				try {
+					switch (task.state()) {
+						case AggregateTask.AWAITING_MERGE -> checkAwaitingMerge(task);
+						case AggregateTask.PUBLISHING -> checkPublishing(task);
+						default -> maybeSatisfy(task.aggregateId(), task.key()); // AWAITING_VERSION: waits for the user, nothing to poll
+					}
+				} catch (RuntimeException e) {
+					log.warn("aggregate {}: publish check for {} failed: {}", task.aggregateId(), task.key(), e.getMessage());
+				}
+			}
+		} catch (RuntimeException e) {
+			log.warn("aggregate publish tick failed: {}", e.getMessage());
+		}
+	}
+
+	private boolean beginPublishing(AggregateTask task, Handover h) {
+		ObjectNode handover = mapper.valueToTree(h);
+		JsonNode old = task.handover();
+		if (old != null && old.has("versions")) {
+			handover.set("versions", old.get("versions")); // typed in before a CI-fix re-report: still the user's answer
+		}
+		tasks.finish(task.aggregateId(), task.key(), AggregateTask.PUSHING, handover);
+		settles.remove(task.childId());
+		publishTask(task.aggregateId(), task.key(), AggregateTask.PUSHING, sessions.find(task.childId()).orElse(null),
+				"pushing the branch and opening the pull request", false);
+		async.accept(() -> publishPr(task.aggregateId(), task.key()));
+		return true;
+	}
+
+	/** Package-private: the slow half of {@link #beginPublishing} (git push + gh), called directly by tests. */
+	void publishPr(UUID aggregateId, String key) {
+		AggregateTask task = taskOrNull(aggregateId, key);
+		SessionEntity aggregate = sessions.find(aggregateId).orElse(null);
+		if (task == null || aggregate == null || !AggregateTask.PUSHING.equals(task.state())) {
+			return;
+		}
+		AggregatePrService.PrResult r = prs.openForTask(aggregate, task);
+		if (!"opened".equals(r.status()) && !"existing".equals(r.status())) {
+			blockChain(task, "could not open the pull request: " + (r.reason() == null ? r.status() : r.reason()));
+			return;
+		}
+		ObjectNode node = copyOf(task.handover());
+		node.put("prUrl", r.url());
+		if (tasks.transition(aggregateId, key, AggregateTask.PUSHING, AggregateTask.AWAITING_MERGE, node)) {
+			publishTask(aggregateId, key, AggregateTask.AWAITING_MERGE, null, "pull request opened: " + r.url()
+					+ " — its CI is watched; merging stays with you", false);
+		}
+	}
+
+	private void checkAwaitingMerge(AggregateTask task) {
+		String prUrl = task.handover() == null ? null : task.handover().path("prUrl").asText(null);
+		if (prUrl == null) {
+			return;
+		}
+		GitOpsService.PrCheckResult res = gitOps.checkPrStatus(Path.of(task.servicePath()), prUrl);
+		ObjectNode node = copyOf(task.handover());
+		switch (res.status()) {
+			case SUCCESS -> {
+				if (!node.path("readyNotified").asBoolean(false)) {
+					node.put("readyNotified", true);
+					tasks.updateHandover(task.aggregateId(), task.key(), node);
+					long waiting = tasks.findByAggregate(task.aggregateId()).stream().filter(t -> t.dependsOn().contains(task.key())).count();
+					publishTask(task.aggregateId(), task.key(), AggregateTask.AWAITING_MERGE, null,
+							"CI is green — ready to merge: " + prUrl + (waiting > 0 ? " (" + waiting + " task(s) wait on it)" : ""), true);
+				}
+			}
+			case FAILURE -> {
+				node.put("readyNotified", false);
+				if (tasks.transition(task.aggregateId(), task.key(), AggregateTask.AWAITING_MERGE, AggregateTask.RUNNING, node)) {
+					publishTask(task.aggregateId(), task.key(), AggregateTask.RUNNING, null, "CI failed on the pull request — the child was asked to fix it", false);
+					try {
+						sessionService.sendUserMessage(task.childId(), "[Artus] CI failed on your pull request " + prUrl + ". Fix it, push to the "
+								+ "same branch, then call report_result again.");
+					} catch (RuntimeException e) {
+						blockChain(taskOrNull(task.aggregateId(), task.key()), "CI failed on the pull request and its child session could not be asked to fix it: " + e.getMessage());
+					}
+				}
+			}
+			case MERGED -> {
+				node.put("publishingSince", clock.get().toString());
+				if (tasks.transition(task.aggregateId(), task.key(), AggregateTask.AWAITING_MERGE, AggregateTask.PUBLISHING, node)) {
+					publishTask(task.aggregateId(), task.key(), AggregateTask.PUBLISHING, null, "merged — waiting for the default branch's CI to publish it", false);
+					maybeSatisfy(task.aggregateId(), task.key()); // versions may already be typed in
+				}
+			}
+			case CLOSED -> blockChain(task, "the pull request was closed without being merged: " + prUrl);
+			default -> { /* PENDING / ERROR: look again next tick */ }
+		}
+	}
+
+	private void checkPublishing(AggregateTask task) {
+		ObjectNode node = copyOf(task.handover());
+		if (node.path("ciGreen").asBoolean(false)) {
+			maybeSatisfy(task.aggregateId(), task.key());
+			return;
+		}
+		java.time.Instant since = node.hasNonNull("publishingSince") ? java.time.Instant.parse(node.get("publishingSince").asText()) : clock.get();
+		if (clock.get().isAfter(since.plus(PUBLISH_TIMEOUT))) {
+			blockChain(task, "the default branch's CI did not finish within " + PUBLISH_TIMEOUT.toMinutes() + " minutes after the merge");
+			return;
+		}
+		GitOpsService.MergeCommitChecks checks = gitOps.mergeCommitChecks(Path.of(task.servicePath()), node.path("prUrl").asText());
+		switch (checks.status()) {
+			case SUCCESS -> markCiGreen(task, node, checks.url());
+			case FAILURE -> blockChain(task, "the publish run failed" + (checks.url() == null ? "" : ": " + checks.url())
+					+ " — the branch is already merged, so the fix is a new task");
+			case NONE -> {
+				int ticks = node.path("noCheckTicks").asInt(0) + 1;
+				node.put("noCheckTicks", ticks);
+				if (ticks >= NO_CHECKS_TICKS) {
+					markCiGreen(task, node, null); // no pipeline on the default branch: nothing to wait for
+				} else {
+					tasks.updateHandover(task.aggregateId(), task.key(), node);
+				}
+			}
+			default -> { /* PENDING */ }
+		}
+	}
+
+	private void markCiGreen(AggregateTask task, ObjectNode node, String url) {
+		node.put("ciGreen", true);
+		if (url != null) {
+			node.put("ciUrl", url);
+		}
+		tasks.updateHandover(task.aggregateId(), task.key(), node);
+		maybeSatisfy(task.aggregateId(), task.key());
+	}
+
+	/** Names a version must be given for: the artifacts the child listed, else a single "version". */
+	static List<String> requiredVersions(JsonNode handover) {
+		List<String> names = new ArrayList<>();
+		if (handover != null && handover.path("artifacts").isArray()) {
+			handover.get("artifacts").forEach(a -> {
+				if (!a.asText("").isBlank()) {
+					names.add(a.asText());
+				}
+			});
+		}
+		return names.isEmpty() ? List.of("version") : names;
+	}
+
+	/**
+	 * Done when CI is green AND every artifact has a version (decision 5a). CI green but a version missing: the task asks the user.
+	 * The user may type the versions in earlier (while CI still runs) — they are kept and this runs again after each step.
+	 */
+	private void maybeSatisfy(UUID aggregateId, String key) {
+		AggregateTask task = taskOrNull(aggregateId, key);
+		if (task == null || task.handover() == null || !task.handover().path("ciGreen").asBoolean(false)
+				|| !(AggregateTask.PUBLISHING.equals(task.state()) || AggregateTask.AWAITING_VERSION.equals(task.state()))) {
+			return;
+		}
+		JsonNode versions = task.handover().path("versions");
+		boolean complete = requiredVersions(task.handover()).stream().allMatch(n -> versions.hasNonNull(n) && !versions.get(n).asText().isBlank());
+		if (complete) {
+			if (tasks.transition(aggregateId, key, task.state(), AggregateTask.DONE, null)) {
+				String summary = "published: " + requiredVersions(task.handover()).stream().map(n -> n + " " + versions.get(n).asText()).reduce((a, b) -> a + ", " + b).orElse("");
+				publishTask(aggregateId, key, AggregateTask.DONE, null, summary, false);
+				afterTaskSettled(aggregateId, key, AggregateTask.DONE, summary);
+			}
+		} else if (AggregateTask.PUBLISHING.equals(task.state())
+				&& tasks.transition(aggregateId, key, AggregateTask.PUBLISHING, AggregateTask.AWAITING_VERSION, null)) {
+			publishTask(aggregateId, key, AggregateTask.AWAITING_VERSION, null, "CI is green — which version was published?", true);
+		}
+	}
+
+	/**
+	 * The user's answer to "which version was published?" (one per artifact). Accepted as soon as the pull request exists, so it can be
+	 * typed in while CI still runs.
+	 */
+	public AggregateTask submitVersions(UUID aggregateId, String key, Map<String, String> versions) {
+		requireAggregate(aggregateId);
+		synchronized (lock(aggregateId)) {
+			AggregateTask task = task(aggregateId, key);
+			if (!task.publishes() || !(AggregateTask.AWAITING_MERGE.equals(task.state()) || AggregateTask.PUBLISHING.equals(task.state())
+					|| AggregateTask.AWAITING_VERSION.equals(task.state()))) {
+				throw new IllegalStateException("task '" + key + "' is not waiting for a published version (state: " + task.state() + ")");
+			}
+			List<String> required = requiredVersions(task.handover());
+			ObjectNode node = copyOf(task.handover());
+			ObjectNode stored = node.has("versions") && node.get("versions") instanceof ObjectNode o ? o : node.putObject("versions");
+			for (var e : versions.entrySet()) {
+				if (!required.contains(e.getKey())) {
+					throw new IllegalArgumentException("'" + e.getKey() + "' is not an artifact of this task (expected: " + String.join(", ", required) + ")");
+				}
+				String v = e.getValue() == null ? "" : e.getValue().strip();
+				if (!VERSION.matcher(v).matches()) {
+					throw new IllegalArgumentException("'" + v + "' is not a version (letters, digits, '.', '_', '+', '-'; at most 64)");
+				}
+				stored.put(e.getKey(), v);
+			}
+			tasks.updateHandover(aggregateId, key, node);
+			publishTask(aggregateId, key, task.state(), null, "version noted: " + versions, false);
+			maybeSatisfy(aggregateId, key);
+			return task(aggregateId, key);
+		}
+	}
+
+	/** A step of the chain went wrong for good: the task blocks, with the reason, and the aggregate is woken. */
+	private void blockChain(AggregateTask task, String reason) {
+		if (task == null) {
+			return;
+		}
+		ObjectNode node = copyOf(task.handover());
+		node.put("status", "blocked").put("summary", reason);
+		tasks.finish(task.aggregateId(), task.key(), AggregateTask.BLOCKED, node);
+		publishTask(task.aggregateId(), task.key(), AggregateTask.BLOCKED, null, reason, false);
+		afterTaskSettled(task.aggregateId(), task.key(), AggregateTask.BLOCKED, reason);
+	}
+
+	private AggregateTask taskOrNull(UUID aggregateId, String key) {
+		return tasks.findByAggregate(aggregateId).stream().filter(t -> t.key().equals(key)).findFirst().orElse(null);
+	}
+
+	private ObjectNode copyOf(JsonNode handover) {
+		return handover instanceof ObjectNode o ? o.deepCopy() : mapper.createObjectNode();
 	}
 
 	// ------------------------------------------------------------------ handovers and failures
@@ -438,6 +697,9 @@ public class AggregateService {
 		}
 		if (h.status() == null || !STATUSES.contains(h.status())) {
 			throw new IllegalArgumentException("status must be one of " + STATUSES);
+		}
+		if ("done".equals(h.status()) && task.publishes() && !onlyIfRunning && prs != null && gitOps != null) {
+			return beginPublishing(task, h); // not done until its artifact is out: push, PR, merge, CI, version
 		}
 		String state = switch (h.status()) {
 			case "done" -> AggregateTask.DONE;
@@ -579,7 +841,7 @@ public class AggregateService {
 
 	private ObjectNode view(AggregateTask t) {
 		ObjectNode n = mapper.createObjectNode().put("key", t.key()).put("servicePath", t.servicePath())
-				.put("branch", t.branch()).put("state", t.state()).put("model", t.model());
+				.put("branch", t.branch()).put("state", t.state()).put("model", t.model()).put("publishes", t.publishes());
 		n.set("dependsOn", mapper.valueToTree(t.dependsOn()));
 		if (t.childId() != null) {
 			n.put("childId", t.childId().toString());
@@ -588,12 +850,35 @@ public class AggregateService {
 	}
 
 	private void publishTask(UUID aggregateId, String key, String state, SessionEntity child, String summary) {
+		publishTask(aggregateId, key, state, child, summary, false);
+	}
+
+	/**
+	 * @param needsYou the user has to act (merge the PR, name the version): the dashboard highlights it and Slack posts it
+	 */
+	private void publishTask(UUID aggregateId, String key, String state, SessionEntity child, String summary, boolean needsYou) {
 		ObjectNode payload = mapper.createObjectNode().put("key", key).put("state", state);
 		if (child != null) {
 			payload.put("childId", child.id().toString()).put("childName", child.name());
 		}
 		if (summary != null) {
 			payload.put("summary", summary);
+		}
+		AggregateTask row = taskOrNull(aggregateId, key);
+		if (row != null && row.publishes()) {
+			// what the dashboard needs to render the version prompt without another fetch
+			payload.put("publishes", true);
+			JsonNode h = row.handover();
+			payload.set("artifacts", mapper.valueToTree(requiredVersions(h)));
+			if (h != null && h.path("versions").isObject()) {
+				payload.set("versions", h.get("versions"));
+			}
+			if (h != null && h.hasNonNull("prUrl")) {
+				payload.put("prUrl", h.get("prUrl").asText());
+			}
+		}
+		if (needsYou) {
+			payload.put("needsYou", true);
 		}
 		journal.record(aggregateId, "aggregate_task_changed", payload);
 	}

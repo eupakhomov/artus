@@ -623,3 +623,34 @@ describe('aggregate events (phase 27 track B)', () => {
     expect(useStore.getState().views[SID]?.aggregate?.summary).toBe('S');
   });
 });
+
+describe('aggregate publish chain (phase 27 decision 5a)', () => {
+  it('carries the PR, the artifacts to name, the versions typed so far and whether the user must act', () => {
+    useStore.getState().apply(SID, env('aggregate_plan', { tasks: [
+      { key: 'lib', servicePath: '/eco/lib', branch: 'feat/a', state: 'waiting', dependsOn: [], publishes: true },
+      { key: 'app', servicePath: '/eco/app', branch: 'feat/b', state: 'waiting', dependsOn: ['lib'], publishes: false },
+    ] }, 1));
+    expect(useStore.getState().views[SID]?.aggregate?.tasks.map((t) => t.publishes)).toEqual([true, false]);
+
+    useStore.getState().apply(SID, env('aggregate_task_changed', {
+      key: 'lib', state: 'awaiting_merge', publishes: true, artifacts: ['orders-client', 'orders-api'], prUrl: 'https://gh/o/lib/pull/9',
+      summary: 'CI is green — ready to merge', needsYou: true,
+    }, 2));
+    let lib = useStore.getState().views[SID]?.aggregate?.tasks.find((t) => t.key === 'lib');
+    expect(lib).toMatchObject({ state: 'awaiting_merge', artifacts: ['orders-client', 'orders-api'], prUrl: 'https://gh/o/lib/pull/9', needsYou: true });
+
+    useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'lib', state: 'awaiting_merge', versions: { 'orders-client': '2.4.0' } }, 3));
+    lib = useStore.getState().views[SID]?.aggregate?.tasks.find((t) => t.key === 'lib');
+    expect(lib?.versions).toEqual({ 'orders-client': '2.4.0' });
+    expect(lib?.needsYou).toBe(false);                    // an event without needsYou clears it: nothing is asked of the user now
+    expect(lib?.artifacts).toEqual(['orders-client', 'orders-api']);   // kept when an event does not repeat them
+    expect(lib?.prUrl).toBe('https://gh/o/lib/pull/9');
+  });
+
+  it('keeps the chain fields when the plan is stored again', () => {
+    useStore.getState().apply(SID, env('aggregate_plan', { tasks: [{ key: 'lib', servicePath: '/e/lib', branch: 'b', state: 'waiting', dependsOn: [], publishes: true }] }, 1));
+    useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'lib', state: 'awaiting_version', artifacts: ['x'], versions: { x: '1' }, prUrl: 'u', needsYou: true }, 2));
+    useStore.getState().apply(SID, env('aggregate_plan', { tasks: [{ key: 'lib', servicePath: '/e/lib', branch: 'b', state: 'awaiting_version', dependsOn: [], publishes: true }] }, 3));
+    expect(useStore.getState().views[SID]?.aggregate?.tasks[0]).toMatchObject({ artifacts: ['x'], versions: { x: '1' }, prUrl: 'u', needsYou: true });
+  });
+});

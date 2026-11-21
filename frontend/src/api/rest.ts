@@ -108,6 +108,9 @@ export const api = {
   listRecentTickets: (refresh: boolean, signal?: AbortSignal) =>
     request<TicketList>('POST', `/api/tickets/recent?refresh=${refresh}`, undefined, signal),
   getSettings: () => request<Settings>('GET', '/api/settings'),
+  /** "which version was published?" — one entry per artifact; accepted from the moment the PR exists */
+  setTaskVersions: (sessionId: string, key: string, versions: Record<string, string>) =>
+    request<{ key: string; state: string }>('POST', `/api/sessions/${sessionId}/tasks/${encodeURIComponent(key)}/versions`, { versions }),
   orchestrationSettings: () => request<{ maxChildren: number }>('GET', '/api/orchestration/settings'),
   saveOrchestrationSettings: (body: { maxChildren: number }) => request<{ maxChildren: number }>('PUT', '/api/orchestration/settings', body),
   dockerSettings: () => request<DockerSettings>('GET', '/api/docker/settings'),

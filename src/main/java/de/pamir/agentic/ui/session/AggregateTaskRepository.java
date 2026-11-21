@@ -35,6 +35,25 @@ public class AggregateTaskRepository {
 				.query((rs, i) -> rs.getObject("aggregate_id", UUID.class)).list();
 	}
 
+	/** Tasks in the publish chain, across aggregates — what the scheduler tick polls CI for. */
+	public List<AggregateTask> findInStates(List<String> states) {
+		return jdbc.sql("SELECT * FROM aggregate_task WHERE state = ANY(?::text[]) ORDER BY created_at")
+				.params((Object) states.toArray(String[]::new)).query(this::map).list();
+	}
+
+	/** {@code from -> to} in one statement (with a new handover when non-null); false = it was not in {@code from} any more. */
+	public boolean transition(UUID aggregateId, String key, String from, String to, JsonNode handover) {
+		return jdbc.sql("UPDATE aggregate_task SET state = ?, handover = COALESCE(?::jsonb, handover), updated_at = now() "
+						+ "WHERE aggregate_id = ? AND task_key = ? AND state = ?")
+				.params(to, json(handover), aggregateId, key, from).update() == 1;
+	}
+
+	/** Replaces the handover only (the state is untouched): published versions, PR url, CI bookkeeping. */
+	public void updateHandover(UUID aggregateId, String key, JsonNode handover) {
+		jdbc.sql("UPDATE aggregate_task SET handover = ?::jsonb, updated_at = now() WHERE aggregate_id = ? AND task_key = ?")
+				.params(json(handover), aggregateId, key).update();
+	}
+
 	public Optional<AggregateTask> findByChild(UUID childId) {
 		return jdbc.sql("SELECT * FROM aggregate_task WHERE child_id = ?").param(childId).query(this::map).optional();
 	}

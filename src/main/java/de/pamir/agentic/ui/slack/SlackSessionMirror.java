@@ -414,11 +414,18 @@ public class SlackSessionMirror {
 	 */
 	private void onAggregateTask(State st, JsonNode p) {
 		String state = p.path("state").asText("");
+		String summary = SlackBlocks.esc(SlackToolSummary.truncate(mask(p.path("summary").asText("")), 400));
+		String key = SlackBlocks.esc(p.path("key").asText("?"));
+		if (p.path("needsYou").asBoolean(false)) {
+			// the publish chain: a PR to merge, or a version to name — the one thing in an aggregate that waits for a person
+			notice(st, "task needs you", ":rocket: *Task `" + key + "` needs you*" + (summary.isBlank() ? "" : " \u2014 " + summary)
+					+ "\nOpen the dashboard to answer.");
+			return;
+		}
 		if (!state.equals("blocked") && !state.equals("failed")) {
 			return;
 		}
-		String summary = SlackBlocks.esc(SlackToolSummary.truncate(mask(p.path("summary").asText("")), 400));
-		notice(st, "task " + state, ":warning: *Task `" + SlackBlocks.esc(p.path("key").asText("?")) + "` is "
+		notice(st, "task " + state, ":warning: *Task `" + key + "` is "
 				+ state.toUpperCase() + "*" + (summary.isBlank() ? "" : " \u2014 " + summary) + "\nOpen the dashboard to decide what happens next.");
 	}
 

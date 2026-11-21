@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { api, ApiError } from '../api/rest';
 import { useStore } from '../store/store';
 import type { AggregateTaskState, AggregateTaskView, AggregateView } from '../store/store';
 
@@ -11,21 +12,71 @@ const STATE_COLOR: Record<AggregateTaskState, string> = {
   done: 'var(--green)',
   blocked: 'var(--amber)',
   failed: 'var(--red)',
+  pushing: 'var(--accent)',
+  awaiting_merge: 'var(--amber)',
+  publishing: 'var(--accent)',
+  awaiting_version: 'var(--amber)',
 };
 
 const STATE_LABEL: Record<AggregateTaskState, string> = {
   waiting: 'waiting', running: 'running', done: 'done', blocked: 'blocked', failed: 'failed',
+  pushing: 'pushing the PR', awaiting_merge: 'waiting for the merge', publishing: 'publishing', awaiting_version: 'needs the version',
 };
+
+/** The publish chain's prompt: link to the PR, and one field per artifact that still has no version. */
+function VersionPrompt({ sessionId, task }: { sessionId: string; task: AggregateTaskView }) {
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const missing = task.artifacts.filter((a) => !task.versions[a]);
+  const save = async (name: string) => {
+    const value = (draft[name] ?? '').trim();
+    if (!value) return;
+    setBusy(name);
+    setError('');
+    try {
+      await api.setTaskVersions(sessionId, task.key, { [name]: value });
+      setDraft((d) => ({ ...d, [name]: '' }));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="agg-version" onClick={(e) => e.stopPropagation()}>
+      {task.prUrl && <div>Pull request: <a href={task.prUrl} target="_blank" rel="noopener noreferrer">{task.prUrl}</a></div>}
+      {task.state === 'awaiting_merge' && (
+        <div className="agg-hint">{task.needsYou ? 'CI is green — merge it on GitHub.' : 'CI is running — you can merge once it is green.'}</div>
+      )}
+      {Object.entries(task.versions).map(([n, v]) => <div key={n} className="agg-hint">{n}: version {v}</div>)}
+      {missing.map((name) => (
+        <div key={name} className="agg-version-row">
+          <label>{task.state === 'awaiting_version' ? `Published version of ${name}?` : `Version of ${name} (can be entered now)`}</label>
+          <input
+            value={draft[name] ?? ''} placeholder="e.g. 2.4.0"
+            onChange={(e) => setDraft((d) => ({ ...d, [name]: e.target.value }))}
+            onKeyDown={(e) => { if (e.key === 'Enter') void save(name); }}
+          />
+          <button className={busy === name ? 'pulse' : ''} disabled={busy !== null || !(draft[name] ?? '').trim()} onClick={() => void save(name)}>Save</button>
+        </div>
+      ))}
+      {error && <div className="error-text">{error}</div>}
+    </div>
+  );
+}
 
 const baseName = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
-function TaskRow({ task, all, onOpen }: { task: AggregateTaskView; all: AggregateTaskView[]; onOpen: (id: string) => void }) {
+function TaskRow({ sessionId, task, all, onOpen }: { sessionId: string; task: AggregateTaskView; all: AggregateTaskView[]; onOpen: (id: string) => void }) {
   // the child's own cost/state straight from the store, so the row stays live without a fetch
   const cost = useStore((s) => (task.childId ? s.views[task.childId]?.costToDate ?? null : null));
   const childState = useStore((s) => (task.childId ? s.views[task.childId]?.state ?? null : null));
   const unmet = task.state === 'waiting' ? task.dependsOn.filter((k) => all.find((t) => t.key === k)?.state !== 'done') : [];
   const needsYou = childState === 'WAITING_INPUT';
+  const inChain = task.publishes && ['awaiting_merge', 'publishing', 'awaiting_version'].includes(task.state);
   return (
+    <>
     <div
       className={`agg-row${task.childId ? ' clickable' : ''}`}
       title={[task.summary, task.childId ? 'click to open the child session' : null].filter(Boolean).join('\n\n') || undefined}
@@ -40,12 +91,14 @@ function TaskRow({ task, all, onOpen }: { task: AggregateTaskView; all: Aggregat
       </span>
       {cost !== null && cost > 0 && <span className="agg-cost">${cost.toFixed(2)}</span>}
     </div>
+    {inChain && <VersionPrompt sessionId={sessionId} task={task} />}
+    </>
   );
 }
 
 /** The aggregate's plan (one row per task, click opens the child) and, once recorded, its cross-service summary. */
-export default function AggregateStrip({ aggregate, onOpen, awaitingApproval = false }: {
-  aggregate: AggregateView | null; onOpen: (id: string) => void;
+export default function AggregateStrip({ sessionId, aggregate, onOpen, awaitingApproval = false }: {
+  sessionId: string; aggregate: AggregateView | null; onOpen: (id: string) => void;
   /** a `plan_children` prompt is open: the plan exists, it just is not stored yet */
   awaitingApproval?: boolean;
 }) {
@@ -66,7 +119,7 @@ export default function AggregateStrip({ aggregate, onOpen, awaitingApproval = f
         <span>Plan</span>
         <span className="agg-progress">{done}/{aggregate.tasks.length} done</span>
       </div>
-      {aggregate.tasks.map((t) => <TaskRow key={t.key} task={t} all={aggregate.tasks} onOpen={onOpen} />)}
+      {aggregate.tasks.map((t) => <TaskRow key={t.key} sessionId={sessionId} task={t} all={aggregate.tasks} onOpen={onOpen} />)}
       {aggregate.summary && (
         <div className="agg-summary">
           <button className="agg-summary-head" onClick={() => setSummaryOpen((v) => !v)} aria-expanded={summaryOpen}>

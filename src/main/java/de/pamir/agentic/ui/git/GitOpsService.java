@@ -151,6 +151,61 @@ public class GitOpsService {
 		return result.stdout().lines().reduce((a, b) -> b).orElse(result.stdout());
 	}
 
+	/** What CI says about a merged PR's merge commit on the default branch. {@code NONE} = no check run exists (yet). */
+	public enum PublishChecks { PENDING, SUCCESS, FAILURE, NONE }
+
+	/** {@code url} is a failing run when {@code FAILURE}, else the last run seen (may be null). */
+	public record MergeCommitChecks(PublishChecks status, String url) {
+	}
+
+	/**
+	 * Phase 27 track B (publish chain): the check runs of the merge commit of a merged PR — what "CI published it" means in
+	 * repos where the pipeline runs on merge to the default branch. Same ambient gh auth as everything else here.
+	 *
+	 * @throws IllegalStateException when gh fails or the PR has no merge commit yet (the caller retries on its next tick)
+	 */
+	public MergeCommitChecks mergeCommitChecks(Path cwd, String prUrl) {
+		GhResult view = runGh(cwd, Duration.ofSeconds(30), "pr", "view", prUrl, "--json", "mergeCommit");
+		if (!view.ok()) {
+			throw new IllegalStateException("gh pr view failed: " + (view.stderr().isBlank() ? view.stdout() : view.stderr()));
+		}
+		try {
+			String sha = mapper.readTree(view.stdout()).path("mergeCommit").path("oid").asText("");
+			if (sha.isBlank()) {
+				throw new IllegalStateException("the PR has no merge commit yet");
+			}
+			PrRef ref = parsePrUrl(prUrl);
+			GhResult runs = runGh(cwd, Duration.ofSeconds(30), "api", "repos/" + ref.owner() + "/" + ref.repo() + "/commits/" + sha + "/check-runs");
+			if (!runs.ok()) {
+				throw new IllegalStateException("gh api check-runs failed: " + (runs.stderr().isBlank() ? runs.stdout() : runs.stderr()));
+			}
+			return summarizeCheckRuns(mapper.readTree(runs.stdout()));
+		} catch (JacksonException e) {
+			throw new IllegalStateException("could not parse gh output: " + e.getMessage());
+		}
+	}
+
+	private static final Set<String> FAILING_RUN_CONCLUSIONS = Set.of("failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale");
+
+	/** Package-private for tests: GitHub's {@code check-runs} response → one verdict (a failure beats pending beats success). */
+	static MergeCommitChecks summarizeCheckRuns(JsonNode response) {
+		JsonNode runs = response.path("check_runs");
+		if (!runs.isArray() || runs.isEmpty()) {
+			return new MergeCommitChecks(PublishChecks.NONE, null);
+		}
+		boolean pending = false;
+		String lastUrl = null;
+		for (JsonNode run : runs) {
+			lastUrl = run.path("html_url").asText(lastUrl);
+			if (!"completed".equals(run.path("status").asText(""))) {
+				pending = true;
+			} else if (FAILING_RUN_CONCLUSIONS.contains(run.path("conclusion").asText(""))) {
+				return new MergeCommitChecks(PublishChecks.FAILURE, run.path("html_url").asText(null));
+			}
+		}
+		return new MergeCommitChecks(pending ? PublishChecks.PENDING : PublishChecks.SUCCESS, lastUrl);
+	}
+
 	/** Replaces a PR's description (phase 27: cross-linking an aggregate's PRs). Same ambient gh auth as creating it. */
 	public void editPullRequestBody(Path cwd, String prUrl, String body) {
 		GhResult result = runGh(cwd, Duration.ofSeconds(60), "pr", "edit", prUrl, "--body", body);

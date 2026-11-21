@@ -69,6 +69,9 @@ final class SlackToolSummary {
 			if (t.hasNonNull("model") && !t.path("model").asText().isBlank()) {
 				sb.append(" [").append(t.path("model").asText()).append(']');
 			}
+			if (t.path("publishes").asBoolean(false)) {
+				sb.append(" (publishes: waits for your merge and the version)");
+			}
 			sb.append("\n   ").append(truncate(t.path("prompt").asText("").replaceAll("\\s+", " ").strip(), 90));
 		}
 		return sb.toString();

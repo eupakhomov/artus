@@ -667,3 +667,10 @@ html[data-demo] .sidebar { height: calc(100vh - var(--topbar-h, 49px) - var(--de
 .plan-table th { text-align: left; color: var(--muted); font-weight: 500; font-size: calc(11.5px * var(--font-scale)); padding: 3px 6px; border-bottom: 1px solid var(--border); }
 .plan-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .plan-table td.prompt { color: var(--muted); max-width: 320px; }
+
+.agg-version { margin: 2px 0 6px 20px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel2); font-size: calc(12.5px * var(--font-scale)); display: flex; flex-direction: column; gap: 4px; }
+.agg-version a { color: var(--accent); word-break: break-all; }
+.agg-hint { color: var(--muted); font-size: calc(11.5px * var(--font-scale)); }
+.agg-version-row { display: flex; align-items: center; gap: 6px; }
+.agg-version-row label { color: var(--text); flex: none; }
+.agg-version-row input { width: 130px; }

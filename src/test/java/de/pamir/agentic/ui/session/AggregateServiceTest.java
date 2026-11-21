@@ -77,6 +77,35 @@ class AggregateServiceTest {
 		}
 
 		@Override
+		public List<AggregateTask> findInStates(List<String> states) {
+			return rows.stream().filter(r -> states.contains(r.state())).toList();
+		}
+
+		@Override
+		public boolean transition(UUID aggregateId, String key, String from, String to, JsonNode handover) {
+			for (int i = 0; i < rows.size(); i++) {
+				AggregateTask r = rows.get(i);
+				if (r.aggregateId().equals(aggregateId) && r.key().equals(key) && from.equals(r.state())) {
+					rows.set(i, new AggregateTask(aggregateId, key, r.servicePath(), r.branch(), r.prompt(), r.dependsOn(), r.publishes(),
+							r.model(), to, r.childId(), handover != null ? handover : r.handover()));
+					return true;
+				}
+			}
+			return false;
+		}
+
+		@Override
+		public void updateHandover(UUID aggregateId, String key, JsonNode handover) {
+			for (int i = 0; i < rows.size(); i++) {
+				AggregateTask r = rows.get(i);
+				if (r.aggregateId().equals(aggregateId) && r.key().equals(key)) {
+					rows.set(i, new AggregateTask(aggregateId, key, r.servicePath(), r.branch(), r.prompt(), r.dependsOn(), r.publishes(),
+							r.model(), r.state(), r.childId(), handover));
+				}
+			}
+		}
+
+		@Override
 		public boolean finishIfRunning(UUID aggregateId, String key, String state, JsonNode handover) {
 			boolean running = rows.stream().anyMatch(r -> r.aggregateId().equals(aggregateId) && r.key().equals(key) && AggregateTask.RUNNING.equals(r.state()));
 			if (running) {
@@ -192,8 +221,9 @@ class AggregateServiceTest {
 		assertThatThrownBy(() -> AggregateService.validatePlan(List.of(task("a", "x", "b"), task("b", "y", "a")), none, 5)).hasMessageContaining("cycle");
 		assertThatThrownBy(() -> AggregateService.validatePlan(List.of(
 				new AggregateService.PlanTask("a", "/eco/x", "../evil", "p", List.of(), false, null)), none, 5)).hasMessageContaining("branch");
-		assertThatThrownBy(() -> AggregateService.validatePlan(List.of(
-				new AggregateService.PlanTask("a", "/eco/x", "feat/a", "p", List.of(), true, null)), none, 5)).hasMessageContaining("publishes");
+		// a publishing task is a valid task now (decision 5a)
+		assertThat(AggregateService.validatePlan(List.of(
+				new AggregateService.PlanTask("a", "/eco/x", "feat/a", "p", List.of(), true, null)), none, 5).upsert()).hasSize(1);
 		assertThatThrownBy(() -> AggregateService.validatePlan(List.of(
 				new AggregateService.PlanTask("a", "/eco/x", "feat/a", "p", List.of(), false, null),
 				new AggregateService.PlanTask("b", "/eco/x", "feat/a", "p", List.of(), false, null)), none, 5)).hasMessageContaining("same service and branch");

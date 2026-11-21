@@ -37,7 +37,7 @@ public class AggregateMcpTools {
 	}
 
 	public record TaskView(String key, String servicePath, String branch, String state, List<String> dependsOn,
-						   String childId, String summary) {
+						   String childId, String summary, boolean publishes, String prUrl) {
 	}
 
 	private static final int DEFAULT_DIFF_CHARS = 60_000;
@@ -72,7 +72,9 @@ public class AggregateMcpTools {
 					+ "changed or dropped, started ones stay.")
 	public List<TaskView> planChildren(
 			@McpToolParam(required = true, description = "Your session id, given in your system prompt") String sessionId,
-			@McpToolParam(required = true, description = "The complete list of tasks") List<PlanTaskInput> tasks) {
+			@McpToolParam(required = true, description = "The complete list of tasks. Set publishes=true on a task whose service PUBLISHES an "
+					+ "artifact (library, client) that other tasks consume: after its child is done the user merges its pull request, CI publishes, "
+					+ "the user names the version — only then do the tasks depending on it start") List<PlanTaskInput> tasks) {
 		UUID id = aggregateId(sessionId);
 		List<AggregateService.PlanTask> proposed = new ArrayList<>();
 		for (PlanTaskInput t : tasks == null ? List.<PlanTaskInput>of() : tasks) {
@@ -158,7 +160,8 @@ public class AggregateMcpTools {
 	private static TaskView view(AggregateTask t) {
 		return new TaskView(t.key(), t.servicePath(), t.branch(), t.state(), t.dependsOn(),
 				t.childId() == null ? null : t.childId().toString(),
-				t.handover() == null ? null : t.handover().path("summary").asText(null));
+				t.handover() == null ? null : t.handover().path("summary").asText(null),
+				t.publishes(), t.handover() == null ? null : t.handover().path("prUrl").asText(null));
 	}
 
 	/** The caller must be an aggregate session. */

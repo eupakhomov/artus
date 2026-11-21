@@ -114,7 +114,9 @@ export interface SessionView {
   aggregate: AggregateView | null;
 }
 
-export type AggregateTaskState = 'waiting' | 'running' | 'done' | 'blocked' | 'failed';
+export type AggregateTaskState = 'waiting' | 'running' | 'done' | 'blocked' | 'failed'
+  // publish chain (a `publishes` task): the child is done, its artifact is not out yet
+  | 'pushing' | 'awaiting_merge' | 'publishing' | 'awaiting_version';
 
 export interface AggregateTaskView {
   key: string;
@@ -127,6 +129,15 @@ export interface AggregateTaskView {
   childName: string | null;
   /** the child's reported summary (or why it was blocked) */
   summary: string | null;
+  /** phase 27 publish chain: this task's service publishes an artifact other tasks consume */
+  publishes: boolean;
+  /** names a version has to be given for (the artifacts the child listed, else a single `version`) */
+  artifacts: string[];
+  /** versions the user has typed in so far, by artifact name */
+  versions: Record<string, string>;
+  prUrl: string | null;
+  /** the user has to act: merge the PR, or name the published version */
+  needsYou: boolean;
 }
 
 export interface AggregateView {
@@ -147,6 +158,11 @@ function taskFromPlan(raw: Record<string, unknown>): AggregateTaskView {
     childId: typeof raw['childId'] === 'string' ? raw['childId'] as string : null,
     childName: null,
     summary: null,
+    publishes: raw['publishes'] === true,
+    artifacts: [],
+    versions: {},
+    prUrl: null,
+    needsYou: false,
   };
 }
 
@@ -457,7 +473,7 @@ function reduce(view: SessionView, e: Envelope): SessionView {
         tasks: raw.map((r) => {
           const fresh = taskFromPlan(r);
           const old = known.get(fresh.key);
-          return old ? { ...fresh, childName: old.childName, summary: old.summary } : fresh;
+          return old ? { ...fresh, childName: old.childName, summary: old.summary, artifacts: old.artifacts, versions: old.versions, prUrl: old.prUrl, needsYou: old.needsYou } : fresh;
         }),
       };
       t.push({ kind: 'note', level: 'info', text: `plan stored: ${raw.length} task(s) — ${raw.map((r) => String(r['key'])).join(', ')}` });
@@ -473,14 +489,20 @@ function reduce(view: SessionView, e: Envelope): SessionView {
         childId: typeof p['childId'] === 'string' ? p['childId'] as string : x.childId,
         childName: typeof p['childName'] === 'string' ? p['childName'] as string : x.childName,
         summary: typeof p['summary'] === 'string' ? p['summary'] as string : x.summary,
+        publishes: p['publishes'] === true ? true : x.publishes,
+        artifacts: Array.isArray(p['artifacts']) ? (p['artifacts'] as unknown[]).map(String) : x.artifacts,
+        versions: p['versions'] && typeof p['versions'] === 'object' ? p['versions'] as Record<string, string> : x.versions,
+        prUrl: typeof p['prUrl'] === 'string' ? p['prUrl'] as string : x.prUrl,
+        needsYou: p['needsYou'] === true,
       });
       v.aggregate = {
         ...base,
         tasks: exists ? base.tasks.map((x) => (x.key === key ? patch(x) : x))
-          : [...base.tasks, patch({ key, servicePath: '', branch: '', state, dependsOn: [], model: null, childId: null, childName: null, summary: null })],
+          : [...base.tasks, patch({ key, servicePath: '', branch: '', state, dependsOn: [], model: null, childId: null, childName: null, summary: null,
+            publishes: false, artifacts: [], versions: {}, prUrl: null, needsYou: false })],
       };
       t.push({
-        kind: 'note', level: state === 'blocked' || state === 'failed' ? 'warn' : 'info',
+        kind: 'note', level: state === 'blocked' || state === 'failed' || p['needsYou'] === true ? 'warn' : 'info',
         text: `task ${key}: ${state}${typeof p['summary'] === 'string' && p['summary'] ? ` — ${String(p['summary']).slice(0, 160)}` : ''}`,
       });
       break;

@@ -59,8 +59,13 @@ public class AggregatePrService {
 		return inTaskOrder(results, all);
 	}
 
+	/** Publish chain (decision 5a): the PR of one {@code publishes} task, titled after the aggregate. Same rules as {@link #openPrs}. */
+	public PrResult openForTask(SessionEntity aggregate, AggregateTask task) {
+		return openOne(aggregate, task, aggregate.name(), new LinkedHashMap<>());
+	}
+
 	private PrResult openOne(SessionEntity aggregate, AggregateTask task, String title, Map<String, String> urls) {
-		if (!AggregateTask.DONE.equals(task.state())) {
+		if (!AggregateTask.DONE.equals(task.state()) && !task.inPublishChain()) {
 			return new PrResult(task.key(), "skipped", null, "the task is " + task.state() + ", not done");
 		}
 		SessionEntity child = task.childId() == null ? null : sessions.find(task.childId()).orElse(null);

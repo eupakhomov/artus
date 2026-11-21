@@ -26,6 +26,12 @@ class SlackToolSummaryTest {
 	}
 
 	@Test
+	void aPublishingTaskIsMarkedInThePlanApproval() {
+		String text = SlackToolSummary.summarize("plan_children", plan("[{\"key\":\"lib\",\"servicePath\":\"/eco/lib\",\"branch\":\"b\",\"prompt\":\"p\",\"publishes\":true}]"), false);
+		assertThat(text).contains("publishes: waits for your merge and the version");
+	}
+
+	@Test
 	void aPlansPromptsAreMaskedAndLongPlansAreCappedAtThePlanLimit() {
 		String secretPrompt = "use token ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD for the registry";
 		String masked = SlackToolSummary.summarize("plan_children", plan("[{\"key\":\"a\",\"servicePath\":\"/e/a\",\"branch\":\"b\",\"prompt\":\""

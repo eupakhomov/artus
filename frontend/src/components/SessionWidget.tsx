@@ -644,6 +644,7 @@ export default function SessionWidget({
           />
         )}
         {entity?.sessionType === 'aggregate' && <AggregateStrip
+          sessionId={sessionId}
           aggregate={view.aggregate}
           onOpen={onOpenSession}
           awaitingApproval={!!view.pendingPermission && isAggregatePlan(view.pendingPermission.toolName)}
