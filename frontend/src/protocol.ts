@@ -82,6 +82,12 @@ export interface DockerSettings {
   systemSessions: boolean;
 }
 
+/** `DELETE /api/sessions/{id}?closeChildren=true` on an aggregate: which children were closed and which stay open (and why). */
+export interface ChildCloseResult {
+  closed: string[];
+  kept: { id: string; name: string; reason: string }[];
+}
+
 /** GET /api/docker/status — whether a Docker engine answers and the image exists locally (`imagePresent` null = engine down). */
 export interface DockerStatus {
   available: boolean;

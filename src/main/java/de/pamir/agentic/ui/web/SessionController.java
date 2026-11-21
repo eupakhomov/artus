@@ -213,11 +213,19 @@ public class SessionController {
 	}
 
 	@DeleteMapping("/{id}")
-	public ResponseEntity<Void> close(@PathVariable UUID id,
-									  @RequestParam(defaultValue = "fail") String dirty,
-									  @RequestParam(required = false) String commitMessage) {
+	public ResponseEntity<?> close(@PathVariable UUID id,
+								   @RequestParam(defaultValue = "fail") String dirty,
+								   @RequestParam(required = false) String commitMessage,
+								   @RequestParam(defaultValue = "false") boolean closeChildren) {
+		if (closeChildren && !sessions.get(id).isAggregate()) {
+			throw new IllegalArgumentException("closeChildren is only for aggregate sessions");
+		}
 		service.close(id, dirty, commitMessage);
-		return ResponseEntity.noContent().build();
+		if (!closeChildren) {
+			return ResponseEntity.noContent().build();
+		}
+		// the aggregate is closed first so its scheduler cannot start another child while these are being closed
+		return ResponseEntity.ok(service.closeChildren(id));
 	}
 
 	@PostMapping("/{id}/reflect")

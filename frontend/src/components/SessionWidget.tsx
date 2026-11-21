@@ -752,6 +752,7 @@ export default function SessionWidget({
         <CloseDialog
           sessionId={sessionId}
           sessionType={entity?.sessionType ?? 'development'}
+          openChildren={children.filter((c) => c.state !== 'CLOSED').length}
           onClosed={onClosed}
           onCancel={() => setClosing(false)}
         />

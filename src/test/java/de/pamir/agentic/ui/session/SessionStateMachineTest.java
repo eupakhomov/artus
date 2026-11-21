@@ -147,6 +147,54 @@ class SessionStateMachineTest {
 		assertThat(sidecars.sentTo(agg.id())).hasSize(1);
 	}
 
+	// --- phase 27 track B: "close children too" ---
+
+	@Test
+	void closingAnAggregateClosesItsScratchDirAndLeavesItsChildrenOpen() {
+		SessionEntity agg = aggregateWithBudget("10.00");
+		SessionEntity child = childOf(agg);
+
+		sessionService.close(agg.id(), "fail", null);
+
+		assertThat(sessions.get(agg.id()).state()).isEqualTo(SessionState.CLOSED);
+		assertThat(sessions.get(child.id()).state()).isEqualTo(SessionState.IDLE);
+	}
+
+	@Test
+	void closeChildrenClosesTheCleanOnesAndKeepsTheDirtyOnesWithTheReason() {
+		SessionEntity agg = aggregateWithBudget("10.00");
+		SessionEntity clean = childOf(agg);
+		SessionEntity dirty = childOf(agg);
+		SessionEntity alreadyClosed = childOf(agg);
+		sessions.updateState(alreadyClosed.id(), SessionState.CLOSED, null);
+		worktrees.setDirtyFiles(java.nio.file.Path.of(dirty.worktreePath()), List.of("a.txt", "b.txt"));
+		sessionService.close(agg.id(), "fail", null);
+
+		SessionService.ChildCloseResult result = sessionService.closeChildren(agg.id());
+
+		assertThat(result.closed()).containsExactly(clean.name());
+		assertThat(result.kept()).singleElement().satisfies(k -> {
+			assertThat(k.id()).isEqualTo(dirty.id().toString());
+			assertThat(k.reason()).contains("2 file(s)").contains("uncommitted");
+		});
+		assertThat(sessions.get(clean.id()).state()).isEqualTo(SessionState.CLOSED);
+		assertThat(sessions.get(dirty.id()).state()).isEqualTo(SessionState.IDLE);   // nothing was committed, stashed or discarded for it
+		assertThat(sessions.get(dirty.id()).state()).isNotEqualTo(SessionState.CLOSING);
+		// the kept child says so in its own transcript (the aggregate's widget is gone by then)
+		assertThat(journal.firstEventOfType(dirty.id(), "warning").orElseThrow().payload().path("message").asText())
+				.contains("was closed, but this session stays open").contains("2 file(s)");
+		assertThat(journal.firstEventOfType(clean.id(), "warning")).isEmpty();
+	}
+
+	@Test
+	void closeChildrenWithNoChildrenIsAnEmptyResult() {
+		SessionEntity agg = aggregateWithBudget("10.00");
+		sessionService.close(agg.id(), "fail", null);
+		SessionService.ChildCloseResult result = sessionService.closeChildren(agg.id());
+		assertThat(result.closed()).isEmpty();
+		assertThat(result.kept()).isEmpty();
+	}
+
 	// --- phase 27 track B decision 9: an aggregate's budget covers the whole tree ---
 
 	private SessionEntity aggregateWithBudget(String budget) {

@@ -347,9 +347,11 @@ ecosystem; created through the actual dialog against the real backend); store fo
 chip, plan strip with live child cost, summary card (markdown), no Git/Changes/Visualize buttons or hotkeys; the plan prompt as a table
 (`PermissionCard`; seen rendering in both themes by replaying real `permission_request` journal events inserted into a scratch DB — the
 pending card, the approved one, and Edit → JSON — plus the sidebar: an aggregate plan is **open-only there** (never a blind inline Allow,
-`isAggregatePlan`/`needsFullCard`) with a one-line summary, and the strip says a plan awaits approval). Found by running it: the widget polled `/changes` for the aggregate (409 on every poll) — now skipped. **Still missing from B4:**
-"close children too" on closing an aggregate, the template editor's session type, Slack mirroring of plan approval/summary, a tasks
-row for a plan before approval, the demo build's fixtures (none needed so far).
+`isAggregatePlan`/`needsFullCard`) with a one-line summary, and the strip says a plan awaits approval). Found by running it: the widget polled `/changes` for the aggregate (409 on every poll) — now skipped. **"Close children too" (built, verified live):** `DELETE
+/api/sessions/{id}?closeChildren=true` closes the aggregate first, then each open child whose worktree is clean; the rest stay open with
+the reason, and — found live — each kept child gets a `warning` journaled in *its own* transcript, because the aggregate's widget (and the
+dialog showing a result) unmounts the instant the aggregate is CLOSED, seconds before the response arrives. **Still missing from B4:**
+the template editor's session type, Slack mirroring of plan approval/summary.
 
 **Not done yet (still planned):** decision 5a's publishing chain (`publishes` is rejected with an explanation until it exists —
 push + PR, awaiting merge, publish check, awaiting-version card); decision 5's nudge + automatic `HandoffService` handover for a

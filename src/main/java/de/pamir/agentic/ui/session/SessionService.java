@@ -25,6 +25,7 @@ import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -482,6 +483,45 @@ public class SessionService {
 				events.publishEvent(new ServiceDiscoveryRequested(id, session.servicePath(), session.repoPath()));
 			}
 		}
+	}
+
+	/** A child left open by {@link #closeChildren}, and why. */
+	public record KeptChild(String id, String name, String reason) {
+	}
+
+	/** What {@link #closeChildren} did: names of the children closed, and the ones that stay open. */
+	public record ChildCloseResult(List<String> closed, List<KeptChild> kept) {
+	}
+
+	/**
+	 * Phase 27 track B "close children too": closes every still-open child of an aggregate whose worktree is clean.
+	 * A child with uncommitted changes (or any other problem) is left open and listed with the reason — closing here
+	 * never commits, stashes or discards anything on the user's behalf. Meant to run <em>after</em> the aggregate itself
+	 * is closed, so its scheduler cannot start another child meanwhile.
+	 */
+	public ChildCloseResult closeChildren(UUID aggregateId) {
+		List<String> closed = new ArrayList<>();
+		List<KeptChild> kept = new ArrayList<>();
+		String aggregateName = sessions.find(aggregateId).map(SessionEntity::name).orElse("its aggregate");
+		for (SessionEntity child : sessions.findByParent(aggregateId)) {
+			if (child.state() == SessionState.CLOSED) {
+				continue;
+			}
+			try {
+				close(child.id(), "fail", null);
+				closed.add(child.name());
+			} catch (RuntimeException e) {
+				String reason = e instanceof DirtyWorktreeException dirty
+						? dirty.dirtyFiles().size() + " file(s) with uncommitted changes"
+						: (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+				kept.add(new KeptChild(child.id().toString(), child.name(), reason));
+				// The aggregate's widget is gone the moment it closes, so an answer in its dialog would never be seen:
+				// say it where the user will act on it, in the kept child's own transcript.
+				record(child.id(), "warning", mapper.createObjectNode().put("message", "The aggregate \"" + aggregateName
+						+ "\" was closed, but this session stays open: " + reason + ". Commit, stash or discard, then close it."));
+			}
+		}
+		return new ChildCloseResult(closed, kept);
 	}
 
 	/** Best-effort: a failed graph-dir removal is logged inside, never blocks a close. */

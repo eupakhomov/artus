@@ -414,7 +414,10 @@ contractChanges, openIssues, testStatus)`; `done` is **refused while its worktre
 is blocked/failed/crashed/closed-unreported (`ChildSessionEnded`) or when every task is done (once per plan; it then calls
 `record_summary`). `costBudgetUsd` on an aggregate is a **tree budget** (its own + all children; children have none). Not built yet:
 publishing chain (`publishes`), nudge/auto-handover for a silent child, `open_child_prs`, `orchestration.max-children` setting
-(constant 5), "close children too", the template editor's type, Slack mirroring of plan/summary.
+(constant 5), the template editor's type, Slack mirroring of plan/summary. Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
+the close dialog's checkbox, default on) closes the aggregate first (so its scheduler cannot start another child), then every open child
+with a clean worktree (`SessionService.closeChildren`, never commits/stashes/discards for you); a child that cannot be closed stays
+open and gets a `warning` in its own transcript (the aggregate's widget — and its dialog — are gone by then). 400 for a non-aggregate.
 
 **Permission modes** (create dialog, or click the widget's mode chip to cycle at
 runtime): `default` (ask for edits & commands), `acceptEdits`, `plan`, and
