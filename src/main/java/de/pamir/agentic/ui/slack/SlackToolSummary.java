@@ -16,6 +16,8 @@ import java.util.Set;
 final class SlackToolSummary {
 
 	static final int MAX_CHARS = 500;
+	/** An aggregate plan lists every task: it is what is being approved, so it gets more room than an ordinary call. */
+	static final int PLAN_MAX_CHARS = 1800;
 	private static final int MAX_VALUE_CHARS = 120;
 	private static final int MAX_FIELDS = 4;
 
@@ -33,7 +35,43 @@ final class SlackToolSummary {
 	static String summarize(String toolName, JsonNode input, boolean verbose) {
 		String raw = describe(toolName, input);
 		String shown = verbose ? raw : SlackRedactor.mask(raw);
-		return truncate(shown, MAX_CHARS);
+		return truncate(shown, isAggregatePlan(toolName) ? PLAN_MAX_CHARS : MAX_CHARS);
+	}
+
+	/** Phase 27 track B: {@code plan_children} (bare or MCP-prefixed) — approving it starts several sessions. */
+	static boolean isAggregatePlan(String toolName) {
+		return toolName != null && (toolName.equals("plan_children") || toolName.endsWith("__plan_children"));
+	}
+
+	/**
+	 * One line per task — key, service, branch, what it waits for, the model and the start of its prompt — because the
+	 * default summary (scalar arguments only) would show just a session id next to an Allow button.
+	 */
+	private static String describePlan(JsonNode input) {
+		StringBuilder sb = new StringBuilder();
+		JsonNode tasks = input.path("tasks");
+		if (!tasks.isArray() || tasks.isEmpty()) {
+			return "";
+		}
+		sb.append(tasks.size()).append(tasks.size() == 1 ? " child session:" : " child sessions:");
+		for (JsonNode t : tasks) {
+			String service = t.path("servicePath").asText("");
+			service = service.substring(service.lastIndexOf('/') + 1);
+			sb.append("\n\u2022 ").append(t.path("key").asText("?")).append(" \u2014 ").append(service).append(" @ ")
+					.append(t.path("branch").asText("?"));
+			if (t.path("dependsOn").isArray() && !t.path("dependsOn").isEmpty()) {
+				StringBuilder deps = new StringBuilder();
+				t.path("dependsOn").forEach(d -> deps.append(deps.isEmpty() ? "" : ", ").append(d.asText()));
+				sb.append(", after ").append(deps);
+			} else {
+				sb.append(", starts now");
+			}
+			if (t.hasNonNull("model") && !t.path("model").asText().isBlank()) {
+				sb.append(" [").append(t.path("model").asText()).append(']');
+			}
+			sb.append("\n   ").append(truncate(t.path("prompt").asText("").replaceAll("\\s+", " ").strip(), 90));
+		}
+		return sb.toString();
 	}
 
 	private static String describe(String toolName, JsonNode input) {
@@ -42,6 +80,12 @@ final class SlackToolSummary {
 		}
 		if ("Bash".equals(toolName)) {
 			return input.path("command").asText("");
+		}
+		if (isAggregatePlan(toolName)) {
+			String plan = describePlan(input);
+			if (!plan.isEmpty()) {
+				return plan;
+			}
 		}
 		if (PATH_TOOLS.contains(toolName)) {
 			for (String key : new String[] {"file_path", "notebook_path", "path", "pattern"}) {

@@ -67,7 +67,8 @@ public class SlackSessionMirror {
 	/** Event types the mirror reacts to; everything else (stream_delta, tool_*, …) is dropped at the door. */
 	private static final Set<String> HANDLED = Set.of(
 			"state_changed", "user_message", "assistant_message", "permission_request", "permission_response",
-			"turn_complete", "error", "budget_exhausted", "pr_status_changed", "session_renamed", "slack_input", "interrupt");
+			"turn_complete", "error", "budget_exhausted", "pr_status_changed", "session_renamed", "slack_input", "interrupt",
+			"aggregate_task_changed", "aggregate_summary");
 
 	record ThreadRef(String channel, String ts) {
 	}
@@ -172,6 +173,8 @@ public class SlackSessionMirror {
 				case "error" -> onError(st, p);
 				case "budget_exhausted" -> onBudgetExhausted(st, p);
 				case "pr_status_changed" -> onPrStatus(st, p);
+				case "aggregate_task_changed" -> onAggregateTask(st, p);
+				case "aggregate_summary" -> onAggregateSummary(st, p);
 				case "session_renamed" -> scheduleParentUpdate(rootOf(st));
 				case "slack_input" -> onSlackInput(st, p);
 				case "interrupt" -> st.interruptRequested = true;
@@ -402,6 +405,28 @@ public class SlackSessionMirror {
 	private void onBudgetExhausted(State st, JsonNode p) {
 		notice(st, "budget reached", ":moneybag: *Cost budget reached* — $" + p.path("costToDate").asText("?")
 				+ " of $" + p.path("costBudgetUsd").asText("?") + ". Raise the budget on the dashboard to continue.");
+	}
+
+	/**
+	 * Phase 27 track B: only the tasks that need a human are worth a message (blocked / failed); a task that starts or
+	 * finishes is on the dashboard's plan strip. Child-written text is untrusted: masked, truncated and escaped, so it cannot
+	 * mention anyone or inject a link.
+	 */
+	private void onAggregateTask(State st, JsonNode p) {
+		String state = p.path("state").asText("");
+		if (!state.equals("blocked") && !state.equals("failed")) {
+			return;
+		}
+		String summary = SlackBlocks.esc(SlackToolSummary.truncate(mask(p.path("summary").asText("")), 400));
+		notice(st, "task " + state, ":warning: *Task `" + SlackBlocks.esc(p.path("key").asText("?")) + "` is "
+				+ state.toUpperCase() + "*" + (summary.isBlank() ? "" : " \u2014 " + summary) + "\nOpen the dashboard to decide what happens next.");
+	}
+
+	private void onAggregateSummary(State st, JsonNode p) {
+		String summary = SlackBlocks.esc(SlackToolSummary.truncate(mask(p.path("summary").asText("")), 2800));
+		if (!summary.isBlank()) {
+			notice(st, "cross-service summary", ":clipboard: *Cross-service summary*\n" + summary);
+		}
 	}
 
 	private void onPrStatus(State st, JsonNode p) {

@@ -360,8 +360,12 @@ template editor's session type (a session created from an aggregate template got
 gap (a `kill -9` left the task `running` and journaled a `warning` on the aggregate; an already-blocked task was left alone); reflection on
 an aggregate was read through and needs nothing (it never touches repo/worktree; service discovery is not requested for aggregates).
 
+**Slack mirroring (built, unit-tested only — no workspace here):** the plan approval message lists every task (the default summary
+would have shown just a session id next to Allow — the same blind-approval hole as the sidebar's), blocked/failed tasks post a notice,
+the summary is posted; all child-written text is masked, truncated and `esc`aped (tested with `<!channel>` and a link).
+
 **Not done yet (still planned):** decision 5a's publishing chain (`publishes` is rejected with an explanation until it exists — push + PR,
-awaiting merge, publish check, awaiting-version card); `open_child_prs` (B3); Slack mirroring of plan approval and the summary.
+awaiting merge, publish check, awaiting-version card); `open_child_prs` (B3).
 
 **Review finding on slice 1, fixed and verified live: the aggregate must not be the unsandboxed link.** The first cut ran the
 aggregate on the host (only its Docker *choice* went to the children) while it consumes their reports — a compromised Docker child
