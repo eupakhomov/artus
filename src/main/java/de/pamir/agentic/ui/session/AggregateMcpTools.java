@@ -44,15 +44,17 @@ public class AggregateMcpTools {
 	private static final int MAX_DIFF_CHARS = 200_000;
 
 	private final AggregateService aggregates;
+	private final AggregatePrService prs;
 	private final SessionRepository sessions;
 	private final SessionService sessionService;
 	private final ChangesService changes;
 	private final JournalPublisher journal;
 	private final ObjectMapper mapper;
 
-	public AggregateMcpTools(AggregateService aggregates, SessionRepository sessions, SessionService sessionService,
-							 ChangesService changes, JournalPublisher journal, ObjectMapper mapper) {
+	public AggregateMcpTools(AggregateService aggregates, AggregatePrService prs, SessionRepository sessions,
+							 SessionService sessionService, ChangesService changes, JournalPublisher journal, ObjectMapper mapper) {
 		this.aggregates = aggregates;
+		this.prs = prs;
 		this.sessions = sessions;
 		this.sessionService = sessionService;
 		this.changes = changes;
@@ -139,6 +141,18 @@ public class AggregateMcpTools {
 		payload.set("tasks", mapper.valueToTree(aggregates.tasksOf(id).stream().map(AggregateMcpTools::view).toList()));
 		journal.record(id, "aggregate_summary", payload);
 		return "recorded";
+	}
+
+	@McpTool(name = "open_child_prs",
+			annotations = @McpTool.McpAnnotations(title = "Open cross-linked pull requests", readOnlyHint = false, destructiveHint = false, idempotentHint = true, openWorldHint = true),
+			description = "Aggregate sessions only: push every DONE child's branch and open one pull request each (those with commits "
+					+ "and no PR yet), then edit every PR's description to list all the PRs and the order to merge them in. Pushes to the "
+					+ "remote and posts to GitHub as the user, so it waits for the user's approval. Safe to run again: existing PRs are "
+					+ "kept (their descriptions are refreshed) and one child's failure does not stop the others. Returns one result per task.")
+	public List<AggregatePrService.PrResult> openChildPrs(
+			@McpToolParam(required = true, description = "Your session id, given in your system prompt") String sessionId,
+			@McpToolParam(required = true, description = "The shared title of the change; each PR is titled \"<title> (<service>)\"") String title) {
+		return prs.openPrs(aggregateId(sessionId), title);
 	}
 
 	private static TaskView view(AggregateTask t) {

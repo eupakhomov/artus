@@ -151,6 +151,14 @@ public class GitOpsService {
 		return result.stdout().lines().reduce((a, b) -> b).orElse(result.stdout());
 	}
 
+	/** Replaces a PR's description (phase 27: cross-linking an aggregate's PRs). Same ambient gh auth as creating it. */
+	public void editPullRequestBody(Path cwd, String prUrl, String body) {
+		GhResult result = runGh(cwd, Duration.ofSeconds(60), "pr", "edit", prUrl, "--body", body);
+		if (!result.ok()) {
+			throw new IllegalStateException("gh pr edit failed: " + (result.stderr().isBlank() ? result.stdout() : result.stderr()));
+		}
+	}
+
 	/** Aggregate check-suite + merge status for a PR, via the same ambient gh auth used to create it. */
 	public PrCheckResult checkPrStatus(Path worktree, String prUrl) {
 		try {

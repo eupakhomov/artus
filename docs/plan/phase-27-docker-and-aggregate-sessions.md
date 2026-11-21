@@ -364,8 +364,16 @@ an aggregate was read through and needs nothing (it never touches repo/worktree;
 would have shown just a session id next to Allow — the same blind-approval hole as the sidebar's), blocked/failed tasks post a notice,
 the summary is posted; all child-written text is masked, truncated and `esc`aped (tested with `<!channel>` and a link).
 
+**`open_child_prs` (B3, built):** `AggregatePrService` + MCP tool (not pre-approved); `GitOpsService.editPullRequestBody`. Unit-tested (8) and
+run live against real children with local bare repos as `origin`: the tool is registered and gated, the pushes really landed, and
+`gh pr create` failed *per child* with its real message ("none of the git remotes … point to a known GitHub host") — i.e. **no real PR was
+created or edited anywhere; the success path through `gh` is only mocked.** **Race found by that run and fixed:** the automatic handover of
+the silent-child chase takes seconds to generate, and when it finished it unconditionally overwrote a real `done` report that had arrived
+meanwhile with `blocked`. It is now a conditional update (`finishIfRunning`, one statement) and the finished brief is dropped when the
+task is no longer running (regression test reproduces the sequence).
+
 **Not done yet (still planned):** decision 5a's publishing chain (`publishes` is rejected with an explanation until it exists — push + PR,
-awaiting merge, publish check, awaiting-version card); `open_child_prs` (B3).
+awaiting merge, publish check, awaiting-version card).
 
 **Review finding on slice 1, fixed and verified live: the aggregate must not be the unsandboxed link.** The first cut ran the
 aggregate on the host (only its Docker *choice* went to the children) while it consumes their reports — a compromised Docker child

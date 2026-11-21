@@ -77,6 +77,15 @@ class AggregateServiceTest {
 		}
 
 		@Override
+		public boolean finishIfRunning(UUID aggregateId, String key, String state, JsonNode handover) {
+			boolean running = rows.stream().anyMatch(r -> r.aggregateId().equals(aggregateId) && r.key().equals(key) && AggregateTask.RUNNING.equals(r.state()));
+			if (running) {
+				finish(aggregateId, key, state, handover);
+			}
+			return running;
+		}
+
+		@Override
 		public void finish(UUID aggregateId, String key, String state, JsonNode handover) {
 			for (int i = 0; i < rows.size(); i++) {
 				AggregateTask r = rows.get(i);
@@ -417,6 +426,27 @@ class AggregateServiceTest {
 
 		assertThat(tasks.rows.get(0).state()).isEqualTo("blocked");
 		assertThat(tasks.rows.get(0).handover().path("summary").asText()).contains("could not be generated", "the system session is busy");
+	}
+
+	@Test
+	void aRealReportThatArrivesWhileTheBriefIsStillBeingGeneratedIsNeverOverwritten() {
+		// found live: the brief takes seconds; the child reported "done" meanwhile and the finished brief turned it into "blocked"
+		HandoffService handoff = mock(HandoffService.class);
+		AggregateService svc = withHandoff(handoff);
+		svc.plan(aggId, List.of(task("lib", "lib"), task("app", "app", "lib")));
+		UUID libChild = tasks.rows.get(0).childId();
+		when(handoff.summarize(libChild)).thenAnswer(inv -> {
+			svc.onChildReported(libChild, done("my real report"));   // arrives while the brief is being written
+			return "the stale brief";
+		});
+
+		svc.onChildSettled(new ChildTurnSettled(libChild, aggId));
+		svc.onChildSettled(new ChildTurnSettled(libChild, aggId));
+
+		assertThat(tasks.rows.get(0).state()).isEqualTo("done");
+		assertThat(tasks.rows.get(0).handover().path("summary").asText()).isEqualTo("my real report");
+		assertThat(tasks.rows.get(1).state()).isEqualTo("running");                 // the dependent started on the REAL report
+		verify(sessionService, never()).sendUserMessage(eq(aggId), org.mockito.ArgumentMatchers.contains("BLOCKED"));
 	}
 
 	@Test

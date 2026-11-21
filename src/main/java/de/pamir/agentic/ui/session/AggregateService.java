@@ -424,6 +424,14 @@ public class AggregateService {
 
 	/** @return false when {@code childId} belongs to no aggregate task (an ordinary 7.4 child) */
 	public boolean onChildReported(UUID childId, Handover h) {
+		return settle(childId, h, false);
+	}
+
+	/**
+	 * @param onlyIfRunning the backend's own (automatic) handover must never overwrite a real report that arrived meanwhile:
+	 *                      it is applied with a conditional update and silently dropped when the task is no longer running
+	 */
+	private boolean settle(UUID childId, Handover h, boolean onlyIfRunning) {
 		AggregateTask task = tasks.findByChild(childId).orElse(null);
 		if (task == null) {
 			return false;
@@ -436,7 +444,13 @@ public class AggregateService {
 			case "blocked" -> AggregateTask.BLOCKED;
 			default -> AggregateTask.FAILED;
 		};
-		tasks.finish(task.aggregateId(), task.key(), state, mapper.valueToTree(h));
+		if (onlyIfRunning) {
+			if (!tasks.finishIfRunning(task.aggregateId(), task.key(), state, mapper.valueToTree(h))) {
+				return true; // the child reported (or was blocked) while this was being prepared: its word stands
+			}
+		} else {
+			tasks.finish(task.aggregateId(), task.key(), state, mapper.valueToTree(h));
+		}
 		settles.remove(childId);
 		SessionEntity child = sessions.find(childId).orElse(null);
 		publishTask(task.aggregateId(), task.key(), state, child, h.summary());
@@ -514,7 +528,7 @@ public class AggregateService {
 		}
 		String summary = "The child went idle twice without calling report_result, so this is not its own report. Artus wrote this "
 				+ "brief from its transcript:\n" + brief;
-		onChildReported(childId, new Handover("blocked", summary, List.of(), null, null, null));
+		settle(childId, new Handover("blocked", summary, List.of(), null, null, null), true);
 	}
 
 	private void afterTaskSettled(UUID aggregateId, String key, String state, String summary) {

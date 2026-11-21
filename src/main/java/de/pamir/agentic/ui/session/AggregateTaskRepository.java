@@ -68,6 +68,16 @@ public class AggregateTaskRepository {
 				.params(childId, aggregateId, key).update() == 1;
 	}
 
+	/**
+	 * Like {@link #finish} but only while the task is still {@code running}, in one statement — so a slow automatic handover can
+	 * never overwrite the child's own report that arrived while it was being written. False = someone else settled it first.
+	 */
+	public boolean finishIfRunning(UUID aggregateId, String key, String state, JsonNode handover) {
+		return jdbc.sql("UPDATE aggregate_task SET state = ?, handover = ?::jsonb, updated_at = now() "
+						+ "WHERE aggregate_id = ? AND task_key = ? AND state = 'running'")
+				.params(state, json(handover), aggregateId, key).update() == 1;
+	}
+
 	public void finish(UUID aggregateId, String key, String state, JsonNode handover) {
 		jdbc.sql("UPDATE aggregate_task SET state = ?, handover = ?::jsonb, updated_at = now() "
 						+ "WHERE aggregate_id = ? AND task_key = ?")

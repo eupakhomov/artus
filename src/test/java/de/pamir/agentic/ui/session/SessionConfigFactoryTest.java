@@ -1044,7 +1044,9 @@ class SessionConfigFactoryTest {
 
 		assertThat(e.allowedTools()).contains("mcp__memory__plan_status", "mcp__memory__message_child",
 				"mcp__memory__read_child_changes", "mcp__memory__record_summary", "mcp__memory__list_services");
-		assertThat(e.allowedTools()).doesNotContain("mcp__memory__plan_children", "mcp__memory__spawn_child_session", "mcp__memory");
+		// plan_children starts sessions, open_child_prs pushes and posts to GitHub as the user: both wait for the user's approval
+		assertThat(e.allowedTools()).doesNotContain("mcp__memory__plan_children", "mcp__memory__open_child_prs",
+				"mcp__memory__spawn_child_session", "mcp__memory");
 	}
 
 	@Test
@@ -1080,7 +1082,7 @@ class SessionConfigFactoryTest {
 		SessionEntity e = prepareAggregate(factory, overrides).entity();
 
 		assertThat(factory.extraSystemPrompt(e)).contains("AGGREGATE", e.id().toString(), "plan_children", "dependsOn",
-				"record_summary", "Never use spawn_child_session");
+				"record_summary", "open_child_prs", "Never use spawn_child_session");
 	}
 
 	@Test

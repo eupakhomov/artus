@@ -419,7 +419,11 @@ none could be made; status `blocked`) and wakes the aggregate. A child the start
 task `running` (it is resumable) and the aggregate gets a `warning`. A template may carry `sessionType: aggregate` + `childConfig`
 (template editor "Type"; the create dialog follows it). `costBudgetUsd` on an aggregate is a **tree budget** (its own + all children;
 children have none). Slack mirrors the plan approval (task list in the message, never a blind Allow), blocked/failed tasks and the summary (`docs/SLACK.md`).
-Not built yet: publishing chain (`publishes`), `open_child_prs`. Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
+`open_child_prs(title)` (NOT pre-approved — it pushes and posts to GitHub as the user; `AggregatePrService`) opens one PR per DONE child that has
+commits and no PR yet (`createPullRequest` + `attachPr`, so the CI poller tracks it), then rewrites every PR body with a "Related pull
+requests — merge in this order" list (dependencies first); re-runnable (existing PRs are kept, bodies refreshed), per-child failures are
+reported and never stop the others, and child-written text is defanged of `@mentions` (the PR is the user's). Not built yet: publishing
+chain (`publishes`). Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
 the close dialog's checkbox, default on) closes the aggregate first (so its scheduler cannot start another child), then every open child
 with a clean worktree (`SessionService.closeChildren`, never commits/stashes/discards for you); a child that cannot be closed stays
 open and gets a `warning` in its own transcript (the aggregate's widget — and its dialog — are gone by then). 400 for a non-aggregate.
