@@ -183,10 +183,17 @@ public class SessionService {
 
 		try {
 			transition(id, SessionState.PROVISIONING);
-			if (options.syncBaseBranch()) {
+			if (options.syncBaseBranch() && !entity.isAggregate()) {
 				worktrees.syncBaseBranch(Path.of(entity.repoPath()), options.baseBranch());
 			}
-			if ("review".equals(entity.sessionType())) {
+			if (entity.isAggregate()) {
+				// phase 27 track B: no checkout — the "worktree" is just a scratch dir for the aggregate's own notes
+				try {
+					Files.createDirectories(worktree);
+				} catch (IOException e) {
+					throw new IllegalStateException("cannot create the aggregate's scratch dir " + worktree + ": " + e.getMessage(), e);
+				}
+			} else if ("review".equals(entity.sessionType())) {
 				// proposal 5: a detached checkout of the reviewed branch's tip — sidesteps "already
 				// checked out elsewhere" (the likely reviewer scenario: a live dev session owns the
 				// branch) and makes "the branch ref is never moved" structural, not just promised.
@@ -202,7 +209,9 @@ public class SessionService {
 			// cwd, which equals the worktree root for a polyrepo session (servicePath == repoPath) —
 			// byte-identical to before this phase for every existing session.
 			Path assetsRoot = Path.of(entity.cwdPath());
-			excludeProvisionedAssets(worktree, assetsRoot);
+			if (!entity.isAggregate()) {
+				excludeProvisionedAssets(worktree, assetsRoot); // writes into the checkout's git info/exclude
+			}
 			for (var warning : assets.provision(assetsRoot, entity.skillSources(), entity.agentSources())) {
 				record(id, "warning", mapper.createObjectNode().put("message", warning.message()));
 			}
@@ -358,6 +367,9 @@ public class SessionService {
 	}
 
 	public void setPermissionMode(UUID id, String mode) {
+		if ("bypassPermissions".equals(mode) && sessions.get(id).isAggregate()) {
+			throw new IllegalArgumentException("aggregate sessions cannot run in bypassPermissions mode");
+		}
 		sidecars.handle(id).send(mapper.createObjectNode()
 				.put("type", "set_permission_mode").put("mode", mode).toString());
 	}
@@ -418,6 +430,20 @@ public class SessionService {
 				releaseSessionState(id);
 				return;
 			}
+			if (session.isAggregate()) {
+				// no worktree, nothing dirty to commit: stop the sidecar and drop the scratch dir (children stay open)
+				if (!retry) {
+					transition(id, SessionState.CLOSING);
+				}
+				sidecars.terminate(id);
+				deleteRecursively(Path.of(session.worktreePath()));
+				transition(id, SessionState.CLOSED);
+				releaseSessionState(id);
+				if (session.reflectionEnabled()) {
+					events.publishEvent(new ReflectionRequested(id));
+				}
+				return;
+			}
 			Path worktree = Path.of(session.worktreePath());
 			// a retry has already been through the dirty handling (commit/stash/discard runs before
 			// removal), and the half-removed worktree may no longer be a git repo to ask
@@ -448,6 +474,7 @@ public class SessionService {
 			sidecars.removeDockerFiles(session);
 			transition(id, SessionState.CLOSED);
 			releaseSessionState(id);
+			publishChildEnded(session, "closed");
 			if (session.reflectionEnabled()) {
 				events.publishEvent(new ReflectionRequested(id));
 			}
@@ -586,6 +613,7 @@ public class SessionService {
 			payload.set("stderrTail", mapper.valueToTree(stderrTail));
 			record(id, "error", payload);
 			transition(id, SessionState.CRASHED);
+			publishChildEnded(session, "crashed");
 			systemSessionService.failTurn(id, new IllegalStateException("system session crashed (exit " + code + ")"));
 		}
 	}
@@ -706,23 +734,54 @@ public class SessionService {
 		return backgroundTaskCounts.containsKey(id);
 	}
 
+	/**
+	 * Phase 27 track B decision 9: an aggregate's budget covers the whole tree (its own turns plus every child's);
+	 * children carry no budget of their own and are stopped by their aggregate's. Everyone else owns their budget.
+	 */
+	private SessionEntity budgetOwner(SessionEntity session) {
+		if (session.parentSessionId() == null) {
+			return session;
+		}
+		return sessions.find(session.parentSessionId()).filter(SessionEntity::isAggregate).orElse(session);
+	}
+
+	private java.math.BigDecimal spentUnder(SessionEntity owner) {
+		java.math.BigDecimal spent = journal.costToDate(owner.id());
+		if (owner.isAggregate()) {
+			for (SessionEntity child : sessions.findByParent(owner.id())) {
+				spent = spent.add(journal.costToDate(child.id()));
+			}
+		}
+		return spent;
+	}
+
 	private boolean budgetExhausted(SessionEntity session) {
-		return session.costBudgetUsd() != null
-				&& journal.costToDate(session.id()).compareTo(session.costBudgetUsd()) >= 0;
+		SessionEntity owner = budgetOwner(session);
+		return owner.costBudgetUsd() != null && spentUnder(owner).compareTo(owner.costBudgetUsd()) >= 0;
+	}
+
+	/** Tells {@link AggregateService} a child stopped for good; no-op for a session that is not a child. */
+	private void publishChildEnded(SessionEntity session, String how) {
+		if (session.parentSessionId() != null) {
+			events.publishEvent(new ChildSessionEnded(session.id(), session.parentSessionId(), how));
+		}
 	}
 
 	private void requireBudget(SessionEntity session) {
 		if (budgetExhausted(session)) {
 			record(session.id(), "budget_exhausted", budgetPayload(session));
-			throw new IllegalStateException("cost budget exhausted ($" + session.costBudgetUsd()
+			SessionEntity owner = budgetOwner(session);
+			throw new IllegalStateException("cost budget exhausted ($" + owner.costBudgetUsd()
+					+ (owner.id().equals(session.id()) ? "" : " for the whole aggregate \"" + owner.name() + "\"")
 					+ "); raise the budget to continue");
 		}
 	}
 
 	private ObjectNode budgetPayload(SessionEntity session) {
+		SessionEntity owner = budgetOwner(session);
 		return mapper.createObjectNode()
-				.put("costBudgetUsd", session.costBudgetUsd().toPlainString())
-				.put("costToDate", journal.costToDate(session.id()).toPlainString());
+				.put("costBudgetUsd", owner.costBudgetUsd().toPlainString())
+				.put("costToDate", spentUnder(owner).toPlainString());
 	}
 
 	/** Package-private: also called by {@link SystemSessionService#createSystemSession} and {@link SessionHousekeeping}. */
@@ -816,6 +875,11 @@ public class SessionService {
 	 * concurrent sessions reached" outright whenever the user already has the configured number
 	 * of regular sessions open — i.e. during completely normal use.
 	 */
+	/** True when no further user session may start right now (phase 27: the aggregate scheduler queues instead of failing). */
+	boolean atSessionLimit() {
+		return sessions.countByStates(List.copyOf(SessionState.LIVE)) >= props.maxSessions();
+	}
+
 	void enforceSessionLimit(String kind) {
 		if ("system".equals(kind)) {
 			return;

@@ -315,6 +315,14 @@ approval round-trip. Full mapping tables and rationale:
   child and the parent when the child calls the `report_result` MCP tool (7.4); the
   same payload also lands as a `user_message` in the parent's queue/transcript, tagged
   `[child report — <name> / <service>]`. See docs/plan/phase-7-ux-and-orchestration.md.
+  Phase 27 track B (aggregate sessions, `docs/plan/phase-27-docker-and-aggregate-sessions.md`): `child_reported` also
+  carries `status` (`done|blocked|failed`); the full structured handover (`artifacts`, `contractChanges`, `openIssues`,
+  `testStatus`) is stored on the aggregate's task, not in this event. An aggregate's journal gets
+  `aggregate_plan {tasks:[{key, servicePath, branch, state, model, dependsOn[], childId?}]}` when `plan_children` stores a
+  plan, `aggregate_task_changed {key, state, childId?, childName?, summary?}` on every task transition (`running`, `done`,
+  `blocked`, `failed`; the only waiting→running trigger is the backend scheduler) and `aggregate_summary {summary, tasks[]}`
+  from `record_summary` (latest wins). The aggregate is woken with a `user_message` only when a task is blocked/failed or
+  every task is done — never for a routine `done`.
   `child_spawned {childId, childName, service}` — journaled on the parent when
   `spawn_child_session` creates a child (phase 25); `child_attention {childId, childName,
   state}` — journaled on the parent when a child that has not reported yet enters `WAITING_INPUT`

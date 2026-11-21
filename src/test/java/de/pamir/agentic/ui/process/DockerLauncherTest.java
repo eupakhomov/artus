@@ -157,6 +157,24 @@ class DockerLauncherTest {
 	}
 
 	@Test
+	void anAggregateInDockerGetsOnlyItsScratchDirAndTheEcosystemReadOnlyAndNoGitPlumbing() throws Exception {
+		Path eco = Files.createDirectories(tmp.resolve("eco"));
+		Files.delete(worktree.resolve(".git")); // an aggregate's scratch dir is not a checkout
+		SessionEntity agg = SessionEntity.builder().id(id).name("agg").provider("claude").sessionType("aggregate")
+				.repoPath("(aggregate)").servicePath(eco.toString()).ecosystemPath(eco.toString())
+				.branch("(aggregate)").baseBranch("(aggregate)").worktreePath(worktree.toString()).state(SessionState.STARTING)
+				.contextDirs(List.of()).pluginDirs(List.of()).allowedTools(List.of()).disallowedTools(List.of()).tools(List.of())
+				.dockerEnabled(true).dockerImage("artus-session:test").build();
+
+		var plan = launcher.plan(agg, List.of("node", "x"), null, Map.of());
+
+		assertThat(plan.argv()).contains("type=bind,src=" + worktree + ",dst=" + worktree);                     // scratch, rw
+		assertThat(plan.argv()).contains("type=bind,src=" + eco + ",dst=" + eco + ",readonly");                  // ecosystem, ro
+		assertThat(plan.argv().stream().filter(a -> a.contains(".git") || a.contains("worktrees"))).isEmpty();
+		assertThat(plan.argv()).contains("artus-session:test");
+	}
+
+	@Test
 	void codexGetsACopyOfItsAuthFileInTheSessionHome() throws Exception {
 		Files.createDirectories(tmp.resolve("userhome/.codex"));
 		Files.writeString(tmp.resolve("userhome/.codex/auth.json"), "{\"k\":1}");

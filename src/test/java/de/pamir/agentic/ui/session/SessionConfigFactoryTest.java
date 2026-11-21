@@ -996,4 +996,125 @@ class SessionConfigFactoryTest {
 
 		assertThat(factory.linearMcpServer().path("linear").has("enabledTools")).isFalse();
 	}
+
+
+	// --- phase 27 track B: aggregate sessions ---
+
+	private SessionConfigFactory aggregateFactory(boolean memory, boolean discovery) {
+		return new SessionConfigFactory(propsWithLinearKey("", "authtoken"), fakeSettings(false, memory, discovery), null,
+				mapper, org.mockito.Mockito.mock(de.pamir.agentic.ui.memory.MemoryEpisodeRepository.class), 8080,
+				fakeCatalog(Map.of("claude", fullCapabilities())), null, null, null, null);
+	}
+
+	private SessionConfigFactory.Prepared prepareAggregate(SessionConfigFactory factory, ObjectNode overrides) {
+		SessionService.CreateOptions options = new SessionService.CreateOptions("agg", "", "", null, null, overrides,
+				Map.of(), false).withSessionType("aggregate");
+		return factory.prepare(UUID.randomUUID(), Path.of("/scratch/agg"), options);
+	}
+
+	@Test
+	void anAggregateNeedsAnEcosystemFolder() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), overrides)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ecosystem");
+	}
+
+	@Test
+	void anAggregateHasNoRepoAndWorksInItsScratchDirWithTheEcosystemAsIdentity() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco")
+				.put("codeIntelEnabled", true); // meaningless without a checkout: ignored, not a "not configured" 400
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+
+		assertThat(e.sessionType()).isEqualTo("aggregate");
+		assertThat(e.isAggregate()).isTrue();
+		assertThat(e.repoPath()).isEqualTo("(aggregate)");
+		assertThat(e.servicePath()).isEqualTo("/eco");
+		assertThat(e.ecosystemPath()).isEqualTo("/eco");
+		assertThat(e.cwdPath()).isEqualTo("/scratch/agg");
+		assertThat(e.worktreePath()).isEqualTo("/scratch/agg");
+		assertThat(e.codeIntel()).isNull();
+		assertThat(e.dockerEnabled()).isFalse();
+		assertThat(e.childConfig().path("dockerEnabled").asBoolean(true)).isFalse();
+	}
+
+	@Test
+	void anAggregateGetsTheReadAndMessageToolsPreApprovedButNeverThePlanOrSpawn() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+
+		assertThat(e.allowedTools()).contains("mcp__memory__plan_status", "mcp__memory__message_child",
+				"mcp__memory__read_child_changes", "mcp__memory__record_summary", "mcp__memory__list_services");
+		assertThat(e.allowedTools()).doesNotContain("mcp__memory__plan_children", "mcp__memory__spawn_child_session", "mcp__memory");
+	}
+
+	@Test
+	void anAggregateIsRefusedWhenNeitherMemoryNorDiscoveryAttachTheMcpServer() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(false, false), overrides)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Memory or Service discovery");
+	}
+
+	@Test
+	void childDefaultsAreValidatedAndStored() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		overrides.putObject("childConfig").put("model", "sonnet").put("effort", "low").put("permissionMode", "acceptEdits");
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+		assertThat(e.childConfig().path("model").asText()).isEqualTo("sonnet");
+		assertThat(e.childConfig().path("effort").asText()).isEqualTo("low");
+
+		ObjectNode unknownKey = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		unknownKey.putObject("childConfig").put("costBudgetUsd", 5);
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), unknownKey)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("childConfig.costBudgetUsd");
+
+		ObjectNode unknownProvider = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		unknownProvider.putObject("childConfig").put("provider", "nonesuch");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), unknownProvider)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nonesuch");
+	}
+
+	@Test
+	void theAggregateModelIsToldHowToPlanAndNotToSpawn() {
+		SessionConfigFactory factory = aggregateFactory(true, true);
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		SessionEntity e = prepareAggregate(factory, overrides).entity();
+
+		assertThat(factory.extraSystemPrompt(e)).contains("AGGREGATE", e.id().toString(), "plan_children", "dependsOn",
+				"record_summary", "Never use spawn_child_session");
+	}
+
+	@Test
+	void duplicatingAnAggregateHandsTheChildDefaultsAndTheirDockerChoiceBack() throws Exception {
+		SessionConfigFactory factory = aggregateFactory(true, true);
+		SessionEntity source = SessionEntity.builder().id(UUID.randomUUID()).name("agg").provider("claude")
+				.sessionType("aggregate").repoPath("(aggregate)").servicePath("/eco").ecosystemPath("/eco")
+				.worktreePath("/scratch/agg").branch("").baseBranch("").permissionMode("acceptEdits").contextDirs(List.of())
+				.allowedTools(List.of()).disallowedTools(List.of()).tools(List.of()).pluginDirs(List.of())
+				.childConfig(mapper.readTree("{\"model\":\"sonnet\",\"dockerEnabled\":true,\"dockerImage\":\"img:1\"}")).build();
+
+		ObjectNode overrides = factory.configOverridesFrom(source);
+
+		assertThat(overrides.path("childConfig").path("model").asText()).isEqualTo("sonnet");
+		assertThat(overrides.path("childConfig").has("dockerEnabled")).isFalse(); // childConfig only allows the other keys
+		assertThat(overrides.path("dockerEnabled").asBoolean()).isTrue();         // ...the Docker choice travels top-level
+		assertThat(overrides.path("dockerImage").asText()).isEqualTo("img:1");
+	}
+
+	@Test
+	void anAggregateCannotRunCommandsOrEditFilesAndNeverRunsInBypassMode() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+		assertThat(e.disallowedTools()).contains("Bash", "Write", "Edit", "NotebookEdit", "Task", "Agent")
+				.contains("WebFetch", "WebSearch"); // the usual defaults stay blocked too
+
+		// an explicit list of its own cannot lift the restriction
+		ObjectNode explicit = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		explicit.putArray("disallowedTools");
+		assertThat(prepareAggregate(aggregateFactory(true, true), explicit).entity().disallowedTools()).contains("Bash", "Write", "Edit");
+
+		ObjectNode bypass = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco")
+				.put("permissionMode", "bypassPermissions");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), bypass)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("bypassPermissions");
+	}
 }

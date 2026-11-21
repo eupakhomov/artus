@@ -322,6 +322,46 @@ tools on ordinary development sessions stay as they are.
 13. **Codex as aggregate** is allowed, but without tool pre-approval (Codex rejects `allowedTools`) every
     `message_child`/`read_child_changes` prompts; the dialog says so.
 
+## As built — Track B, slice 1 (backend core; 2026-11-21, not yet committed)
+
+**Done and verified live** (real app + Postgres + real git repos + real child sessions; an MCP client script played the aggregate
+model and the children, since no model credential was available): V27 (`session.child_config`, `aggregate_task`); `aggregate`
+session type (no worktree, scratch cwd, ecosystem required, child defaults incl. Docker) created through the REST API
+(branch/baseBranch no longer required for it); `plan_children` with validation (a cyclic plan is rejected with a message) and
+amendment rules; the scheduler (only `lib` started, `app` waited on it, then started with `lib`'s handover in its kickoff prompt);
+`report_result` with the structured handover and the **dirty-worktree refusal** (named the file; accepted after the commit);
+`message_child`, `read_child_changes` (real diff), `plan_status`, `record_summary` (`aggregate_summary` journaled); the last
+`done` woke the aggregate exactly once with both handovers; `spawn_child_session` and the aggregate-only tools refuse the wrong
+caller; closing the aggregate removes its scratch dir and leaves the children open. Unit tests: scheduler lifecycle (14), tool layer
+(6), factory (7), tree budget (3). 761 backend tests green.
+
+**Found only by running it** (all fixed): Spring AI's schema generator marked *every* record component of `plan_children`'s task
+required (a real model would have been rejected unless it always sent `model` and `publishes`) → `@JsonProperty(required=false)`;
+the create endpoint demanded a branch for an aggregate; a child stopped by its aggregate's budget said `cost budget exhausted
+($null)`.
+
+**Not done yet (still planned):** decision 5a's publishing chain (`publishes` is rejected with an explanation until it exists —
+push + PR, awaiting merge, publish check, awaiting-version card); decision 5's nudge + automatic `HandoffService` handover for a
+child that goes idle without reporting; `open_child_prs` (B3); the `orchestration.max-children` setting (a constant `MAX_TASKS = 5`
+for now, `MAX_CHILDREN` untouched for 7.4); **all of B4** — create dialog/template type + "Children" group, plan card table with
+edit-before-allow, task strip, summary card, parent chip, "close children too", Slack mirroring; the aggregate's reflection scope
+(it follows from `servicePath` = ecosystem root but is untested). Known gap: a child the *startup sweep* marks CRASHED
+(`backend_restart`) does not block its task — it is "interrupted" and resumable; the aggregate is not told.
+
+**Review finding on slice 1, fixed and verified live: the aggregate must not be the unsandboxed link.** The first cut ran the
+aggregate on the host (only its Docker *choice* went to the children) while it consumes their reports — a compromised Docker child
+could steer a host-side agent that could run Bash, or read files and hand them back out through `message_child`. Now: with Docker
+selected the aggregate runs in the container too (scratch rw, ecosystem ro, no git mounts; verified: ecosystem write fails, 0 git
+mounts); `Bash/Write/Edit/NotebookEdit/Task/Agent` are always disallowed for it (an explicit empty `disallowedTools` cannot lift
+that) and `bypassPermissions` is refused at creation and at runtime; child text reaches it only inside `<<<child-report …>>>`
+markers with any marker inside the text defanged (tested), and its system prompt says so. Residual: for a provider that rejects
+`disallowedTools` (Codex) the tool restriction cannot be enforced — only the bypass refusal and the prompt apply.
+
+**Accepted by the user (2026-11-21), deliberately unchanged:** a Docker session's container receives the backend's Linear API key
+(`ARTUS_LINEAR_API_KEY`) through the default Linear MCP entry in its MCP file, outside the env allowlist — children need to read
+tickets for details. (Pre-existing and also unchanged: the key is stored in every session's `mcpConfig` and returned by
+`GET /api/sessions/{id}`.)
+
 ## Steps (B)
 
 ### Step B1 — Session type and creation

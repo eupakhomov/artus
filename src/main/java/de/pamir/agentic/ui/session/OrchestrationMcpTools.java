@@ -44,10 +44,20 @@ public class OrchestrationMcpTools {
 	private final EventJournal journal;
 	private final JournalPublisher journalPublisher;
 	private final ObjectMapper mapper;
+	/** Phase 27 track B; null in unit tests built without it (every parent is then an ordinary 7.4 parent). */
+	private final AggregateService aggregates;
 
 	public OrchestrationMcpTools(SettingsService settings, SessionRepository sessions, SessionService sessionService,
 								  GitWorktreeService worktrees, EventJournal journal, JournalPublisher journalPublisher,
 								  ObjectMapper mapper) {
+		this(settings, sessions, sessionService, worktrees, journal, journalPublisher, mapper, null);
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired
+	public OrchestrationMcpTools(SettingsService settings, SessionRepository sessions, SessionService sessionService,
+								  GitWorktreeService worktrees, EventJournal journal, JournalPublisher journalPublisher,
+								  ObjectMapper mapper, AggregateService aggregates) {
+		this.aggregates = aggregates;
 		this.settings = settings;
 		this.sessions = sessions;
 		this.sessionService = sessionService;
@@ -92,6 +102,10 @@ public class OrchestrationMcpTools {
 			@McpToolParam(required = false, description = "Model override (e.g. sonnet/opus/haiku) — defaults to this session's own model")
 			String model) {
 		SessionEntity parent = sessionOf(sessionId);
+		if (parent.isAggregate()) {
+			throw new IllegalStateException("aggregate sessions plan their children with plan_children (one approval, "
+					+ "dependencies, handovers) — spawn_child_session is for ordinary development sessions");
+		}
 		if (parent.parentSessionId() != null) {
 			throw new IllegalStateException("child sessions cannot spawn their own children (depth 1 only)");
 		}
@@ -154,25 +168,62 @@ public class OrchestrationMcpTools {
 			@McpToolParam(required = true, description = "Your session id, given in your system prompt")
 			String sessionId,
 			@McpToolParam(required = true, description = "Concise summary of what you did and the outcome")
-			String summary) {
+			String summary,
+			@McpToolParam(required = false, description = "done (default) | blocked | failed. Children of an aggregate: "
+					+ "\"done\" is refused while you have uncommitted changes — commit first")
+			String status,
+			@McpToolParam(required = false, description = "Names of artifacts you produced for other services, if any")
+			List<String> artifacts,
+			@McpToolParam(required = false, description = "Public API/contract changes other services must know about")
+			String contractChanges,
+			@McpToolParam(required = false, description = "Open issues, follow-ups, risks")
+			String openIssues,
+			@McpToolParam(required = false, description = "What you ran to verify and the result")
+			String testStatus) {
 		SessionEntity child = sessionOf(sessionId);
 		if (child.parentSessionId() == null) {
 			throw new IllegalStateException("this session has no parent — report_result is for child sessions only");
 		}
 		SessionEntity parent = sessions.get(child.parentSessionId());
+		String state = status == null || status.isBlank() ? "done" : status.strip().toLowerCase();
+		if (!AggregateService.STATUSES.contains(state)) {
+			throw new IllegalArgumentException("status must be one of " + AggregateService.STATUSES);
+		}
+		boolean aggregateChild = aggregates != null && parent.isAggregate();
+		if (aggregateChild && "done".equals(state)) {
+			// a handover must describe a branch state that exists: uncommitted work would be invisible to everyone else
+			List<String> dirty = worktrees.dirtyFiles(Path.of(child.worktreePath()));
+			if (!dirty.isEmpty()) {
+				throw new IllegalStateException("you have uncommitted changes — commit them on your branch, then report "
+						+ "again. Uncommitted: " + String.join(", ", dirty.size() > 15 ? dirty.subList(0, 15) : dirty)
+						+ (dirty.size() > 15 ? " … (+" + (dirty.size() - 15) + " more)" : ""));
+			}
+		}
 		String service = Path.of(child.servicePath()).getFileName().toString();
 		ObjectNode payload = mapper.createObjectNode()
 				.put("childId", child.id().toString())
 				.put("childName", child.name())
 				.put("service", service)
-				.put("summary", summary);
+				.put("summary", summary)
+				.put("status", state);
 		record(child.id(), "child_reported", payload);
 		record(parent.id(), "child_reported", payload);
+		if (aggregateChild && aggregates.onChildReported(child.id(),
+				new AggregateService.Handover(state, summary, artifacts, contractChanges, openIssues, testStatus))) {
+			// the scheduler decides what happens next (start dependents / wake the aggregate on a problem or when all
+			// tasks are done) — a routine "done" does not interrupt the aggregate's own turn
+			return "reported to aggregate \"" + parent.name() + "\"";
+		}
 		// phase 25: the report starts a turn on the parent — one that hid itself when it parked
 		// would otherwise digest the child's result where nobody sees it
 		sessionService.unhide(parent.id());
 		sessionService.sendUserMessage(parent.id(), "[child report — " + child.name() + " / " + service + "]: " + summary);
 		return "reported to parent \"" + parent.name() + "\"";
+	}
+
+	/** The pre-phase-27 call shape (summary only); not an MCP tool itself — the annotated overload above is. */
+	public String reportResult(String sessionId, String summary) {
+		return reportResult(sessionId, summary, null, null, null, null, null);
 	}
 
 	/** Journal + fan out, both sessions see this live. */

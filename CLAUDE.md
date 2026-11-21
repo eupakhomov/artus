@@ -386,6 +386,30 @@ so every submission passes the normal permission prompt. `sessionType` is identi
 config — never copied via `configOverridesFrom`/`lastSessionConfig`, but `duplicate()` and a
 template's own `sessionType` config key both carry it explicitly.
 
+**Aggregate sessions** (`sessionType: aggregate`; phase 27 track B, `docs/plan/phase-27-docker-and-aggregate-sessions.md`, V27;
+**backend only so far — no UI yet**, create via `POST /api/sessions` with `sessionType: "aggregate"`, `overrides.ecosystemPath` and
+optional `overrides.childConfig {provider, model, effort, permissionMode, templateId, tools}`; branch/baseBranch not needed): an
+orchestrator with **no worktree** — cwd is a scratch dir `<worktree-root>/<id>/` (removed on close), `repoPath = "(aggregate)"`,
+`servicePath` = the ecosystem root (required). With Docker selected it runs in the same container isolation as its children
+(scratch dir rw, ecosystem ro, no git plumbing) and that choice is also its children's default (`session.child_config`) — it
+reads their untrusted reports, so it must not be the unsandboxed link. **Structurally** it cannot run commands or edit files
+(`Bash/Write/Edit/NotebookEdit/Task/Agent` always in `disallowedTools`) and `bypassPermissions` is refused at creation and at
+runtime; everything a child writes reaches it wrapped in `<<<child-report …>>>` markers (`AggregateService.untrusted`) and its
+system prompt says to treat that as data. It has no repo tools; its MCP tools (same in-process server) are `plan_children` (NOT pre-approved — the
+permission prompt is the human gate for the whole plan), and pre-approved `plan_status`, `message_child`, `read_child_changes`,
+`record_summary`, `list_services`, `check_children`; `spawn_child_session` is refused for it. `plan_children(tasks[{key, servicePath,
+branch, prompt, dependsOn[], model?}])` is validated (`AggregateService.validatePlan`: keys, branch names, known services,
+dependencies exist, no cycles, max 5 tasks, no two tasks on one service+branch; `publishes:true` is rejected — not built yet),
+stored in `aggregate_task`, and **the backend scheduler** (`AggregateService.schedule`, also a 30 s tick) starts every task whose
+dependencies are `done` as an ordinary development child (template ← child defaults ← task model; Docker/Slack/ecosystem follow
+the aggregate; permission mode inherited, `plan` → `acceptEdits`), with the dependencies' structured handovers appended to its
+kickoff prompt; at `ARTUS_MAX_SESSIONS` a ready task simply waits. A child ends with `report_result(status, summary, artifacts,
+contractChanges, openIssues, testStatus)`; `done` is **refused while its worktree is dirty**. The aggregate is woken only when a task
+is blocked/failed/crashed/closed-unreported (`ChildSessionEnded`) or when every task is done (once per plan; it then calls
+`record_summary`). `costBudgetUsd` on an aggregate is a **tree budget** (its own + all children; children have none). Not built yet:
+publishing chain (`publishes`), nudge/auto-handover for a silent child, `open_child_prs`, `orchestration.max-children` setting
+(constant 5), the whole UI.
+
 **Permission modes** (create dialog, or click the widget's mode chip to cycle at
 runtime): `default` (ask for edits & commands), `acceptEdits`, `plan`, and
 `bypassPermissions` — the last skips **every** approval prompt, Bash included, with

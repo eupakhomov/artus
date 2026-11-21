@@ -133,6 +133,87 @@ class SessionStateMachineTest {
 	}
 
 	@Test
+	void anAggregateCannotBeSwitchedIntoBypassModeAtRuntime() {
+		SessionEntity agg = session(SessionState.IDLE).toBuilder().sessionType("aggregate").build();
+		sessions.seed(agg);
+		sidecars.spawn(agg, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+
+		assertThatThrownBy(() -> sessionService.setPermissionMode(agg.id(), "bypassPermissions"))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("bypassPermissions");
+		assertThat(sidecars.sentTo(agg.id())).isEmpty();
+		sessionService.setPermissionMode(agg.id(), "acceptEdits"); // other modes are fine
+		assertThat(sidecars.sentTo(agg.id())).hasSize(1);
+	}
+
+	// --- phase 27 track B decision 9: an aggregate's budget covers the whole tree ---
+
+	private SessionEntity aggregateWithBudget(String budget) {
+		SessionEntity agg = session(SessionState.IDLE).toBuilder().sessionType("aggregate")
+				.costBudgetUsd(new BigDecimal(budget)).build();
+		sessions.seed(agg);
+		return agg;
+	}
+
+	private SessionEntity childOf(SessionEntity parent) {
+		SessionEntity child = session(SessionState.IDLE).toBuilder().parentSessionId(parent.id()).build();
+		sessions.seed(child);
+		sidecars.spawn(child, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		return child;
+	}
+
+	@Test
+	void aChildOfAnAggregateIsStoppedWhenTheTreeReachesTheAggregatesBudget() {
+		SessionEntity agg = aggregateWithBudget("10.00");
+		SessionEntity a = childOf(agg);
+		SessionEntity b = childOf(agg);
+		SessionEntity c = childOf(agg);
+		journal.setCostToDate(agg.id(), new BigDecimal("2.00"));
+		journal.setCostToDate(a.id(), new BigDecimal("4.00"));
+		journal.setCostToDate(b.id(), new BigDecimal("3.99"));
+		sessionService.sendUserMessage(a.id(), "9.99 of 10 spent across the tree: still allowed"); // must not throw
+
+		journal.setCostToDate(b.id(), new BigDecimal("4.00")); // 2 + 4 + 4 = 10.00 = the budget
+		// (a is RUNNING now and would only queue; b and c are idle, so the guard is what answers)
+		assertThatThrownBy(() -> sessionService.sendUserMessage(b.id(), "over"))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("budget exhausted").hasMessageContaining("10.00");
+		assertThatThrownBy(() -> sessionService.sendUserMessage(c.id(), "over"))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("budget exhausted");
+	}
+
+	@Test
+	void theAggregateItselfIsStoppedByTheTreeCostNotJustItsOwn() {
+		SessionEntity agg = aggregateWithBudget("5.00");
+		sidecars.spawn(agg, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		SessionEntity child = childOf(agg);
+		journal.setCostToDate(agg.id(), new BigDecimal("1.00"));
+		journal.setCostToDate(child.id(), new BigDecimal("4.50"));
+
+		assertThatThrownBy(() -> sessionService.sendUserMessage(agg.id(), "plan more"))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("budget exhausted");
+	}
+
+	@Test
+	void aChildOfAnOrdinaryParentKeepsItsOwnBudgetAndIsNotCountedAgainstTheParents() {
+		SessionEntity parent = session(SessionState.IDLE).toBuilder().costBudgetUsd(new BigDecimal("1.00")).build();
+		sessions.seed(parent);
+		SessionEntity child = childOf(parent); // a 7.4 child of a development session: no tree budget
+		journal.setCostToDate(parent.id(), new BigDecimal("0.10"));
+		journal.setCostToDate(child.id(), new BigDecimal("9.00"));
+
+		sessionService.sendUserMessage(child.id(), "fine: it has no budget and the parent's is its own business");
+		sidecars.spawn(parent, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		sessionService.sendUserMessage(parent.id(), "fine: the child's cost is not part of the parent's budget");
+	}
+
+	@Test
 	void sendUserMessageEnqueuesAndWakesAParkedSession() {
 		SessionEntity s = session(SessionState.PARKED);
 

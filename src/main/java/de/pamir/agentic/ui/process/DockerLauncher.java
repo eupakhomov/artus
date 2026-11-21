@@ -141,17 +141,21 @@ public class DockerLauncher {
 		s.contextDirs().forEach(dir -> addIfPresent(readOnly, dir));
 		s.pluginDirs().forEach(dir -> addIfPresent(readOnly, dir));
 
-		Path gitDir = Path.of(s.repoPath(), ".git");
-		if (!Files.isDirectory(gitDir)) {
-			throw new IllegalStateException("Docker sessions need a regular git checkout; " + gitDir + " is not a directory");
+		// an aggregate has no checkout: just its scratch dir (rw) and the ecosystem (ro, mounted above) — no git plumbing
+		Path gitDir = s.isAggregate() ? null : Path.of(s.repoPath(), ".git");
+		GitLayout layout = new GitLayout(null, null);
+		if (gitDir != null) {
+			if (!Files.isDirectory(gitDir)) {
+				throw new IllegalStateException("Docker sessions need a regular git checkout; " + gitDir + " is not a directory");
+			}
+			// a fresh clone may lack hooks/ — mounting a missing source is an error, and we want it host-owned
+			try {
+				Files.createDirectories(gitDir.resolve("hooks"));
+			} catch (IOException e) {
+				throw new IllegalStateException("cannot prepare " + gitDir + ": " + e.getMessage(), e);
+			}
+			layout = validateGitLayout(worktree, gitDir);
 		}
-		// a fresh clone may lack hooks/ — mounting a missing source is an error, and we want it host-owned
-		try {
-			Files.createDirectories(gitDir.resolve("hooks"));
-		} catch (IOException e) {
-			throw new IllegalStateException("cannot prepare " + gitDir + ": " + e.getMessage(), e);
-		}
-		GitLayout layout = validateGitLayout(worktree, gitDir);
 		List<DockerSettings.Mount> extra = d.extraMounts().stream().map(DockerSettings::parseMount).toList();
 		DockerCommandBuilder.Spec spec = new DockerCommandBuilder.Spec(s.id(),
 				s.dockerImage() == null ? d.image() : s.dockerImage(), owner(worktree), d.network(), d.cpus(), d.memory(),
