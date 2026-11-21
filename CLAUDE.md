@@ -536,9 +536,12 @@ effect on the next use with no backend restart.
   `<repo>/.git` rw with `hooks/`+`config` ro, the worktree's own `.git` file ro, `.git/worktrees` ro except this session's admin dir
   (whose `commondir`/`gitdir` are ro) — all of it re-validated on every spawn (`DockerLauncher.validateGitLayout`), because host git
   runs in the worktree and a container-planted `core.fsmonitor` would execute on the host; ecosystem/context ro); skills/agents are **copied** into the worktree instead of
-  symlinked; per-session CLI home with `TMPDIR`/`CLAUDE_CODE_TMPDIR` inside it and a whitelisted generated `.gitconfig`. Env values
-  never reach argv/DB/logs (`-e NAME`, values via the docker client's process env; `env-passthrough` = names, `env-overrides` =
-  non-secret `NAME=value`; a loopback gateway URL is rewritten to `host.docker.internal`). The container's MCP file carries a
+  symlinked; per-session CLI home with `TMPDIR`/`CLAUDE_CODE_TMPDIR` inside it and a whitelisted generated `.gitconfig`. The home is container-writable, so the host never follows links in it
+  (`DockerLauncher.prepareHome`: delete-then-`CREATE_NEW`+`NOFOLLOW_LINKS`) and never lets it steer the docker client: secret and
+  ordinary env values never reach argv/DB/logs (`-e NAME`, values via the docker client's process env), except variables that
+  steer the client itself (`HOME`, `PATH`, `TMPDIR`, `DOCKER_*`, `XDG_*`, `SSH_*`, `LD_*` …), which travel as `-e NAME=value`
+  (`DockerLauncher.clientSensitive`); `env-passthrough` = names, `env-overrides` =
+  non-secret `NAME=value`; a loopback gateway URL is rewritten to `host.docker.internal`. The container's MCP file carries a
   **scoped token** (`McpSessionTokens`, `McpScopeFilter`: `/api/mcp/**` only, `tools/call` must name the token's own `sessionId`) —
   never the dashboard token. Creation is a 400 (never a silent host fallback) for: no engine/image, no model credential, backend
   bound to loopback, code intelligence, a catalog stdio tool not marked `docker`. Needs `scripts/build-image.sh` and a

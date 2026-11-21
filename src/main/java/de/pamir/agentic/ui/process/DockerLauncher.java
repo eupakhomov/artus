@@ -117,15 +117,21 @@ public class DockerLauncher {
 		Path home = homeDir(s.id());
 		prepareHome(s, home);
 
-		Map<String, String> env = new LinkedHashMap<>(sidecarEnv);
-		env.putAll(DockerEnv.resolve(d, hostEnv, s.envVars()));
-		env.put("HOME", home.toString());
-		env.put("CLAUDE_CONFIG_DIR", home.resolve(".claude").toString());
-		env.put("CODEX_HOME", home.resolve(".codex").toString());
+		Map<String, String> all = new LinkedHashMap<>(sidecarEnv);
+		all.putAll(DockerEnv.resolve(d, hostEnv, s.envVars()));
+		all.put("HOME", home.toString());
+		all.put("CLAUDE_CONFIG_DIR", home.resolve(".claude").toString());
+		all.put("CODEX_HOME", home.resolve(".codex").toString());
 		// never rely on /tmp inside the container: Docker creates the parents of a mount point as root, and the Claude
 		// CLI refuses a /tmp/claude-<uid> it does not own (found live when a worktree root lived under /tmp/claude-1000)
-		env.put("TMPDIR", home.resolve("tmp").toString());
-		env.put("CLAUDE_CODE_TMPDIR", home.resolve("tmp").toString());
+		all.put("TMPDIR", home.resolve("tmp").toString());
+		all.put("CLAUDE_CODE_TMPDIR", home.resolve("tmp").toString());
+		// The docker CLIENT runs on the host with this environment. The session home is container-writable, so
+		// anything that steers the client (HOME -> ~/.docker config/contexts/credential helpers, DOCKER_*, ssh, the
+		// loader ...) must never reach it: those travel inside the argv instead (non-secret by nature).
+		Map<String, String> env = new LinkedHashMap<>();
+		Map<String, String> literal = new LinkedHashMap<>();
+		all.forEach((name, value) -> (clientSensitive(name) ? literal : env).put(name, value));
 
 		Set<Path> readOnly = new LinkedHashSet<>();
 		if (mcpFile != null) {
@@ -150,8 +156,17 @@ public class DockerLauncher {
 		DockerCommandBuilder.Spec spec = new DockerCommandBuilder.Spec(s.id(),
 				s.dockerImage() == null ? d.image() : s.dockerImage(), owner(worktree), d.network(), d.cpus(), d.memory(),
 				worktree, gitDir, layout.gitFile(), layout.adminDir(), home, Path.of(s.cwdPath()), new ArrayList<>(readOnly), List.of(), extra,
-				new LinkedHashSet<>(env.keySet()), command);
+				new LinkedHashSet<>(env.keySet()), literal, command);
 		return new Plan(DockerCommandBuilder.build(spec), env);
+	}
+
+	/** True for variable names that change how the host-side docker client (or ssh / the loader it may start) behaves. */
+	static boolean clientSensitive(String name) {
+		String n = name.toUpperCase(java.util.Locale.ROOT);
+		return n.equals("HOME") || n.equals("PATH") || n.equals("TMPDIR") || n.equals("TMP") || n.equals("TEMP")
+				|| n.equals("USERPROFILE") || n.equals("APPDATA") || n.startsWith("DOCKER_") || n.startsWith("XDG_")
+				|| n.startsWith("SSH_") || n.startsWith("LD_") || n.startsWith("DYLD_") || n.startsWith("BUILDX_")
+				|| n.startsWith("BUILDKIT_") || n.startsWith("COMPOSE_");
 	}
 
 	/** The worktree's {@code .git} file and its admin dir under the shared git dir. */
@@ -226,16 +241,17 @@ public class DockerLauncher {
 
 	private void prepareHome(SessionEntity s, Path home) {
 		try {
-			Files.createDirectories(home.resolve(".claude"));
-			Files.createDirectories(home.resolve(".codex"));
-			Files.createDirectories(home.resolve("tmp"));
+			// The home is mounted read-write, so everything in it is container-controlled: a previous run may have
+			// planted symlinks. Nothing here may follow one (it would write or chmod a host file with our rights).
+			ensureRealDir(home);
+			ensureRealDir(home.resolve(".claude"));
+			ensureRealDir(home.resolve(".codex"));
+			ensureRealDir(home.resolve("tmp"));
 			writeGitConfig(home.resolve(".gitconfig"));
 			if ("codex".equals(s.provider())) {
 				Path auth = userHome.resolve(".codex").resolve("auth.json");
 				if (Files.isRegularFile(auth)) {
-					Path target = home.resolve(".codex").resolve("auth.json");
-					Files.copy(auth, target, StandardCopyOption.REPLACE_EXISTING);
-					setOwnerOnly(target);
+					writeOwnerOnly(home.resolve(".codex").resolve("auth.json"), Files.readAllBytes(auth));
 				}
 			}
 		} catch (IOException e) {
@@ -260,8 +276,32 @@ public class DockerLauncher {
 				ini.append('[').append(section).append("]\n").append(body);
 			}
 		}
-		Files.writeString(file, ini.toString());
-		setOwnerOnly(file);
+		writeOwnerOnly(file, ini.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+	}
+
+	/** A real directory at {@code dir}: a planted symlink or file there is removed itself, never followed. */
+	private static void ensureRealDir(Path dir) throws IOException {
+		if (Files.exists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+			Files.delete(dir); // deletes the link/file entry only
+		}
+		Files.createDirectories(dir);
+	}
+
+	/**
+	 * Creates {@code file} fresh, owner-only, without following links: any existing entry (including a planted
+	 * symlink) is removed itself first, then {@code CREATE_NEW} + {@code NOFOLLOW_LINKS} guarantees the open cannot
+	 * land on a link. The old container is already dead when this runs, so there is no race with it.
+	 */
+	private static void writeOwnerOnly(Path file, byte[] content) throws IOException {
+		Files.deleteIfExists(file);
+		Set<java.nio.file.OpenOption> options = Set.of(java.nio.file.StandardOpenOption.CREATE_NEW,
+				java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+		try (var channel = Files.newByteChannel(file, options, java.nio.file.attribute.PosixFilePermissions
+				.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
+			channel.write(java.nio.ByteBuffer.wrap(content));
+		} catch (UnsupportedOperationException nonPosix) {
+			Files.write(file, content, java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE);
+		}
 	}
 
 	/** {@code git config --global} restricted to {@link #GIT_KEYS}; empty when git or the file is absent. */

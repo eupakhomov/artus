@@ -83,9 +83,13 @@ class DockerLauncherTest {
 		assertThat(plan.env()).containsEntry("ANTHROPIC_AUTH_TOKEN", "sk-secret-value")
 				.containsEntry("ANTHROPIC_BASE_URL", "http://host.docker.internal:4000")
 				.containsEntry("EXTRA", "1").containsEntry("ENABLE_TOOL_SEARCH", "true")
-				.containsEntry("HOME", home.toString()).containsEntry("CLAUDE_CONFIG_DIR", home.resolve(".claude").toString())
-				.containsEntry("TMPDIR", home.resolve("tmp").toString())
-				.containsEntry("CLAUDE_CODE_TMPDIR", home.resolve("tmp").toString());
+				.containsEntry("CLAUDE_CONFIG_DIR", home.resolve(".claude").toString());
+		// variables that steer the docker CLIENT never go through its process environment (the home is container-
+		// writable: a planted ~/.docker/config.json or context would run on the host) — they travel as -e NAME=value
+		assertThat(plan.env()).doesNotContainKeys("HOME", "TMPDIR", "PATH");
+		assertThat(plan.argv()).containsSubsequence("-e", "HOME=" + home);
+		assertThat(plan.argv()).contains("TMPDIR=" + home.resolve("tmp"));
+		assertThat(plan.env()).containsEntry("CLAUDE_CODE_TMPDIR", home.resolve("tmp").toString()); // harmless to the client
 		assertThat(Files.isDirectory(home.resolve("tmp"))).isTrue();
 		assertThat(plan.argv()).contains("type=bind,src=" + repo.resolve(".git") + ",dst=" + repo.resolve(".git"));
 		assertThat(plan.argv()).contains("type=bind,src=" + repo.resolve(".git/hooks") + ",dst=" + repo.resolve(".git/hooks") + ",readonly");
@@ -102,6 +106,54 @@ class DockerLauncherTest {
 		assertThat(ini).contains("[user]", "name = \"Ada \\\"Q\\\" Lovelace\"", "email = \"ada@example.org\"",
 				"[core]", "autocrlf = \"true\"");
 		assertThat(ini).doesNotContain("credential", "gpg", "include");
+	}
+
+	@Test
+	void clientSteeringVariablesFromPassthroughOrSessionEnvAreKeptOffTheClientEnvironmentToo() throws Exception {
+		assertThat(DockerLauncher.clientSensitive("HOME")).isTrue();
+		assertThat(DockerLauncher.clientSensitive("docker_host")).isTrue();
+		assertThat(DockerLauncher.clientSensitive("DOCKER_CONFIG")).isTrue();
+		assertThat(DockerLauncher.clientSensitive("XDG_CONFIG_HOME")).isTrue();
+		assertThat(DockerLauncher.clientSensitive("SSH_AUTH_SOCK")).isTrue();
+		assertThat(DockerLauncher.clientSensitive("LD_PRELOAD")).isTrue();
+		assertThat(DockerLauncher.clientSensitive("PATH")).isTrue();
+		assertThat(DockerLauncher.clientSensitive("ANTHROPIC_AUTH_TOKEN")).isFalse();
+		SessionEntity withEnv = SessionEntity.builder().id(id).name("s").provider("claude").repoPath(repo.toString())
+				.branch("b").baseBranch("main").worktreePath(worktree.toString()).state(SessionState.STARTING)
+				.contextDirs(List.of()).pluginDirs(List.of()).allowedTools(List.of()).disallowedTools(List.of())
+				.tools(List.of()).dockerEnabled(true).dockerImage("artus-session:test")
+				.envVars(mapper.readTree("{\"DOCKER_HOST\":\"ssh://evil\",\"MY_FLAG\":\"1\"}")).build();
+		var plan = launcher.plan(withEnv, List.of("node", "x"), null, Map.of());
+		assertThat(plan.env()).doesNotContainKey("DOCKER_HOST").containsEntry("MY_FLAG", "1");
+		assertThat(plan.argv()).contains("DOCKER_HOST=ssh://evil");
+	}
+
+	@Test
+	void aSymlinkPlantedInTheHomeByAContainerIsReplacedNeverFollowedOnTheHost() throws Exception {
+		Path victim = Files.writeString(tmp.resolve("victim.txt"), "precious");
+		Path victimDir = Files.createDirectories(tmp.resolve("victim-dir"));
+		Path home = launcher.homeDir(id);
+		Files.createDirectories(home);
+		Files.createSymbolicLink(home.resolve(".gitconfig"), victim);   // host write target
+		Files.createSymbolicLink(home.resolve(".codex"), victimDir);    // directory that would receive auth.json
+		Files.createSymbolicLink(home.resolve("tmp"), victimDir);
+		Files.createDirectories(tmp.resolve("userhome/.codex"));
+		Files.writeString(tmp.resolve("userhome/.codex/auth.json"), "{\"k\":1}");
+		java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--");
+		Files.setPosixFilePermissions(victim, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+
+		launcher.plan(session("codex"), List.of("node", "x"), null, Map.of());
+
+		assertThat(Files.readString(victim)).isEqualTo("precious");
+		assertThat(Files.getPosixFilePermissions(victim)).isEqualTo(java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+		try (var children = Files.list(victimDir)) {
+			assertThat(children.toList()).isEmpty();
+		}
+		assertThat(Files.isSymbolicLink(home.resolve(".gitconfig"))).isFalse();
+		assertThat(Files.isSymbolicLink(home.resolve(".codex"))).isFalse();
+		assertThat(Files.isSymbolicLink(home.resolve("tmp"))).isFalse();
+		assertThat(Files.readString(home.resolve(".codex/auth.json"))).isEqualTo("{\"k\":1}");
+		assertThat(Files.readString(home.resolve(".gitconfig"))).contains("[user]");
 	}
 
 	@Test

@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -41,10 +42,13 @@ public final class DockerCommandBuilder {
 	 * @param readOnly   host paths mounted read-only (ecosystem, context dirs, skills, plugins, MCP file, graph dir)
 	 * @param readWrite  extra rw host paths besides the worktree and home (the aggregate's scratch dir, ...)
 	 * @param envNames   variables to pass as {@code -e NAME}; their values are set by the caller on the process
+	 * @param literalEnv non-secret variables that must NOT travel through the docker client's own environment (they
+	 *                   would steer the client itself, e.g. {@code HOME}, {@code DOCKER_*}) — emitted as {@code -e NAME=value}
 	 */
 	public record Spec(UUID sessionId, String image, String user, String network, String cpus, String memory,
 					   Path worktree, Path gitDir, Path gitFile, Path adminDir, Path home, Path workdir, List<Path> readOnly, List<Path> readWrite,
-					   List<DockerSettings.Mount> extraMounts, Set<String> envNames, List<String> command) {
+					   List<DockerSettings.Mount> extraMounts, Set<String> envNames, Map<String, String> literalEnv,
+					   List<String> command) {
 	}
 
 	private DockerCommandBuilder() {
@@ -95,6 +99,7 @@ public final class DockerCommandBuilder {
 		for (String name : s.envNames()) {
 			a.addAll(List.of("-e", name));
 		}
+		s.literalEnv().forEach((name, value) -> a.addAll(List.of("-e", name + "=" + value)));
 		if (s.workdir() != null) {
 			a.addAll(List.of("-w", s.workdir().toString()));
 		}

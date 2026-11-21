@@ -19,7 +19,7 @@ class DockerCommandBuilderTest {
 		return new DockerCommandBuilder.Spec(ID, "artus-session:latest", "1000:1000", "bridge", null, null,
 				Path.of("/wt/s1"), gitDir, gitDir == null ? null : Path.of("/wt/s1/.git"),
 				gitDir == null ? null : gitDir.resolve("worktrees/s1"), Path.of("/home/u/agentic-docker-home/" + ID), Path.of("/wt/s1/svc"),
-				ro, List.of(), List.of(), env, List.of("node", "/opt/artus/sidecar/dist/index.js", "--cwd", "/wt/s1/svc"));
+				ro, List.of(), List.of(), env, java.util.Map.of(), List.of("node", "/opt/artus/sidecar/dist/index.js", "--cwd", "/wt/s1/svc"));
 	}
 
 	@Test
@@ -73,9 +73,19 @@ class DockerCommandBuilderTest {
 	}
 
 	@Test
+	void literalEnvTravelsInTheArgvAndNamedEnvStaysByName() {
+		var s = new DockerCommandBuilder.Spec(ID, "img", "1:1", "bridge", null, null, Path.of("/wt"), null, null, null, null, null,
+				List.of(), List.of(), List.of(), new LinkedHashSet<>(List.of("ANTHROPIC_AUTH_TOKEN")),
+				java.util.Map.of("HOME", "/h/s1"), List.of("x"));
+		List<String> a = DockerCommandBuilder.build(s);
+		assertThat(a).containsSubsequence("-e", "ANTHROPIC_AUTH_TOKEN");
+		assertThat(a).containsSubsequence("-e", "HOME=/h/s1");
+	}
+
+	@Test
 	void extraMountsAndLimits() {
 		var s = new DockerCommandBuilder.Spec(ID, "img", "1:1", "host", "2", "4g", Path.of("/wt"), null, null, null, null, null,
-				List.of(), List.of(), List.of(DockerSettings.parseMount("/h/.m2:/root/.m2:ro")), Set.of(), List.of("x"));
+				List.of(), List.of(), List.of(DockerSettings.parseMount("/h/.m2:/root/.m2:ro")), Set.of(), java.util.Map.of(), List.of("x"));
 		List<String> a = DockerCommandBuilder.build(s);
 		assertThat(a).containsSubsequence("--network", "host", "--cpus", "2", "--memory", "4g");
 		assertThat(a).contains("type=bind,src=/h/.m2,dst=/root/.m2,readonly");

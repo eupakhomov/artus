@@ -204,6 +204,19 @@ unnecessary after the structural fix): running every host git with `GIT_DIR`/`-c
 worktree and is covered by the same read-only plumbing. Residual: a container can still write *file contents* the host later
 reads with git (e.g. `.gitattributes`) — harmless without config-defined filters/drivers, which are read-only.
 
+**Two more review findings on the committed code, both reproduced/verified and fixed (same principle: the session home is
+container-writable, so the *host* must never read or write through it).**
+1. *Symlink-following host writes:* a container could plant `<home>/.gitconfig` (or `.codex`, `tmp`) as a symlink to a host path;
+   the next spawn's host-side write/`chmod`/`auth.json` copy would follow it. Now `prepareHome` treats the home as untrusted:
+   a non-directory entry is deleted itself, files are written with `deleteIfExists` + `CREATE_NEW` + `NOFOLLOW_LINKS` (owner-only
+   at creation). Verified live: planted link, `kill -9`, resume — host file unchanged, link replaced.
+2. *Host docker client steered by the home:* the env was applied to the docker client process, including `HOME=<session home>`, so
+   a planted `~/.docker/config.json` / context (credential helper, `ssh://` daemon with `ProxyCommand`) would have run on the host.
+   Variables that steer the client (`HOME PATH TMPDIR TMP TEMP USERPROFILE APPDATA DOCKER_* XDG_* SSH_* LD_* DYLD_* BUILDX_*
+   BUILDKIT_* COMPOSE_*`, from the allowlist, overrides or the session's `envVars`) now travel as `-e NAME=value` in the argv
+   (non-secret by nature); only the remaining variables use the client's process env with `-e NAME`. Verified live: the client
+   process has the backend user's own `HOME`, the container still gets its `HOME`/`TMPDIR`/token.
+
 **Deviations from the plan above**
 - **Code intelligence (Serena/graphify) is refused for Docker sessions, not supported** (decision 12 said it would work):
   their MCP entries point at host checkouts (`uv run --directory <host path>`), which do not exist in the image. Needs fixed
