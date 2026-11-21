@@ -405,16 +405,20 @@ system prompt says to treat that as data. It has no repo tools; its MCP tools (s
 permission prompt is the human gate for the whole plan), and pre-approved `plan_status`, `message_child`, `read_child_changes`,
 `record_summary`, `list_services`, `check_children`; `spawn_child_session` is refused for it. `plan_children(tasks[{key, servicePath,
 branch, prompt, dependsOn[], model?}])` is validated (`AggregateService.validatePlan`: keys, branch names, known services,
-dependencies exist, no cycles, max 5 tasks, no two tasks on one service+branch; `publishes:true` is rejected — not built yet),
+dependencies exist, no cycles, at most `orchestration.max-children` tasks (Settings → Orchestration, default 5, 1–12; the same cap bounds
+7.4's `spawn_child_session`; `OrchestrationSettingsService`, `/api/orchestration/settings`), no two tasks on one service+branch; `publishes:true` is rejected — not built yet),
 stored in `aggregate_task`, and **the backend scheduler** (`AggregateService.schedule`, also a 30 s tick) starts every task whose
 dependencies are `done` as an ordinary development child (template ← child defaults ← task model; Docker/Slack/ecosystem follow
 the aggregate; permission mode inherited, `plan` → `acceptEdits`), with the dependencies' structured handovers appended to its
 kickoff prompt; at `ARTUS_MAX_SESSIONS` a ready task simply waits. A child ends with `report_result(status, summary, artifacts,
 contractChanges, openIssues, testStatus)`; `done` is **refused while its worktree is dirty**. The aggregate is woken only when a task
 is blocked/failed/crashed/closed-unreported (`ChildSessionEnded`) or when every task is done (once per plan; it then calls
-`record_summary`). `costBudgetUsd` on an aggregate is a **tree budget** (its own + all children; children have none). Not built yet:
-publishing chain (`publishes`), nudge/auto-handover for a silent child, `open_child_prs`, `orchestration.max-children` setting
-(constant 5), the template editor's type, Slack mirroring of plan/summary. Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
+`record_summary`). A **silent child** is chased: the first time a running child goes idle without having reported (`ChildTurnSettled`) it
+gets one reminder; the second time the backend writes the handover itself (`HandoffService` brief from its transcript, or a note that
+none could be made; status `blocked`) and wakes the aggregate. A child the startup sweep marks interrupted (`backend_restart`) keeps its
+task `running` (it is resumable) and the aggregate gets a `warning`. A template may carry `sessionType: aggregate` + `childConfig`
+(template editor "Type"; the create dialog follows it). `costBudgetUsd` on an aggregate is a **tree budget** (its own + all children;
+children have none). Not built yet: publishing chain (`publishes`), `open_child_prs`, Slack mirroring of plan/summary. Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
 the close dialog's checkbox, default on) closes the aggregate first (so its scheduler cannot start another child), then every open child
 with a clean worktree (`SessionService.closeChildren`, never commits/stashes/discards for you); a child that cannot be closed stays
 open and gets a `warning` in its own transcript (the aggregate's widget — and its dialog — are gone by then). 400 for a non-aggregate.

@@ -30,8 +30,6 @@ import java.util.UUID;
 @Component
 public class OrchestrationMcpTools {
 
-	/** Fixed internal cap — how many children one parent may ever spawn (lifetime, not concurrent). */
-	private static final int MAX_CHILDREN = 5;
 
 	public record ChildInfo(String id, String name, String servicePath, String state, BigDecimal costToDate,
 							 boolean reported) {
@@ -46,17 +44,26 @@ public class OrchestrationMcpTools {
 	private final ObjectMapper mapper;
 	/** Phase 27 track B; null in unit tests built without it (every parent is then an ordinary 7.4 parent). */
 	private final AggregateService aggregates;
+	/** Null in unit tests: the default cap applies. */
+	private final OrchestrationSettingsService limits;
 
 	public OrchestrationMcpTools(SettingsService settings, SessionRepository sessions, SessionService sessionService,
 								  GitWorktreeService worktrees, EventJournal journal, JournalPublisher journalPublisher,
 								  ObjectMapper mapper) {
-		this(settings, sessions, sessionService, worktrees, journal, journalPublisher, mapper, null);
+		this(settings, sessions, sessionService, worktrees, journal, journalPublisher, mapper, null, null);
+	}
+
+	public OrchestrationMcpTools(SettingsService settings, SessionRepository sessions, SessionService sessionService,
+								  GitWorktreeService worktrees, EventJournal journal, JournalPublisher journalPublisher,
+								  ObjectMapper mapper, AggregateService aggregates) {
+		this(settings, sessions, sessionService, worktrees, journal, journalPublisher, mapper, aggregates, null);
 	}
 
 	@org.springframework.beans.factory.annotation.Autowired
 	public OrchestrationMcpTools(SettingsService settings, SessionRepository sessions, SessionService sessionService,
 								  GitWorktreeService worktrees, EventJournal journal, JournalPublisher journalPublisher,
-								  ObjectMapper mapper, AggregateService aggregates) {
+								  ObjectMapper mapper, AggregateService aggregates, OrchestrationSettingsService limits) {
+		this.limits = limits;
 		this.aggregates = aggregates;
 		this.settings = settings;
 		this.sessions = sessions;
@@ -109,9 +116,10 @@ public class OrchestrationMcpTools {
 		if (parent.parentSessionId() != null) {
 			throw new IllegalStateException("child sessions cannot spawn their own children (depth 1 only)");
 		}
-		if (sessions.countChildren(parent.id()) >= MAX_CHILDREN) {
+		int maxChildren = limits == null ? OrchestrationSettingsService.DEFAULT_MAX_CHILDREN : limits.maxChildren();
+		if (sessions.countChildren(parent.id()) >= maxChildren) {
 			throw new IllegalStateException(
-					"this session already has the maximum of " + MAX_CHILDREN + " children");
+					"this session already has the maximum of " + maxChildren + " children (Settings → Orchestration)");
 		}
 		Path service = Path.of(servicePath).toAbsolutePath().normalize();
 		Path repoRoot = worktrees.repoRootOf(service)

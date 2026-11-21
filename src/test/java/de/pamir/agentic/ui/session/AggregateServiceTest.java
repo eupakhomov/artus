@@ -95,6 +95,8 @@ class AggregateServiceTest {
 	private SessionService sessionService;
 	private GitWorktreeService worktrees;
 	private AggregateService service;
+	private JournalPublisher journalPublisher;
+	private SettingsService settingsMock;
 	private SessionEntity aggregate;
 	private final List<SessionEntity> children = new ArrayList<>();
 
@@ -111,6 +113,7 @@ class AggregateServiceTest {
 		sessionService = mock(SessionService.class);
 		worktrees = mock(GitWorktreeService.class);
 		SettingsService settings = mock(SettingsService.class);
+		settingsMock = settings;
 		Settings current = mock(Settings.class);
 		when(settings.current()).thenReturn(current);
 		when(current.monorepoServiceGlobs()).thenReturn("");
@@ -138,7 +141,8 @@ class AggregateServiceTest {
 			children.add(child);
 			return child;
 		});
-		service = new AggregateService(tasks, sessions, sessionService, worktrees, settings, mock(JournalPublisher.class), mapper);
+		journalPublisher = mock(JournalPublisher.class);
+		service = new AggregateService(tasks, sessions, sessionService, worktrees, settings, journalPublisher, mapper);
 	}
 
 	private static AggregateService.PlanTask task(String key, String service, String... deps) {
@@ -312,12 +316,121 @@ class AggregateServiceTest {
 	}
 
 	@Test
+	void aChildInterruptedByABackendRestartKeepsItsTaskRunningAndOnlyTellsTheAggregate() {
+		service.plan(aggId, List.of(task("lib", "lib")));
+		UUID libChild = tasks.rows.get(0).childId();
+
+		service.onChildEnded(new ChildSessionEnded(libChild, aggId, "interrupted"));
+
+		assertThat(tasks.rows.get(0).state()).isEqualTo("running");              // resumable, not failed
+		verify(sessionService, never()).sendUserMessage(any(), anyString());       // the aggregate is interrupted too: no wake-up
+		ArgumentCaptor<tools.jackson.databind.node.ObjectNode> note = ArgumentCaptor.forClass(tools.jackson.databind.node.ObjectNode.class);
+		verify(journalPublisher).record(eq(aggId), eq("warning"), note.capture());
+		assertThat(note.getValue().path("message").asText()).contains("task \"lib\"", "interrupted by a backend restart", "resume it");
+		// once the user resumes it and it reports, the task completes as usual
+		service.onChildReported(libChild, done("finished after the restart"));
+		assertThat(tasks.rows.get(0).state()).isEqualTo("done");
+	}
+
+	@Test
 	void aTaskWhoseChildCannotBeCreatedFailsAndWakesTheAggregate() {
 		org.mockito.Mockito.doThrow(new IllegalArgumentException("branch already exists")).when(sessionService).create(any());
 		service.plan(aggId, List.of(task("lib", "lib")));
 
 		assertThat(tasks.rows.get(0).state()).isEqualTo("failed");
 		verify(sessionService).sendUserMessage(eq(aggId), org.mockito.ArgumentMatchers.contains("could not be started: branch already exists"));
+	}
+
+	@Test
+	void theConfiguredCapDecidesHowManyTasksAPlanMayHave() {
+		OrchestrationSettingsService limits = mock(OrchestrationSettingsService.class);
+		when(limits.maxChildren()).thenReturn(2);
+		AggregateService capped = new AggregateService(tasks, sessions, sessionService, worktrees, mock(SettingsService.class),
+				journalPublisher, mapper, limits);
+		assertThatThrownBy(() -> capped.plan(aggId, List.of(task("a", "x"), task("b", "y"), task("c", "z"))))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at most 2");
+	}
+
+	// --- a child that goes idle without reporting (decision 5) ---
+
+	private AggregateService withHandoff(HandoffService handoff) {
+		AggregateService svc = new AggregateService(tasks, sessions, sessionService, worktrees, settingsMock,
+				journalPublisher, mapper, null, handoff);
+		svc.runAsyncWith(Runnable::run);
+		return svc;
+	}
+
+	@Test
+	void aChildThatGoesIdleWithoutReportingIsRemindedOnceAndItsTaskStaysRunning() {
+		service.plan(aggId, List.of(task("lib", "lib")));
+		UUID libChild = tasks.rows.get(0).childId();
+
+		service.onChildSettled(new ChildTurnSettled(libChild, aggId));
+
+		verify(sessionService).sendUserMessage(libChild, AggregateService.NUDGE);
+		assertThat(AggregateService.NUDGE).contains("report_result", "COMMIT", "blocked");
+		assertThat(tasks.rows.get(0).state()).isEqualTo("running");
+		verify(sessionService, never()).sendUserMessage(eq(aggId), anyString());   // the aggregate is not bothered yet
+	}
+
+	@Test
+	void aChildThatAlreadyReportedIsNeverChased() {
+		service.plan(aggId, List.of(task("lib", "lib")));
+		UUID libChild = tasks.rows.get(0).childId();
+		service.onChildReported(libChild, done("all good"));
+
+		service.onChildSettled(new ChildTurnSettled(libChild, aggId));
+		service.onChildSettled(new ChildTurnSettled(libChild, aggId));
+
+		verify(sessionService, never()).sendUserMessage(eq(libChild), anyString());
+		assertThat(tasks.rows.get(0).state()).isEqualTo("done");
+	}
+
+	@Test
+	void theSecondIdleTurnWithoutAReportMakesTheBackendWriteTheHandoverAndWakeTheAggregate() {
+		HandoffService handoff = mock(HandoffService.class);
+		AggregateService svc = withHandoff(handoff);
+		svc.plan(aggId, List.of(task("lib", "lib"), task("app", "app", "lib")));
+		UUID libChild = tasks.rows.get(0).childId();
+		when(handoff.summarize(libChild)).thenReturn("Added the field; tests not run.");
+
+		svc.onChildSettled(new ChildTurnSettled(libChild, aggId));   // 1st: reminder
+		svc.onChildSettled(new ChildTurnSettled(libChild, aggId));   // 2nd: the backend steps in
+
+		assertThat(tasks.rows).extracting(AggregateTask::state).containsExactly("blocked", "waiting");
+		assertThat(tasks.rows.get(0).handover().path("summary").asText()).contains("went idle twice", "Added the field; tests not run.");
+		ArgumentCaptor<String> msg = ArgumentCaptor.forClass(String.class);
+		verify(sessionService).sendUserMessage(eq(aggId), msg.capture());
+		assertThat(msg.getValue()).contains("BLOCKED", "went idle twice", "<<<child-report lib #");
+	}
+
+	@Test
+	void ifTheBriefCannotBeGeneratedTheHandoverSaysSoInsteadOfFailing() {
+		HandoffService handoff = mock(HandoffService.class);
+		AggregateService svc = withHandoff(handoff);
+		svc.plan(aggId, List.of(task("lib", "lib")));
+		UUID libChild = tasks.rows.get(0).childId();
+		when(handoff.summarize(libChild)).thenThrow(new IllegalStateException("the system session is busy"));
+
+		svc.onChildSettled(new ChildTurnSettled(libChild, aggId));
+		svc.onChildSettled(new ChildTurnSettled(libChild, aggId));
+
+		assertThat(tasks.rows.get(0).state()).isEqualTo("blocked");
+		assertThat(tasks.rows.get(0).handover().path("summary").asText()).contains("could not be generated", "the system session is busy");
+	}
+
+	@Test
+	void aReportThatArrivesWhileTheBriefIsBeingWrittenWins() {
+		HandoffService handoff = mock(HandoffService.class);
+		AggregateService svc = withHandoff(handoff);
+		svc.plan(aggId, List.of(task("lib", "lib")));
+		UUID libChild = tasks.rows.get(0).childId();
+
+		svc.onChildReported(libChild, done("reported in time"));
+		svc.autoHandover(libChild);                                   // the slow half runs after the child already reported
+
+		assertThat(tasks.rows.get(0).state()).isEqualTo("done");
+		verify(handoff, never()).summarize(any());
 	}
 
 	@Test

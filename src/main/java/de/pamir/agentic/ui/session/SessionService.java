@@ -703,6 +703,10 @@ public class SessionService {
 			}
 			return; // queued messages stay queued until the budget is raised
 		}
+		if (session.parentSessionId() != null && sessions.peekQueue(id).isEmpty()) {
+			// phase 27 track B: a child whose turn ended with nothing queued — did it report?
+			events.publishEvent(new ChildTurnSettled(id, session.parentSessionId()));
+		}
 		// peek (not pop): only removed from the queue once dispatch actually succeeds, so a
 		// dead sidecar handle or transient send failure can't silently drop the message
 		sessions.peekQueue(id).ifPresent(next -> {
@@ -839,6 +843,10 @@ public class SessionService {
 			sessions.markClosed(id);
 		} else {
 			sessions.updateState(id, state, crashReason);
+		}
+		if (state == SessionState.CRASHED && CRASH_BACKEND_RESTART.equals(crashReason)) {
+			// phase 27 track B: an interrupted child is resumable, not failed — but its aggregate should hear about it
+			sessions.find(id).ifPresent(s -> publishChildEnded(s, "interrupted"));
 		}
 		ObjectNode event = mapper.createObjectNode().put("state", state.name());
 		if (state == SessionState.CRASHED && crashReason != null) {

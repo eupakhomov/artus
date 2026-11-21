@@ -353,12 +353,15 @@ the reason, and — found live — each kept child gets a `warning` journaled in
 dialog showing a result) unmounts the instant the aggregate is CLOSED, seconds before the response arrives. **Still missing from B4:**
 the template editor's session type, Slack mirroring of plan approval/summary.
 
-**Not done yet (still planned):** decision 5a's publishing chain (`publishes` is rejected with an explanation until it exists —
-push + PR, awaiting merge, publish check, awaiting-version card); decision 5's nudge + automatic `HandoffService` handover for a
-child that goes idle without reporting; `open_child_prs` (B3); the `orchestration.max-children` setting (a constant `MAX_TASKS = 5`
-for now, `MAX_CHILDREN` untouched for 7.4); the remaining B4 items listed above; the aggregate's reflection scope
-(it follows from `servicePath` = ecosystem root but is untested). Known gap: a child the *startup sweep* marks CRASHED
-(`backend_restart`) does not block its task — it is "interrupted" and resumable; the aggregate is not told.
+**Follow-ups built and verified live (2026-11-21):** the silent-child chase (decision 5: a reminder, then an automatic `blocked` handover —
+driven for real by the dummy credentials making every child turn end without a report; the aggregate was woken with the marker-wrapped
+text); the `orchestration.max-children` setting + Settings → Orchestration panel (a 3-task plan with cap 2 is refused, 13 is a 400); the
+template editor's session type (a session created from an aggregate template got the type, the child defaults and the mode); the restart
+gap (a `kill -9` left the task `running` and journaled a `warning` on the aggregate; an already-blocked task was left alone); reflection on
+an aggregate was read through and needs nothing (it never touches repo/worktree; service discovery is not requested for aggregates).
+
+**Not done yet (still planned):** decision 5a's publishing chain (`publishes` is rejected with an explanation until it exists — push + PR,
+awaiting merge, publish check, awaiting-version card); `open_child_prs` (B3); Slack mirroring of plan approval and the summary.
 
 **Review finding on slice 1, fixed and verified live: the aggregate must not be the unsandboxed link.** The first cut ran the
 aggregate on the host (only its Docker *choice* went to the children) while it consumes their reports — a compromised Docker child

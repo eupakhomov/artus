@@ -36,8 +36,6 @@ public class AggregateService {
 
 	private static final Logger log = LoggerFactory.getLogger(AggregateService.class);
 
-	/** Fixed for now; the plan wants an {@code orchestration.max-children} setting. */
-	static final int MAX_TASKS = 5;
 	private static final Pattern KEY = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,39}");
 	private static final Pattern BRANCH = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,119}");
 	public static final Set<String> STATUSES = Set.of("done", "blocked", "failed");
@@ -69,6 +67,15 @@ public class AggregateService {
 	private final SettingsService settings;
 	private final JournalPublisher journal;
 	private final ObjectMapper mapper;
+	/** Null in unit tests built without it: the default cap applies. */
+	private final OrchestrationSettingsService limits;
+	/** Null in unit tests built without it: a silent child then gets a plain "never reported" handover. */
+	private final HandoffService handoff;
+	/** How many times each running child settled (went idle) without reporting: 1st = nudge, 2nd = automatic handover. */
+	private final Map<UUID, Integer> settles = new ConcurrentHashMap<>();
+	/** Runs the slow automatic handover off the child's session lock; replaced by a direct call in unit tests. */
+	private java.util.function.Consumer<Runnable> async = task -> de.pamir.agentic.ui.concurrent.FireAndForget.run(
+			"aggregate-handover", log, "automatic handover failed", task);
 	private final Map<UUID, Object> locks = new ConcurrentHashMap<>();
 	/** Aggregates already woken for "everything is done" — cleared when the plan changes. */
 	private final Set<UUID> summaryRequested = ConcurrentHashMap.newKeySet();
@@ -76,6 +83,21 @@ public class AggregateService {
 	public AggregateService(AggregateTaskRepository tasks, SessionRepository sessions, SessionService sessionService,
 							GitWorktreeService worktrees, SettingsService settings, JournalPublisher journal,
 							ObjectMapper mapper) {
+		this(tasks, sessions, sessionService, worktrees, settings, journal, mapper, null);
+	}
+
+	public AggregateService(AggregateTaskRepository tasks, SessionRepository sessions, SessionService sessionService,
+							GitWorktreeService worktrees, SettingsService settings, JournalPublisher journal,
+							ObjectMapper mapper, OrchestrationSettingsService limits) {
+		this(tasks, sessions, sessionService, worktrees, settings, journal, mapper, limits, null);
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired
+	public AggregateService(AggregateTaskRepository tasks, SessionRepository sessions, SessionService sessionService,
+							GitWorktreeService worktrees, SettingsService settings, JournalPublisher journal,
+							ObjectMapper mapper, OrchestrationSettingsService limits, HandoffService handoff) {
+		this.handoff = handoff;
+		this.limits = limits;
 		this.tasks = tasks;
 		this.sessions = sessions;
 		this.sessionService = sessionService;
@@ -95,7 +117,7 @@ public class AggregateService {
 		SessionEntity aggregate = requireAggregate(aggregateId);
 		synchronized (lock(aggregateId)) {
 			List<AggregateTask> existing = tasks.findByAggregate(aggregateId);
-			PlanDiff diff = validatePlan(proposed, existing, MAX_TASKS);
+			PlanDiff diff = validatePlan(proposed, existing, limits == null ? OrchestrationSettingsService.DEFAULT_MAX_CHILDREN : limits.maxChildren());
 			checkServices(aggregate, diff.upsert());
 			for (PlanTask t : diff.upsert()) {
 				tasks.upsertWaiting(new AggregateTask(aggregateId, t.key(), t.servicePath(), t.branch(), t.prompt(),
@@ -415,6 +437,7 @@ public class AggregateService {
 			default -> AggregateTask.FAILED;
 		};
 		tasks.finish(task.aggregateId(), task.key(), state, mapper.valueToTree(h));
+		settles.remove(childId);
 		SessionEntity child = sessions.find(childId).orElse(null);
 		publishTask(task.aggregateId(), task.key(), state, child, h.summary());
 		afterTaskSettled(task.aggregateId(), task.key(), state, h.summary());
@@ -428,11 +451,70 @@ public class AggregateService {
 		if (task == null || !AggregateTask.RUNNING.equals(task.state())) {
 			return;
 		}
+		if ("interrupted".equals(event.how())) {
+			// a backend restart, not a failure: the child keeps its work and can be resumed, so the task stays running —
+			// the aggregate is told (no wake-up: it is interrupted too) and the dashboard shows the child as interrupted
+			String name = sessions.find(event.childId()).map(SessionEntity::name).orElse(task.key());
+			journal.record(task.aggregateId(), "warning", mapper.createObjectNode().put("message", "task \"" + task.key()
+					+ "\": its child session \"" + name + "\" was interrupted by a backend restart — resume it to continue (its work is intact)"));
+			return;
+		}
 		String why = "the child session " + event.how() + " without reporting a result";
 		Handover h = new Handover("blocked", why, List.of(), null, null, null);
 		tasks.finish(task.aggregateId(), task.key(), AggregateTask.BLOCKED, mapper.valueToTree(h));
 		publishTask(task.aggregateId(), task.key(), AggregateTask.BLOCKED, sessions.find(event.childId()).orElse(null), why);
 		afterTaskSettled(task.aggregateId(), task.key(), AggregateTask.BLOCKED, why);
+	}
+
+	static final String NUDGE = "[Artus] Your turn ended, but you have not called report_result. If your task is complete, COMMIT your "
+			+ "work and call report_result (status done). If you are blocked or it cannot be done, call it with status blocked or "
+			+ "failed and say why. If you are still working, carry on — you will be asked again once.";
+
+	/**
+	 * A running child went idle. The first time it has not reported, it is reminded once; if it goes idle again still without a
+	 * report, the backend writes the handover itself (a brief generated from its transcript, status {@code blocked}) and
+	 * wakes the aggregate — so a silent child can never stall the plan.
+	 */
+	@EventListener
+	public void onChildSettled(ChildTurnSettled event) {
+		AggregateTask task = tasks.findByChild(event.childId()).orElse(null);
+		if (task == null || !AggregateTask.RUNNING.equals(task.state())) {
+			return; // it reported (or was already blocked): nothing to chase
+		}
+		int times = settles.merge(event.childId(), 1, Integer::sum);
+		if (times == 1) {
+			try {
+				sessionService.sendUserMessage(event.childId(), NUDGE);
+				publishTask(task.aggregateId(), task.key(), AggregateTask.RUNNING, sessions.find(event.childId()).orElse(null),
+						"went idle without reporting — reminded to call report_result");
+			} catch (RuntimeException e) {
+				log.warn("aggregate {}: could not nudge {}: {}", task.aggregateId(), task.key(), e.getMessage());
+			}
+		} else if (times == 2) {
+			async.accept(() -> autoHandover(event.childId()));
+		}
+	}
+
+	/** Test hook: how the slow automatic handover is run (production: its own virtual thread). */
+	void runAsyncWith(java.util.function.Consumer<Runnable> executor) {
+		this.async = executor;
+	}
+
+	/** Package-private: the slow half of {@link #onChildSettled}, called directly by tests. */
+	void autoHandover(UUID childId) {
+		AggregateTask task = tasks.findByChild(childId).orElse(null);
+		if (task == null || !AggregateTask.RUNNING.equals(task.state())) {
+			return; // it reported while we were generating
+		}
+		String brief;
+		try {
+			brief = handoff == null ? "(no transcript summary available)" : handoff.summarize(childId);
+		} catch (RuntimeException e) {
+			brief = "(a transcript summary could not be generated: " + e.getMessage() + ")";
+		}
+		String summary = "The child went idle twice without calling report_result, so this is not its own report. Artus wrote this "
+				+ "brief from its transcript:\n" + brief;
+		onChildReported(childId, new Handover("blocked", summary, List.of(), null, null, null));
 	}
 
 	private void afterTaskSettled(UUID aggregateId, String key, String state, String summary) {
