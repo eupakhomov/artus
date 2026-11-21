@@ -345,8 +345,9 @@ the create endpoint demanded a branch for an aggregate; a child stopped by its a
 ecosystem; created through the actual dialog against the real backend); store folding of `aggregate_plan` /
 `aggregate_task_changed` / `aggregate_summary` into `SessionView.aggregate` (6 tests, 197 frontend tests green); widget: aggregate
 chip, plan strip with live child cost, summary card (markdown), no Git/Changes/Visualize buttons or hotkeys; the plan prompt as a table
-(`PermissionCard`, **not seen rendering in a browser** — it needs a real permission request, which the scripted run bypassed; type-checked
-only). Found by running it: the widget polled `/changes` for the aggregate (409 on every poll) — now skipped. **Still missing from B4:**
+(`PermissionCard`; seen rendering in both themes by replaying real `permission_request` journal events inserted into a scratch DB — the
+pending card, the approved one, and Edit → JSON — plus the sidebar: an aggregate plan is **open-only there** (never a blind inline Allow,
+`isAggregatePlan`/`needsFullCard`) with a one-line summary, and the strip says a plan awaits approval). Found by running it: the widget polled `/changes` for the aggregate (409 on every poll) — now skipped. **Still missing from B4:**
 "close children too" on closing an aggregate, the template editor's session type, Slack mirroring of plan approval/summary, a tasks
 row for a plan before approval, the demo build's fixtures (none needed so far).
 

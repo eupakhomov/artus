@@ -44,12 +44,18 @@ function TaskRow({ task, all, onOpen }: { task: AggregateTaskView; all: Aggregat
 }
 
 /** The aggregate's plan (one row per task, click opens the child) and, once recorded, its cross-service summary. */
-export default function AggregateStrip({ aggregate, onOpen }: { aggregate: AggregateView | null; onOpen: (id: string) => void }) {
+export default function AggregateStrip({ aggregate, onOpen, awaitingApproval = false }: {
+  aggregate: AggregateView | null; onOpen: (id: string) => void;
+  /** a `plan_children` prompt is open: the plan exists, it just is not stored yet */
+  awaitingApproval?: boolean;
+}) {
   const [summaryOpen, setSummaryOpen] = useState(true);
   if (!aggregate || (aggregate.tasks.length === 0 && !aggregate.summary)) {
     return (
       <div className="agg-strip agg-empty">
-        No plan yet — the aggregate proposes one child task per service for your approval before anything starts.
+        {awaitingApproval
+          ? 'A plan is waiting for your approval below — nothing starts until you approve it.'
+          : 'No plan yet — the aggregate proposes one child task per service for your approval before anything starts.'}
       </div>
     );
   }

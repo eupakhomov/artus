@@ -17,6 +17,7 @@ import CloseDialog from './CloseDialog';
 import DuplicateDialog from './DuplicateDialog';
 import GitPanel from './GitPanel';
 import AggregateStrip from './AggregateStrip';
+import { isAggregatePlan } from '../permissions';
 import { appendToComposer } from '../changes/selection';
 const ChangesPanel = lazy(() => import('./ChangesPanel'));
 const DiagramDialog = lazy(() => import('../diagram/DiagramDialog'));
@@ -642,7 +643,11 @@ export default function SessionWidget({
             onPrCreated={(url) => seed(sessionId, (v) => ({ ...v, prUrl: url, prCheckStatus: 'PENDING' }))}
           />
         )}
-        {entity?.sessionType === 'aggregate' && <AggregateStrip aggregate={view.aggregate} onOpen={onOpenSession} />}
+        {entity?.sessionType === 'aggregate' && <AggregateStrip
+          aggregate={view.aggregate}
+          onOpen={onOpenSession}
+          awaitingApproval={!!view.pendingPermission && isAggregatePlan(view.pendingPermission.toolName)}
+        />}
         {view.backgroundTasks.length > 0 && (
           <div className="bg-tasks" title="the agent started these and they are still running — it picks their results up when they finish">
             <BackgroundTasks size={13} />

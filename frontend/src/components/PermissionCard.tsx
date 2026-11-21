@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { TranscriptItem } from '../store/store';
 import AskUserQuestionCard from './AskUserQuestionCard';
+import { isAggregatePlan } from '../permissions';
 
 export type PermissionResponse =
   | { behavior: 'allow'; updatedInput?: Record<string, unknown> }
@@ -74,7 +75,7 @@ export default function PermissionCard({
   }
 
   // phase 27 track B: an aggregate's plan, shown as a table (the JSON stays one Edit click away)
-  const planTasks = item.toolName.endsWith('plan_children') && Array.isArray(item.input['tasks'])
+  const planTasks = isAggregatePlan(item.toolName) && Array.isArray(item.input['tasks'])
     ? (item.input['tasks'] as Record<string, unknown>[]) : null;
 
   const bashCommand = item.toolName === 'Bash' && typeof item.input['command'] === 'string'
