@@ -394,7 +394,8 @@ orchestrator with **no worktree** — cwd is a scratch dir `<worktree-root>/<id>
 (scratch dir rw, ecosystem ro, no git plumbing) and that choice is also its children's default (`session.child_config`) — it
 reads their untrusted reports, so it must not be the unsandboxed link. **Structurally** it cannot run commands or edit files
 (`Bash/Write/Edit/NotebookEdit/Task/Agent` always in `disallowedTools`) and `bypassPermissions` is refused at creation and at
-runtime; everything a child writes reaches it wrapped in `<<<child-report …>>>` markers (`AggregateService.untrusted`) and its
+runtime; everything a child writes reaches it wrapped in `<<<child-report … #nonce>>>` markers (`AggregateService.untrusted`: random per-message nonce, every run of 3+ `<`/`>`
+collapsed so the text cannot rebuild a marker) and its
 system prompt says to treat that as data. It has no repo tools; its MCP tools (same in-process server) are `plan_children` (NOT pre-approved — the
 permission prompt is the human gate for the whole plan), and pre-approved `plan_status`, `message_child`, `read_child_changes`,
 `record_summary`, `list_services`, `check_children`; `spawn_child_session` is refused for it. `plan_children(tasks[{key, servicePath,
