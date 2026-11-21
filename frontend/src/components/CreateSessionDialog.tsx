@@ -315,6 +315,15 @@ export default function CreateSessionDialog({
     if (tplBaseBranch) setBaseBranch(tplBaseBranch);
     setSelectedSkillAssets(new Map(template.assets.filter((a) => a.kind === 'skill').map((a) => [a.id, assetStub(a)])));
     setSelectedAgentAssets(new Map(template.assets.filter((a) => a.kind === 'agent').map((a) => [a.id, assetStub(a)])));
+    if (template.config['sessionType'] === 'aggregate') {
+      // an aggregate template brings its type and its children's defaults along
+      setSessionType('aggregate');
+      const cc = (template.config['childConfig'] && typeof template.config['childConfig'] === 'object' ? template.config['childConfig'] : {}) as Record<string, unknown>;
+      setChildProvider(typeof cc['provider'] === 'string' ? cc['provider'] as string : '');
+      setChildModel(typeof cc['model'] === 'string' ? cc['model'] as string : '');
+      setChildEffort(typeof cc['effort'] === 'string' ? cc['effort'] as string : '');
+      setChildPermission(typeof cc['permissionMode'] === 'string' ? cc['permissionMode'] as string : '');
+    }
     if (typeof template.config['dockerEnabled'] === 'boolean') setDockerEnabled(template.config['dockerEnabled'] as boolean);
     setDockerImage(typeof template.config['dockerImage'] === 'string' ? template.config['dockerImage'] as string : '');
     const tplTools = template.config['tools'];

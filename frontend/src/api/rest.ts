@@ -108,6 +108,8 @@ export const api = {
   listRecentTickets: (refresh: boolean, signal?: AbortSignal) =>
     request<TicketList>('POST', `/api/tickets/recent?refresh=${refresh}`, undefined, signal),
   getSettings: () => request<Settings>('GET', '/api/settings'),
+  orchestrationSettings: () => request<{ maxChildren: number }>('GET', '/api/orchestration/settings'),
+  saveOrchestrationSettings: (body: { maxChildren: number }) => request<{ maxChildren: number }>('PUT', '/api/orchestration/settings', body),
   dockerSettings: () => request<DockerSettings>('GET', '/api/docker/settings'),
   /** partial: only the fields present change */
   saveDockerSettings: (patch: Partial<DockerSettings>) => request<DockerSettings>('PUT', '/api/docker/settings', patch),

@@ -5,6 +5,7 @@ import type { AuthStatus, CodeIntel, ProviderView, Settings, SlackStatus } from 
 import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
 import ToolCatalogSettings from './ToolCatalogSettings';
 import DockerSettingsPanel from './DockerSettingsPanel';
+import OrchestrationSettingsPanel from './OrchestrationSettingsPanel';
 
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [theme, setThemeState] = useState<Theme>(getTheme());
@@ -607,6 +608,8 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
             <ToolCatalogSettings />
 
             <DockerSettingsPanel />
+
+            <OrchestrationSettingsPanel />
 
             <h3 className="settings-h">Skill library</h3>
             <div className="form-grid">
