@@ -4,18 +4,21 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import de.pamir.agentic.ui.config.AppProperties;
 import de.pamir.agentic.ui.config.SettingsService;
+import de.pamir.agentic.ui.docker.DockerCommandBuilder;
 import de.pamir.agentic.ui.session.ProviderCapabilities;
 import de.pamir.agentic.ui.session.ProviderCatalog;
 import de.pamir.agentic.ui.session.SessionEntity;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -35,11 +38,19 @@ public class SidecarManager {
 	private final ObjectMapper mapper;
 	private final ProviderCatalog catalog;
 	private final Map<UUID, SidecarHandle> handles = new ConcurrentHashMap<>();
+	/** Phase 27: null in unit tests that build the manager without Docker support. */
+	private final DockerLauncher dockerLauncher;
 
 	public SidecarManager(AppProperties props, ObjectMapper mapper, ProviderCatalog catalog) {
+		this(props, mapper, catalog, null);
+	}
+
+	@Autowired
+	public SidecarManager(AppProperties props, ObjectMapper mapper, ProviderCatalog catalog, DockerLauncher dockerLauncher) {
 		this.props = props;
 		this.mapper = mapper;
 		this.catalog = catalog;
+		this.dockerLauncher = dockerLauncher;
 	}
 
 	public SidecarHandle spawn(SessionEntity session, Path mcpConfigFile, boolean resume,
@@ -61,31 +72,57 @@ public class SidecarManager {
 			throw new IllegalArgumentException("unknown provider: " + session.provider());
 		}
 		List<String> command = new ArrayList<>();
-		for (String part : provider.command()) {
-			// relative launcher paths (e.g. sidecar/dist/index.js) resolve against the app's cwd
-			command.add(part.contains("/") && !Path.of(part).isAbsolute()
-					? Path.of(part).toAbsolutePath().normalize().toString()
-					: part);
-		}
-		// Fail with an actionable message instead of letting node die with MODULE_NOT_FOUND on a
-		// fresh clone (dist/ is gitignored, and `mvn package` doesn't build the sidecars).
-		command.stream().filter(part -> part.endsWith(".js")).findFirst().ifPresent(script -> {
-			if (!Files.isRegularFile(Path.of(script))) {
-				throw new IllegalStateException("provider '" + session.provider() + "': sidecar not built — "
-						+ script + " is missing; run `npm install && npm run build` in its package directory "
-						+ "(see docs/DEPLOY.md §5)");
+		Map<String, String> dockerEnv = null;
+		if (session.dockerEnabled()) {
+			// phase 27 track A: the same sidecar command, run by `docker run -i` with identity-path mounts; the
+			// launcher swaps in a container MCP config (scoped token) and owns the home / uid / env
+			if (dockerLauncher == null) {
+				throw new IllegalStateException("session " + session.id() + " is a Docker session but Docker support is not available");
 			}
-		});
-		command.addAll(buildArgs(session, mcpConfigFile, resume, extraSystemPrompt));
+			dockerLauncher.clearStale(session.id());
+			Path containerMcp = dockerLauncher.containerMcpConfig(session, mcpConfigFile);
+			List<String> inner = new ArrayList<>(DockerCommandBuilder.containerCommand(provider.command()));
+			inner.addAll(buildArgs(session, containerMcp, resume, extraSystemPrompt));
+			Map<String, String> sidecarEnv = new LinkedHashMap<>();
+			applySidecarEnvironment(session, sidecarEnv);
+			DockerLauncher.Plan plan = dockerLauncher.plan(session, inner, containerMcp, sidecarEnv);
+			command.addAll(plan.argv());
+			dockerEnv = plan.env();
+		} else {
+			for (String part : provider.command()) {
+				// relative launcher paths (e.g. sidecar/dist/index.js) resolve against the app's cwd
+				command.add(part.contains("/") && !Path.of(part).isAbsolute()
+						? Path.of(part).toAbsolutePath().normalize().toString()
+						: part);
+			}
+			// Fail with an actionable message instead of letting node die with MODULE_NOT_FOUND on a
+			// fresh clone (dist/ is gitignored, and `mvn package` doesn't build the sidecars).
+			command.stream().filter(part -> part.endsWith(".js")).findFirst().ifPresent(script -> {
+				if (!Files.isRegularFile(Path.of(script))) {
+					throw new IllegalStateException("provider '" + session.provider() + "': sidecar not built — "
+							+ script + " is missing; run `npm install && npm run build` in its package directory "
+							+ "(see docs/DEPLOY.md §5)");
+				}
+			});
+			command.addAll(buildArgs(session, mcpConfigFile, resume, extraSystemPrompt));
+		}
 
 		ProcessBuilder builder = new ProcessBuilder(command).directory(Path.of(session.worktreePath()).toFile());
-		applySidecarEnvironment(session, builder.environment());
+		if (dockerEnv != null) {
+			// values reach the container through the docker client's own environment (`-e NAME`), never the argv
+			builder.environment().putAll(dockerEnv);
+		} else {
+			applySidecarEnvironment(session, builder.environment());
+		}
 		try {
 			Process process = builder.start();
 			Path stderrLog = Path.of(props.logDir(), "sidecar", session.id() + ".log");
 			SidecarHandle handle = new SidecarHandle(session.id(), process, mapper, stderrLog, onEvent, (h, code) -> {
 				handles.remove(session.id(), h);
 				deletePidFile(session);
+				if (session.dockerEnabled() && dockerLauncher != null) {
+					dockerLauncher.onExit(session.id()); // revoke the scoped token, kill a container the client left behind
+				}
 				onExit.accept(h, code);
 			});
 			// handles.put before watchExit: a process that's already dead on arrival must not be
@@ -94,7 +131,8 @@ public class SidecarManager {
 			handles.put(session.id(), handle);
 			handle.watchExit();
 			writePidFile(session, handle.pid());
-			log.info("session {}: sidecar pid {} spawned ({})", session.id(), handle.pid(), String.join(" ", command));
+			log.info("session {}: sidecar pid {} spawned{} ({})", session.id(), handle.pid(),
+					session.dockerEnabled() ? " in docker" : "", String.join(" ", command));
 			return handle;
 		} catch (IOException e) {
 			throw new IllegalStateException("failed to start sidecar: " + e.getMessage()
@@ -121,6 +159,20 @@ public class SidecarManager {
 
 	public static Path pidFile(SessionEntity session) {
 		return Path.of(session.worktreePath(), ".artus.pid");
+	}
+
+	/** Startup sweep: a kill -9'd backend leaves the container running even after its docker client is reaped. */
+	public void killOrphanContainer(SessionEntity session) {
+		if (session.dockerEnabled() && dockerLauncher != null) {
+			dockerLauncher.onExit(session.id());
+		}
+	}
+
+	/** Close: drop the Docker session's home dir and container MCP copy (no-op for a host session). */
+	public void removeDockerFiles(SessionEntity session) {
+		if (session.dockerEnabled() && dockerLauncher != null) {
+			dockerLauncher.removeSessionFiles(session.id());
+		}
 	}
 
 	public SidecarHandle handle(UUID sessionId) {

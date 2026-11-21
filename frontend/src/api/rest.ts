@@ -1,4 +1,4 @@
-import type { Envelope, AssetKind, AuthStatus, ChangeList, ChangedFileView, DiagramStatus, DiagramType, DiagramView, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ScanResult, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
+import type { Envelope, AssetKind, AuthStatus, ChangeList, ChangedFileView, DiagramStatus, DiagramType, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ScanResult, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
 
 let authToken: string | null = localStorage.getItem('artus.token');
 
@@ -107,6 +107,11 @@ export const api = {
   listRecentTickets: (refresh: boolean, signal?: AbortSignal) =>
     request<TicketList>('POST', `/api/tickets/recent?refresh=${refresh}`, undefined, signal),
   getSettings: () => request<Settings>('GET', '/api/settings'),
+  dockerSettings: () => request<DockerSettings>('GET', '/api/docker/settings'),
+  /** partial: only the fields present change */
+  saveDockerSettings: (patch: Partial<DockerSettings>) => request<DockerSettings>('PUT', '/api/docker/settings', patch),
+  dockerStatus: (image?: string) =>
+    request<DockerStatus>('GET', `/api/docker/status${image ? `?image=${encodeURIComponent(image)}` : ''}`),
   toolCatalog: () => request<ToolCatalogRow[]>('GET', '/api/tools/catalog'),
   saveToolCatalog: (entries: ToolEntry[]) => request<ToolCatalogRow[]>('PUT', '/api/tools/catalog', entries),
   testTool: (name: string) => request<Record<string, ToolProbeResult>>('POST', '/api/tools/test', { name }),

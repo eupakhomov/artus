@@ -95,7 +95,11 @@ public record SessionEntity(
 		/** Phase 26: plugin directories passed to a Claude sidecar's SDK {@code plugins} option. */
 		List<String> pluginDirs,
 		/** Why a CRASHED session crashed when benign ({@code backend_restart}); null for a real crash or any other state. */
-		String crashReason
+		String crashReason,
+		/** Phase 27: the sidecar runs in a Docker container (baked at creation). */
+		boolean dockerEnabled,
+		/** Phase 27: image this session runs in; null when {@link #dockerEnabled()} is false. */
+		String dockerImage
 ) {
 
 	/**
@@ -150,7 +154,8 @@ public record SessionEntity(
 				.codeIntel(codeIntel).contextTokens(contextTokens).contextWindow(contextWindow)
 				.slackEnabled(slackEnabled).slackChannel(slackChannel).slackThreadTs(slackThreadTs)
 				.createdAt(createdAt).updatedAt(updatedAt).closedAt(closedAt).hidden(hidden)
-				.tools(tools).pluginDirs(pluginDirs).crashReason(crashReason);
+				.tools(tools).pluginDirs(pluginDirs).crashReason(crashReason)
+				.dockerEnabled(dockerEnabled).dockerImage(dockerImage);
 	}
 
 	/**
@@ -218,6 +223,8 @@ public record SessionEntity(
 		private List<String> tools = List.of();
 		private List<String> pluginDirs = List.of();
 		private String crashReason;
+		private boolean dockerEnabled;
+		private String dockerImage;
 
 		private Builder() {
 		}
@@ -275,6 +282,8 @@ public record SessionEntity(
 		public Builder tools(List<String> v) { this.tools = v; return this; }
 		public Builder pluginDirs(List<String> v) { this.pluginDirs = v; return this; }
 		public Builder crashReason(String v) { this.crashReason = v; return this; }
+		public Builder dockerEnabled(boolean v) { this.dockerEnabled = v; return this; }
+		public Builder dockerImage(String v) { this.dockerImage = v; return this; }
 
 		public SessionEntity build() {
 			return new SessionEntity(id, name, provider, providerConfig, repoPath, servicePath, ecosystemPath, contextDirs,
@@ -282,7 +291,8 @@ public record SessionEntity(
 					allowedTools, disallowedTools, mcpConfig, envVars, skillSources, agentSources, instructions,
 					thinking, effort, maxTurns, fallbackModel, costBudgetUsd, kickoffPrompt, state, kind, sessionType,
 					ticketRef, continuedFromId, parentSessionId, prUrl, prHeadSha, prCheckStatus, prCheckedAt,
-					reflectionEnabled, reflectedSeq, codeIntel, contextTokens, contextWindow, slackEnabled, slackChannel, slackThreadTs, createdAt, updatedAt, closedAt, hidden, tools, pluginDirs, crashReason);
+					reflectionEnabled, reflectedSeq, codeIntel, contextTokens, contextWindow, slackEnabled, slackChannel, slackThreadTs, createdAt, updatedAt, closedAt, hidden, tools, pluginDirs, crashReason,
+					dockerEnabled, dockerImage);
 		}
 	}
 }

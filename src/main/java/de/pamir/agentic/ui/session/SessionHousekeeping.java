@@ -135,6 +135,7 @@ public class SessionHousekeeping {
 
 	/** A kill -9'd backend leaves sidecars running; their PID files let us reap them. */
 	private void killOrphanSidecar(SessionEntity session) {
+		sidecars.killOrphanContainer(session); // the pid file below only tracks the docker client, not the container
 		Path pidFile = SidecarManager.pidFile(session);
 		try {
 			if (!Files.exists(pidFile)) {

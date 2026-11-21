@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ticketWaitCopy } from '../ticketCopy';
 import { api, ApiError } from '../api/rest';
+import type { DockerStatus } from '../protocol';
 import { assetStub, pickDefaultBranch, placeholdersOf, type AssetKind, type LibraryAsset, type PermissionMode, type PrInfo, type ProviderView, type ServicesResponse, type SessionSummary, type SessionType, type Settings, type SlackStatus, type Template } from '../protocol';
 import AssetPickerDialog from './AssetPickerDialog';
 import ToolsPicker, { useToolCatalog } from './ToolsPicker';
@@ -74,6 +75,10 @@ export default function CreateSessionDialog({
   /** phase 18: mirror this session into Slack; the checkbox shows only when the server has Slack enabled */
   const [slackEnabled, setSlackEnabled] = useState(false);
   const [slackStatus, setSlackStatus] = useState<SlackStatus | null>(null);
+  /** phase 27: run the sidecar in a container; the checkbox shows once the engine has answered */
+  const [dockerEnabled, setDockerEnabled] = useState(false);
+  const [dockerImage, setDockerImage] = useState('');
+  const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null);
   /** phase 13: one flag; which tool it attaches is the global Settings selector (`settings.codeIntel`) */
   const [codeIntelEnabled, setCodeIntelEnabled] = useState(false);
   /** phase 26: catalog tools and the built-in tools to un-block */
@@ -133,6 +138,8 @@ export default function CreateSessionDialog({
       setSlackEnabled(s.slackDefaultEnabled);
     }).catch(() => setSettings(null));
     api.slackStatus().then(setSlackStatus).catch(() => setSlackStatus(null));
+    api.dockerSettings().then((d) => setDockerEnabled(d.defaultEnabled)).catch(() => undefined);
+    api.dockerStatus().then(setDockerStatus).catch(() => setDockerStatus(null));
     api.ticketImportEnabled().then((r) => { setTicketImportEnabled(r.enabled); setTicketImportWarm(r.warm); setTicketImportQueued(r.busy); })
       .catch(() => setTicketImportEnabled(false));
   }, []);
@@ -302,6 +309,8 @@ export default function CreateSessionDialog({
     if (tplBaseBranch) setBaseBranch(tplBaseBranch);
     setSelectedSkillAssets(new Map(template.assets.filter((a) => a.kind === 'skill').map((a) => [a.id, assetStub(a)])));
     setSelectedAgentAssets(new Map(template.assets.filter((a) => a.kind === 'agent').map((a) => [a.id, assetStub(a)])));
+    if (typeof template.config['dockerEnabled'] === 'boolean') setDockerEnabled(template.config['dockerEnabled'] as boolean);
+    setDockerImage(typeof template.config['dockerImage'] === 'string' ? template.config['dockerImage'] as string : '');
     const tplTools = template.config['tools'];
     setPickedTools(Array.isArray(tplTools) ? tplTools.filter((x): x is string => typeof x === 'string') : []);
     setEnabledBuiltins(enabledFrom(template.config['disallowedTools']));
@@ -320,7 +329,13 @@ export default function CreateSessionDialog({
       overrides['ecosystemPath'] = ecosystemPath.trim() || null;
       overrides['reflectionEnabled'] = reflectionEnabled;
       if (slackStatus?.enabled) overrides['slackEnabled'] = slackEnabled;
-      overrides['codeIntelEnabled'] = codeIntelEnabled;
+      // explicit whenever the engine answered, so the user's choice beats a template's or the Settings default;
+      // code intelligence is refused for Docker sessions (backend 400), so it is never sent together with it
+      if (dockerStatus?.available) {
+        overrides['dockerEnabled'] = dockerEnabled;
+        if (dockerEnabled && dockerImage.trim()) overrides['dockerImage'] = dockerImage.trim();
+      }
+      overrides['codeIntelEnabled'] = codeIntelEnabled && !(dockerStatus?.available && dockerEnabled);
       if (pickedTools.length > 0) overrides['tools'] = pickedTools;
       // only for a provider that honours the presets (the toggles are hidden otherwise, but their
       // state survives a provider switch); forced when the template has its own list, so unticking
@@ -604,11 +619,37 @@ export default function CreateSessionDialog({
               </>
             )}
 
+            {dockerStatus && (
+              <>
+                <label>Docker</label>
+                <div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 'normal' }}>
+                    <input type="checkbox" checked={dockerEnabled && dockerStatus.available} disabled={!dockerStatus.available}
+                           onChange={(e) => setDockerEnabled(e.target.checked)} />
+                    run this session in a container — only the worktree is writable and the host home is not visible, so bypass mode stays contained
+                  </label>
+                  {!dockerStatus.available && (
+                    <div className="error-text">Docker is not available: {dockerStatus.error ?? 'no answer from the engine'}</div>
+                  )}
+                  {dockerStatus.available && dockerEnabled && (
+                    <input style={{ marginTop: 4 }} value={dockerImage} onChange={(e) => setDockerImage(e.target.value)}
+                           placeholder={`image — empty = ${dockerStatus.image}`} title="Override the image for this session only" />
+                  )}
+                  {dockerStatus.available && dockerEnabled && !dockerImage.trim() && dockerStatus.imagePresent === false && (
+                    <div className="error-text">Image {dockerStatus.image} not found — run scripts/build-image.sh</div>
+                  )}
+                </div>
+              </>
+            )}
+
             {settings && settings.codeIntel !== 'none' && (
               <>
                 <label>Code intelligence</label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 'normal' }}>
-                  <input type="checkbox" checked={codeIntelEnabled} onChange={(e) => setCodeIntelEnabled(e.target.checked)} />
+                  <input type="checkbox" checked={codeIntelEnabled && !(dockerStatus?.available && dockerEnabled)}
+                         disabled={!!(dockerStatus?.available && dockerEnabled)}
+                         title={dockerStatus?.available && dockerEnabled ? 'Not available in Docker sessions yet' : undefined}
+                         onChange={(e) => setCodeIntelEnabled(e.target.checked)} />
                   {settings.codeIntel === 'serena'
                     ? 'Serena — symbolic code tools (find_symbol, references, …) via a per-session MCP server'
                     : settings.codeIntel === 'graphify'

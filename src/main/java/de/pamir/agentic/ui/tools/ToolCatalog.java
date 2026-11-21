@@ -66,7 +66,7 @@ public final class ToolCatalog {
 			out.add(new ToolEntry(n.path("name").asText("").strip(), n.path("kind").asText(ToolEntry.MCP),
 					n.path("description").asText(""), n.hasNonNull("server") ? n.get("server") : null, enabled,
 					n.path("preApprove").asBoolean(false), n.hasNonNull("source") ? n.get("source").asText() : null,
-					n.hasNonNull("path") ? n.get("path").asText() : null));
+					n.hasNonNull("path") ? n.get("path").asText() : null, n.path("docker").asBoolean(false)));
 		}
 		validate(out);
 		return out;

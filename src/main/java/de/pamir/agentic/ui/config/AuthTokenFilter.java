@@ -23,6 +23,9 @@ public class AuthTokenFilter extends OncePerRequestFilter {
 
 	@Override
 	protected boolean shouldNotFilter(HttpServletRequest request) {
+		if (request.getAttribute(McpScopeFilter.ATTRIBUTE) != null) {
+			return true; // a scoped session MCP token was validated by McpScopeFilter (path- and session-bound)
+		}
 		String path = RequestPaths.normalized(request);
 		if (RequestPaths.isActuator(path)) {
 			return RequestPaths.isHealth(path); // health stays open; the rest needs the token

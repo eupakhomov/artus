@@ -66,12 +66,40 @@ export interface SlackStatus {
   connected: boolean;
 }
 
+/** GET/PUT /api/docker/settings — Settings → Docker (phase 27 track A). Non-secret: env passthrough holds names only. */
+export interface DockerSettings {
+  defaultEnabled: boolean;
+  image: string;
+  homeRoot: string;
+  /** `host[:container][:ro|rw]` lines */
+  extraMounts: string[];
+  envPassthrough: string[];
+  /** `NAME=value`, container-only — no secrets */
+  envOverrides: string[];
+  network: string;
+  cpus: string;
+  memory: string;
+  systemSessions: boolean;
+}
+
+/** GET /api/docker/status — whether a Docker engine answers and the image exists locally (`imagePresent` null = engine down). */
+export interface DockerStatus {
+  available: boolean;
+  version: string | null;
+  error: string | null;
+  image: string;
+  imagePresent: boolean | null;
+}
+
 export interface SessionEntity {
   id: string;
   name: string;
   provider: string;
   /** phase 18: this session is mirrored into a Slack thread */
   slackEnabled?: boolean;
+  /** phase 27: the sidecar runs in a Docker container (baked at creation) */
+  dockerEnabled?: boolean;
+  dockerImage?: string | null;
   repoPath: string;
   /** The service identity — a folder inside repoPath's git repo; equals repoPath for a polyrepo session (phase 11) */
   servicePath: string;
@@ -645,6 +673,8 @@ export interface ToolEntry {
   server: Record<string, unknown> | null;
   enabledTools: string[];
   preApprove: boolean;
+  /** phase 27: the server's command exists inside the Docker image (a `url` server needs no flag) */
+  docker?: boolean;
   source: 'claude' | 'codex' | null;
   path: string | null;
 }

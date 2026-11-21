@@ -405,6 +405,9 @@ export default function SessionWidget({
               {entity.codeIntel}
             </span>
           )}
+          {entity?.dockerEnabled && (
+            <span className="chip" title={`runs in a Docker container (${entity.dockerImage ?? 'default image'}) — only the worktree is writable`}>docker</span>
+          )}
           {entity?.tools && entity.tools.length > 0 && (
             <span className="chip" title={`catalog tools: ${entity.tools.join(', ')}`}>
               {entity.tools.length === 1 ? entity.tools[0] : `${entity.tools.length} tools`}

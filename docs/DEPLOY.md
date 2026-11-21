@@ -356,6 +356,38 @@ already has — `~/.claude.json` servers, installed Claude plugins, Codex plugin
 - **Codex sessions** get the same servers (a plugin's `.mcp.json` is carried as thread-scoped `mcp_servers`, nothing
   is installed into `~/.codex`), but no pre-approval — every call goes through the approval prompt.
 
+## 8g. Optional: run sessions in Docker (isolation)
+
+A Docker session runs its sidecar and agent inside a container, so `bypassPermissions` cannot reach the host
+(phase 27, `docs/plan/phase-27-docker-and-aggregate-sessions.md`). Needs a Docker engine reachable from the backend.
+
+1. **Build the image once:** `scripts/build-image.sh` (→ `artus-session:latest`: Node, git, gh, the Codex CLI and both
+   sidecars; the Claude binary comes with the Agent SDK). Rebuild after updating Artus. A project needing a JDK or
+   other toolchain extends it (`FROM artus-session:latest`, see the header of `docker/Dockerfile`) and selects that image
+   per session/template or in Settings → Docker.
+2. **Bind the backend to a non-loopback address** — `start.sh` already passes `--server.address=0.0.0.0`. A container
+   reaches Artus through the host gateway, never through `127.0.0.1`; with the default loopback bind a Docker session is
+   refused at creation (the memory/orchestration MCP tools would otherwise fail silently). Keep the access token on.
+3. **Give the container a model credential.** A container cannot read the macOS Keychain login. Export
+   `ANTHROPIC_AUTH_TOKEN` (+ `ANTHROPIC_BASE_URL` for a LiteLLM gateway; or `ANTHROPIC_API_KEY` /
+   `CLAUDE_CODE_OAUTH_TOKEN`) in the environment Artus runs in. Settings → Docker → *Env passthrough* lists the variable
+   **names** that are forwarded (default: the three above); values are never stored, logged or put on a command line. A
+   gateway on the host's `localhost` is rewritten to `host.docker.internal` automatically; use *Env overrides*
+   (`NAME=value`, no secrets) for anything else. Codex: `codex login` on the host — its `auth.json` is copied into the
+   session's home.
+4. **Turn it on:** Settings → Docker → *Default*, or the create dialog / template (the choice is baked into the session
+   and inherited by duplicate and quick session).
+
+What a container sees: its worktree (rw), the repo's `.git` (rw, with `hooks/` and `config` read-only), the ecosystem
+folder and context dirs (ro), the per-session MCP file (ro), and a per-session home under `~/agentic-docker-home/<id>`
+(removed on close; contains a generated `.gitconfig` with only `user.name`, `user.email`, `core.autocrlf`, `core.eol`).
+Not the host home, `~/.claude`, `~/.codex` or the Docker socket. The network is open. Inside the container the session talks
+to Artus' MCP server with a **per-session token** that is valid only on `/api/mcp/**` and only for its own session id —
+never the dashboard token.
+
+Not yet available in Docker sessions: code intelligence (Serena/graphify/CodeGraph), and catalog tools that start a local
+command unless their entry is marked *works in Docker* (a `url` server needs no mark). These are refused at creation with the reason.
+
 ## 9. Updating
 
 ```bash

@@ -528,6 +528,21 @@ effect on the next use with no backend restart.
   others stay blocked; hidden for a provider whose `/api/providers` capabilities report `toolPresets: false`.
   `sidecar-codex/capabilities.json` is **generated** from `CODEX_CAPABILITIES` in `src/protocol.ts` by `npm run build`
   — edit the TypeScript, never the JSON.
+- **Docker** (Settings dialog → "Docker"; phase 27 track A, `docs/plan/phase-27-docker-and-aggregate-sessions.md`, setup in
+  `docs/DEPLOY.md` §8g; `docker.config` setting, own REST under `/api/docker/{settings,status}`) — run a session's whole sidecar
+  in `docker run -i` (`DockerCommandBuilder`/`DockerLauncher`; no protocol change). `session.docker_enabled`/`docker_image` are
+  **baked at creation** (V26), default from `defaultEnabled`, overridable per session/template (`dockerEnabled`/`dockerImage`
+  config keys), carried by `configOverridesFrom` so duplicate/quick session inherit it. Identity-path mounts (worktree rw;
+  `<repo>/.git` rw with `hooks/`+`config` ro, the worktree's own `.git` file ro, `.git/worktrees` ro except this session's admin dir
+  (whose `commondir`/`gitdir` are ro) — all of it re-validated on every spawn (`DockerLauncher.validateGitLayout`), because host git
+  runs in the worktree and a container-planted `core.fsmonitor` would execute on the host; ecosystem/context ro); skills/agents are **copied** into the worktree instead of
+  symlinked; per-session CLI home with `TMPDIR`/`CLAUDE_CODE_TMPDIR` inside it and a whitelisted generated `.gitconfig`. Env values
+  never reach argv/DB/logs (`-e NAME`, values via the docker client's process env; `env-passthrough` = names, `env-overrides` =
+  non-secret `NAME=value`; a loopback gateway URL is rewritten to `host.docker.internal`). The container's MCP file carries a
+  **scoped token** (`McpSessionTokens`, `McpScopeFilter`: `/api/mcp/**` only, `tools/call` must name the token's own `sessionId`) —
+  never the dashboard token. Creation is a 400 (never a silent host fallback) for: no engine/image, no model credential, backend
+  bound to loopback, code intelligence, a catalog stdio tool not marked `docker`. Needs `scripts/build-image.sh` and a
+  non-loopback `--server.address`. Cleanup: container exit revokes the token; close removes the home; startup sweep kills by name.
 - **Visualize** (Settings dialog → "Visualize", `visualize.model` ∈ `cheap|standard|premium`, default `standard`; phase 22,
   `docs/plan/phase-22-visualize.md`) — the widget's Visualize button runs one system turn on its own lane over the branch
   diff (`ChangesService.unifiedDiff`) plus a digest tail and gets a Mermaid diagram (model picks one of flowchart/sequence/

@@ -9,7 +9,7 @@ import ToolsPicker, { useToolCatalog } from './ToolsPicker';
 import { builtinOnly, disallowedFor, enabledFrom } from '../toolsModel';
 import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
 
-const PROMOTED_KEYS = ['provider', 'model', 'permissionMode', 'baseBranch', 'kickoffPrompt', 'instructions', 'mcpConfig', 'envVars', 'tools'];
+const PROMOTED_KEYS = ['provider', 'model', 'permissionMode', 'baseBranch', 'kickoffPrompt', 'instructions', 'mcpConfig', 'envVars', 'tools', 'dockerEnabled', 'dockerImage'];
 
 type EnvRow = { key: string; value: string };
 
@@ -40,6 +40,9 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
   const [assetPickerKind, setAssetPickerKind] = useState<AssetKind | null>(null);
   const toolCatalog = useToolCatalog();
   const [pickedTools, setPickedTools] = useState<string[]>([]);
+  /** phase 27: '' = follow the Settings default; 'on'/'off' pin it (stored as the boolean `dockerEnabled` config key) */
+  const [dockerChoice, setDockerChoice] = useState<'' | 'on' | 'off'>('');
+  const [dockerImage, setDockerImage] = useState('');
   const [enabledBuiltins, setEnabledBuiltins] = useState<Set<string>>(new Set());
   /** false while the stored disallowedTools holds non-built-in names — then Advanced JSON owns the key and the toggles hide */
   const [builtinsManaged, setBuiltinsManaged] = useState(true);
@@ -70,6 +73,8 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
     setEnvRows(envRowsFrom(config));
     setSelectedSkillAssets(new Map((t?.assets ?? []).filter((a) => a.kind === 'skill').map((a) => [a.id, assetStub(a)])));
     setSelectedAgentAssets(new Map((t?.assets ?? []).filter((a) => a.kind === 'agent').map((a) => [a.id, assetStub(a)])));
+    setDockerChoice(typeof config['dockerEnabled'] === 'boolean' ? (config['dockerEnabled'] ? 'on' : 'off') : '');
+    setDockerImage(typeof config['dockerImage'] === 'string' ? config['dockerImage'] as string : '');
     setPickedTools(Array.isArray(config['tools']) ? (config['tools'] as unknown[]).filter((x): x is string => typeof x === 'string') : []);
     const builtinsManaged = !('disallowedTools' in config) || builtinOnly(config['disallowedTools']);
     setBuiltinsManaged(builtinsManaged);
@@ -92,6 +97,8 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
       if (instructions.trim()) config['instructions'] = instructions.trim();
       if (mcpConfig.trim()) config['mcpConfig'] = JSON.parse(mcpConfig);
       if (pickedTools.length > 0) config['tools'] = pickedTools;
+      if (dockerChoice) config['dockerEnabled'] = dockerChoice === 'on';
+      if (dockerChoice === 'on' && dockerImage.trim()) config['dockerImage'] = dockerImage.trim();
       if (builtinsManaged) {
         const disallowed = disallowedFor(enabledBuiltins);
         if (disallowed) config['disallowedTools'] = disallowed;
@@ -209,6 +216,18 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
             onChange={(e) => setInstructions(e.target.value)}
             placeholder="extra system instructions"
           />
+
+          <label>Docker</label>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <select value={dockerChoice} onChange={(e) => setDockerChoice(e.target.value as '' | 'on' | 'off')}>
+              <option value="">Follow Settings default</option>
+              <option value="on">Run in Docker</option>
+              <option value="off">Run on the host</option>
+            </select>
+            {dockerChoice === 'on' && (
+              <input value={dockerImage} onChange={(e) => setDockerImage(e.target.value)} placeholder="image — empty = Settings image" />
+            )}
+          </div>
 
           <ToolsPicker
             catalog={toolCatalog}

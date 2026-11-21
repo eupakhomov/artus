@@ -413,6 +413,7 @@ public class SessionService {
 				sidecars.terminate(id);
 				deleteRecursively(Path.of(session.worktreePath()));
 				deleteGraph(id);
+				sidecars.removeDockerFiles(session);
 				transition(id, SessionState.CLOSED);
 				releaseSessionState(id);
 				return;
@@ -444,6 +445,7 @@ public class SessionService {
 			}
 			worktrees.removeWorktree(Path.of(session.repoPath()), worktree);
 			deleteGraph(id);
+			sidecars.removeDockerFiles(session);
 			transition(id, SessionState.CLOSED);
 			releaseSessionState(id);
 			if (session.reflectionEnabled()) {

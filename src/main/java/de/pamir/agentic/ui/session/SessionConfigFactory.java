@@ -1,6 +1,10 @@
 package de.pamir.agentic.ui.session;
 
 import de.pamir.agentic.ui.config.AppProperties;
+import de.pamir.agentic.ui.docker.DockerEngine;
+import de.pamir.agentic.ui.docker.DockerEnv;
+import de.pamir.agentic.ui.docker.DockerSettings;
+import de.pamir.agentic.ui.docker.DockerSettingsService;
 import de.pamir.agentic.ui.config.Settings;
 import de.pamir.agentic.ui.config.SettingsService;
 import de.pamir.agentic.ui.git.GitWorktreeService;
@@ -56,6 +60,8 @@ public class SessionConfigFactory {
 	private final CodegraphService codegraph;
 	/** Phase 26 tool catalog; null in unit tests that never select catalog tools. */
 	private final ToolCatalogService toolCatalog;
+	private final DockerSettingsService dockerSettings;
+	private final DockerEngine dockerEngine;
 
 	/** Pre-phase-26 arity (no tool catalog); keeps unit-test construction compiling. */
 	public SessionConfigFactory(AppProperties props, SettingsService settings, TemplateRepository templates,
@@ -66,12 +72,24 @@ public class SessionConfigFactory {
 				codegraph, null);
 	}
 
-	@Autowired
 	public SessionConfigFactory(AppProperties props, SettingsService settings, TemplateRepository templates,
 								 ObjectMapper mapper, MemoryEpisodeRepository episodes,
 								 @Value("${server.port:8080}") int serverPort, ProviderCatalog catalog,
 								 GitWorktreeService worktrees, SerenaService serena, GraphifyService graphify,
 								 CodegraphService codegraph, ToolCatalogService toolCatalog) {
+		this(props, settings, templates, mapper, episodes, serverPort, catalog, worktrees, serena, graphify,
+				codegraph, toolCatalog, null, null);
+	}
+
+	@Autowired
+	public SessionConfigFactory(AppProperties props, SettingsService settings, TemplateRepository templates,
+								 ObjectMapper mapper, MemoryEpisodeRepository episodes,
+								 @Value("${server.port:8080}") int serverPort, ProviderCatalog catalog,
+								 GitWorktreeService worktrees, SerenaService serena, GraphifyService graphify,
+								 CodegraphService codegraph, ToolCatalogService toolCatalog,
+								 DockerSettingsService dockerSettings, DockerEngine dockerEngine) {
+		this.dockerSettings = dockerSettings;
+		this.dockerEngine = dockerEngine;
 		this.toolCatalog = toolCatalog;
 		this.props = props;
 		this.settings = settings;
@@ -211,6 +229,7 @@ public class SessionConfigFactory {
 		}
 		JsonNode mcpConfig = withDefaultCodeIntelMcp(withDefaultMemoryMcp(withDefaultLinearMcp(explicitMcpConfig)),
 				provider, codeIntel, cwdPath, id);
+		String dockerImage = resolveDocker(config, provider, codeIntel, tools);
 
 		SessionEntity entity = SessionEntity.builder()
 				.id(id).name(options.name())
@@ -232,8 +251,52 @@ public class SessionConfigFactory {
 				.codeIntel(codeIntel)
 				.slackEnabled(config.path("slackEnabled").asBoolean(s.slackDefaultEnabled()))
 				.tools(tools).pluginDirs(pluginDirs)
+				.dockerEnabled(dockerImage != null).dockerImage(dockerImage)
 				.build();
 		return new Prepared(entity, warnings);
+	}
+
+	/**
+	 * Phase 27 track A: whether this session runs in Docker ({@code dockerEnabled}, default from Settings → Docker)
+	 * and with which image ({@code dockerImage}, default the Settings image). Everything that could not work inside
+	 * the container is a 400 here, never a silent fallback to the host (decisions 3, 6, 9, 12, 13). Returns the
+	 * image, or null for a host session.
+	 */
+	private String resolveDocker(ObjectNode config, String provider, String codeIntel, List<String> tools) {
+		if (dockerSettings == null) {
+			return null;
+		}
+		DockerSettings d = dockerSettings.current();
+		if (!config.path("dockerEnabled").asBoolean(d.defaultEnabled())) {
+			return null;
+		}
+		if (codeIntel != null) {
+			// CodeGraph's index is built on the host (decision 12); Serena/graphify entries point at host checkouts
+			// (`uv run --directory <host path>`) until the image carries them at fixed paths — a 400, not a broken server
+			throw new IllegalArgumentException("code intelligence (" + codeIntel + ") is not available in Docker sessions yet "
+					+ "— untick it, or run this session without Docker");
+		}
+		List<String> incompatible = toolCatalog == null ? List.of() : toolCatalog.dockerIncompatible(tools);
+		if (!incompatible.isEmpty()) {
+			throw new IllegalArgumentException("tool(s) " + incompatible + " start a local command that is not in the Docker "
+					+ "image — mark the catalog entry \"works in Docker\" once the image has it, or run without Docker");
+		}
+		String unreachable = dockerSettings.backendProblem();
+		if (unreachable != null) {
+			throw new IllegalArgumentException(unreachable);
+		}
+		String image = nullableText(config, "dockerImage");
+		image = image == null ? d.image() : image;
+		String credentials = DockerEnv.missingCredentials(provider, DockerEnv.resolve(d, System::getenv, config.get("envVars")),
+				Path.of(System.getProperty("user.home"), ".codex", "auth.json"));
+		if (credentials != null) {
+			throw new IllegalArgumentException(credentials);
+		}
+		String problem = dockerEngine == null ? null : dockerEngine.problemWith(image);
+		if (problem != null) {
+			throw new IllegalArgumentException(problem);
+		}
+		return image;
 	}
 
 	/**
@@ -810,6 +873,12 @@ public class SessionConfigFactory {
 		}
 		if (source.ecosystemPath() != null) {
 			overrides.put("ecosystemPath", source.ecosystemPath());
+		}
+		// Phase 27: always explicit, so a duplicate / quick session of a host session stays on the host even when
+		// Settings → Docker "default on" was switched on meanwhile (and the other way round)
+		overrides.put("dockerEnabled", source.dockerEnabled());
+		if (source.dockerEnabled() && source.dockerImage() != null) {
+			overrides.put("dockerImage", source.dockerImage());
 		}
 		// Raw (not the resolved servicePath()), so a polyrepo source (raw null) copies to a fresh
 		// session that is ALSO byte-identical polyrepo config — no "servicePath" key at all — while a
