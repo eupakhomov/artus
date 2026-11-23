@@ -87,6 +87,11 @@ final class FakeSessionRepository extends SessionRepository {
 	}
 
 	@Override
+	public void updateDocker(UUID id, boolean enabled, String image) {
+		byId.computeIfPresent(id, (k, e) -> e.toBuilder().dockerEnabled(enabled).dockerImage(image).build());
+	}
+
+	@Override
 	public void updateMcpAccess(UUID id, List<String> allowedTools, List<String> disallowedTools,
 			tools.jackson.databind.JsonNode mcpConfig) {
 		byId.computeIfPresent(id, (k, e) -> e.toBuilder().allowedTools(allowedTools)

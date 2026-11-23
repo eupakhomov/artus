@@ -116,8 +116,9 @@ export default function DockerSettingsPanel() {
 
         <label>System sessions</label>
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 'normal' }}>
-          <input type="checkbox" checked={false} disabled title="Not implemented yet — system sessions always run on the host" />
-          run the background system sessions (ticket import, reflection, …) in Docker too — not available yet
+          <input type="checkbox" checked={draft.systemSessions} onChange={(e) => set('systemSessions', e.target.checked)}
+                 title="Applies from the next system turn; if Docker is unusable those turns fail with the reason, they never fall back to the host" />
+          run the background system sessions (ticket import, reflection, commit/PR drafting, …) in Docker too — scratch folder only
         </label>
         {error && <div className="error-text full" style={{ gridColumn: '2 / -1' }}>{error}</div>}
         <div className="actions" style={{ gridColumn: '1 / -1' }}>

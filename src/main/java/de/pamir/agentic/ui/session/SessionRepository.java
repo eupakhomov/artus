@@ -135,6 +135,12 @@ public class SessionRepository {
 				.params(json(allowedTools), json(disallowedTools), json(mcpConfig), id).update();
 	}
 
+	/** System sessions only (decision 14): they are reused across turns, so the Docker choice follows the setting. */
+	public void updateDocker(UUID id, boolean enabled, String image) {
+		jdbc.sql("UPDATE session SET docker_enabled = ?, docker_image = ?, updated_at = now() WHERE id = ?")
+				.params(enabled, image, id).update();
+	}
+
 	public void updateName(UUID id, String name) {
 		jdbc.sql("UPDATE session SET name = ?, updated_at = now() WHERE id = ?").params(name, id).update();
 	}

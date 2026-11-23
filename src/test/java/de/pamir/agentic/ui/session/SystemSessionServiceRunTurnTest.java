@@ -45,6 +45,7 @@ class SystemSessionServiceRunTurnTest {
 	private AppProperties props;
 	private JournalPublisher journalPublisher;
 	private UUID systemId;
+	private SessionConfigFactory configFactory;
 
 	@TempDir
 	Path worktreeRoot;
@@ -64,7 +65,7 @@ class SystemSessionServiceRunTurnTest {
 		sessions = new FakeSessionRepository();
 		sidecars = new FakeSidecarManager();
 		journalPublisher = new JournalPublisher(new FakeEventJournal(props), new SessionEventBus());
-		SessionConfigFactory configFactory = new SessionConfigFactory(props, settings, null, mapper, null, 8080, null, null, null, null, null);
+		configFactory = org.mockito.Mockito.spy(new SessionConfigFactory(props, settings, null, mapper, null, 8080, null, null, null, null, null));
 		systemSessionService = new SystemSessionService(props, settings, sessions, configFactory, journalPublisher,
 				mapper, null);
 		sessionService = new SessionService(props, settings, sessions, null, null, null, sidecars,
@@ -251,6 +252,35 @@ class SystemSessionServiceRunTurnTest {
 		assertThat(after.state()).as("background does not re-warm").isEqualTo(SessionState.PARKED);
 		assertThat(after.providerSessionId()).isNull();
 		assertThat(sidecars.hasLiveHandle(backgroundId)).isFalse();
+	}
+
+	@Test
+	void aReusedSystemSessionFollowsTheDockerSettingBeforeItIsWokenAndFailsClosed() throws InterruptedException {
+		// decision 14: the row is reused across turns, so docker_enabled/docker_image follow docker.system-sessions
+		UUID backgroundId = seedSystemSession(SystemSessionService.BACKGROUND_NAME);
+		Thread first = Thread.ofVirtual().start(() ->
+				systemSessionService.runSystemTurn("bg", SystemTurnLane.BACKGROUND, java.time.Duration.ofSeconds(5)));
+		awaitPendingTurn();
+		systemSessionService.completeTurn(backgroundId);
+		first.join(2000);
+		awaitPendingTurn();
+		assertThat(sessions.get(backgroundId).state()).isEqualTo(SessionState.PARKED);
+
+		org.mockito.Mockito.doThrow(new IllegalStateException("system sessions are set to run in Docker (Settings → Docker), but no engine"))
+				.when(configFactory).systemDockerImage("claude");
+		assertThatThrownBy(() -> systemSessionService.runSystemTurn("bg", SystemTurnLane.BACKGROUND, java.time.Duration.ofSeconds(2)))
+				.hasMessageContaining("no engine");
+		assertThat(sessions.get(backgroundId).dockerEnabled()).as("never a silent host run").isFalse();
+		assertThat(sidecars.hasLiveHandle(backgroundId)).isFalse();
+
+		org.mockito.Mockito.doReturn("artus-session:7").when(configFactory).systemDockerImage("claude");
+		Thread second = Thread.ofVirtual().start(() ->
+				systemSessionService.runSystemTurn("bg", SystemTurnLane.BACKGROUND, java.time.Duration.ofSeconds(5)));
+		awaitPendingTurn();
+		assertThat(sessions.get(backgroundId).dockerEnabled()).isTrue();
+		assertThat(sessions.get(backgroundId).dockerImage()).isEqualTo("artus-session:7");
+		systemSessionService.completeTurn(backgroundId);
+		second.join(2000);
 	}
 
 	@Test

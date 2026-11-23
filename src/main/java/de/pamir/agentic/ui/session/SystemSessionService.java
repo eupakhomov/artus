@@ -287,7 +287,7 @@ public class SystemSessionService {
 
 	/** Find-or-create the worker's system session; caller must hold the worker's lock. */
 	private SessionEntity getOrCreateSystemSession(SystemWorker worker) {
-		return sessions.findSystemSession(worker.name).map(this::syncLinearAccess).map(s -> {
+		return sessions.findSystemSession(worker.name).map(this::syncLinearAccess).map(this::syncDocker).map(s -> {
 			return switch (s.state()) {
 				case PARKED -> {
 					sessionService.wake(s);
@@ -327,6 +327,25 @@ public class SystemSessionService {
 	}
 
 	/**
+	 * Decision 14 ({@code docker.system-sessions}): system sessions are reused, so the Docker choice baked into the row
+	 * follows the current setting before every (re)spawn. Only a PARKED/CRASHED session is touched — a live sidecar
+	 * keeps where it runs until it is recycled after its turn. Fails closed: with the flag on and Docker unusable the
+	 * system turn fails with the reason instead of running on the host.
+	 */
+	private SessionEntity syncDocker(SessionEntity s) {
+		if (s.state() != SessionState.PARKED && s.state() != SessionState.CRASHED) {
+			return s;
+		}
+		String image = configFactory.systemDockerImage(s.provider());
+		if ((image != null) == s.dockerEnabled() && java.util.Objects.equals(image, s.dockerImage())) {
+			return s;
+		}
+		log.info("system session {}: now runs {}", s.name(), image == null ? "on the host" : "in Docker (" + image + ")");
+		sessions.updateDocker(s.id(), image != null, image);
+		return sessions.get(s.id());
+	}
+
+	/**
 	 * Tools a system turn must never call. Nobody can answer a permission prompt for a backend-initiated
 	 * turn, so a Bash/Edit/Write call (e.g. the model probing a CLI mentioned in the user's CLAUDE.md)
 	 * would block until the turn times out. Blocked up front, the model gets an immediate tool error
@@ -359,6 +378,7 @@ public class SystemSessionService {
 		// SystemTurnClient then fails to parse as JSON. (Codex rejects disallowedTools outright.)
 		List<String> disallowedTools = systemDisallowedTools(provider);
 		String model = ModelCatalog.byTier(provider, "cheap").orElse(null);
+		String dockerImage = configFactory.systemDockerImage(provider); // decision 14; throws rather than fall back
 		SessionEntity entity = SessionEntity.builder()
 				.id(id).name(worker.name).provider(provider)
 				.repoPath("(system)").contextDirs(List.of())
@@ -367,6 +387,7 @@ public class SystemSessionService {
 				.allowedTools(allowedTools).disallowedTools(disallowedTools).mcpConfig(mcpConfig)
 				.skillSources(mapper.createArrayNode()).agentSources(mapper.createArrayNode())
 				.state(SessionState.CREATING).kind("system").reflectionEnabled(false)
+				.dockerEnabled(dockerImage != null).dockerImage(dockerImage)
 				.build();
 		sessionService.enforceSessionLimitAndInsert(entity);
 		journalPublisher.record(id, "state_changed", mapper.createObjectNode().put("state", "CREATING"));

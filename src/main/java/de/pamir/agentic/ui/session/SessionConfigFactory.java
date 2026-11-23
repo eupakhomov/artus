@@ -339,6 +339,31 @@ public class SessionConfigFactory {
 	}
 
 	/**
+	 * Phase 27 decision 14 ({@code docker.system-sessions}): the image the system-session lanes run in, or null to run
+	 * them on the host. Read on every create/wake of a system session, so flipping the setting applies from the next
+	 * system turn. With the flag on, anything that keeps the container from working is an {@link IllegalStateException}
+	 * naming the reason — never a silent host fallback (the user chose the container for isolation).
+	 */
+	public String systemDockerImage(String provider) {
+		if (dockerSettings == null || !dockerSettings.current().systemSessions()) {
+			return null;
+		}
+		DockerSettings d = dockerSettings.current();
+		String problem = dockerSettings.backendProblem();
+		if (problem == null) {
+			problem = DockerEnv.missingCredentials(provider, DockerEnv.resolve(d, System::getenv, null),
+					Path.of(System.getProperty("user.home"), ".codex", "auth.json"));
+		}
+		if (problem == null && dockerEngine != null) {
+			problem = dockerEngine.problemWith(d.image());
+		}
+		if (problem != null) {
+			throw new IllegalStateException("system sessions are set to run in Docker (Settings → Docker), but " + problem);
+		}
+		return d.image();
+	}
+
+	/**
 	 * The per-session code-intelligence flag ({@code codeIntelEnabled}; the phase-12 {@code
 	 * serenaEnabled} key is accepted as a legacy alias since templates in the DB still carry it)
 	 * resolved to the globally selected tool (docs/plan/phase-13-graphify.md decisions 1 and 5).
@@ -948,7 +973,7 @@ public class SessionConfigFactory {
 			+ "outside the container (the user's Git panel, or Artus itself for an aggregate's task).";
 
 	String dockerSystemPromptBlock(SessionEntity session) {
-		return session.dockerEnabled() && !session.isAggregate() ? DOCKER_GIT_NOTE : null;
+		return session.dockerEnabled() && !session.isAggregate() && !"system".equals(session.kind()) ? DOCKER_GIT_NOTE : null;
 	}
 
 	/** The extra system-prompt text a spawn should append (memory + orchestration + code-intel + review + Docker blocks), or null if all are empty. */

@@ -706,6 +706,39 @@ class SessionConfigFactoryTest {
 	}
 
 	@Test
+	void systemSessionsRunInDockerOnlyWithTheFlagOnAndNeverFallBackToTheHost() {
+		// decision 14 (docker.system-sessions)
+		var dockerSettings = org.mockito.Mockito.mock(de.pamir.agentic.ui.docker.DockerSettingsService.class);
+		var engine = org.mockito.Mockito.mock(de.pamir.agentic.ui.docker.DockerEngine.class);
+		AppProperties props = new AppProperties("/repo", "/wt", "/skills", "/memory", 4, "t", "", "", "logs", 30, 65536, 1048576, Map.of());
+		SessionConfigFactory factory = new SessionConfigFactory(props, fakeSettings(false, false, false), null, mapper, null, 8080,
+				null, null, null, null, null, null, dockerSettings, engine);
+		var off = de.pamir.agentic.ui.docker.DockerSettings.defaults();
+		var on = new de.pamir.agentic.ui.docker.DockerSettings(false, "artus-session:7", "", List.of(), List.of(),
+				List.of("ANTHROPIC_API_KEY=x"), "bridge", "", "", true);
+
+		org.mockito.Mockito.when(dockerSettings.current()).thenReturn(off);
+		assertThat(factory.systemDockerImage("claude")).isNull();
+
+		org.mockito.Mockito.when(dockerSettings.current()).thenReturn(on);
+		assertThat(factory.systemDockerImage("claude")).isEqualTo("artus-session:7");
+
+		org.mockito.Mockito.when(engine.problemWith("artus-session:7")).thenReturn("image artus-session:7 not found");
+		org.assertj.core.api.Assertions.assertThatThrownBy(() -> factory.systemDockerImage("claude"))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("Settings → Docker").hasMessageContaining("not found");
+	}
+
+	@Test
+	void aDockerSystemSessionGetsNoGitNote() {
+		SessionConfigFactory factory = factoryWith(new AppProperties("/repo", "/wt", "/skills", "/memory", 4, "t", "", "", "logs",
+				30, 65536, 1048576, Map.of()), fakeSettings(false, false, false));
+		SessionEntity system = SessionEntity.builder().id(UUID.randomUUID()).name("system-background").provider("claude")
+				.repoPath("(system)").branch("(system)").baseBranch("(system)").worktreePath("/wt/_system/x").contextDirs(List.of())
+				.allowedTools(List.of()).disallowedTools(List.of()).state(SessionState.IDLE).kind("system").dockerEnabled(true).build();
+		assertThat(factory.dockerSystemPromptBlock(system)).isNull();
+	}
+
+	@Test
 	void extraSystemPromptCarriesTheGraphifyBlockForEveryProviderWhileSerenasStaysClaudeOnly() {
 		SessionConfigFactory factory = graphifyFactory("graphify", fakeSerena(true, "/serena", "uv", "SERENA OVERRIDE TEXT"),
 				fakeGraphify(true, "/graphify", "uv"));

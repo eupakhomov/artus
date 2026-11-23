@@ -186,6 +186,22 @@ class DockerLauncherTest {
 	}
 
 	@Test
+	void aSystemSessionInDockerGetsOnlyItsScratchDir() throws Exception {
+		// decision 14: scratch dir rw, nothing else mounted, no git plumbing
+		Files.delete(worktree.resolve(".git"));
+		SessionEntity sys = SessionEntity.builder().id(id).name("system-background").provider("claude").kind("system")
+				.repoPath("(system)").branch("(system)").baseBranch("(system)").worktreePath(worktree.toString())
+				.state(SessionState.STARTING).contextDirs(List.of()).pluginDirs(List.of()).allowedTools(List.of())
+				.disallowedTools(List.of()).tools(List.of()).dockerEnabled(true).dockerImage("artus-session:test").build();
+
+		var plan = launcher.plan(sys, List.of("node", "x"), null, Map.of());
+
+		assertThat(plan.argv()).contains("type=bind,src=" + worktree + ",dst=" + worktree);
+		assertThat(plan.argv().stream().filter(a -> a.contains(".git") || a.contains("worktrees") || a.contains("readonly")))
+				.isEmpty();
+	}
+
+	@Test
 	void codexGetsACopyOfItsAuthFileInTheSessionHome() throws Exception {
 		Files.createDirectories(tmp.resolve("userhome/.codex"));
 		Files.writeString(tmp.resolve("userhome/.codex/auth.json"), "{\"k\":1}");
