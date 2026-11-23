@@ -847,7 +847,7 @@ class SessionStateMachineTest {
 	 * {@code excludeProvisionedAssets} can write its info/exclude line without a real git worktree.
 	 */
 	private SessionService reviewCapableSessionService() {
-		ProviderCatalog catalog = ProviderCatalog.fixedForTest(Map.of("claude", fullCapabilities()));
+		ProviderCatalog catalog = ProviderCatalog.fixedForTest(Map.of("claude", fullCapabilities(), "codex", fullCapabilities()));
 		SessionConfigFactory configFactory = new SessionConfigFactory(
 				new AppProperties(worktreeRoot.toString(), worktreeRoot.toString(), "/skills", "/memory", 4,
 						"authtoken", "", "", "logs", 30, 65536, 1048576, Map.of()),
@@ -866,6 +866,19 @@ class SessionStateMachineTest {
 		return new SessionService(props, fakeSettings(false, false), sessions, worktrees, fakeGit,
 				new AssetProvisioningService(null, null, mapper), sidecars, journal, journalPublisher, mapper,
 				publishedEvents::add, configFactory, systemSessionService, null, catalog, null, null);
+	}
+
+	@Test
+	void aDuplicateKeepsItsSourcesProvider() {
+		// found live (phase 27 script A step 5): a Codex duplicate used to come back as a Claude session
+		SessionEntity source = session(SessionState.IDLE).toBuilder().provider("codex").repoPath(System.getProperty("user.dir"))
+				.servicePath(System.getProperty("user.dir")).build();
+		sessions.seed(source);
+		worktrees.setRepoRootOfResult(Path.of(System.getProperty("user.dir")));
+
+		SessionEntity copy = reviewCapableSessionService().duplicate(source.id(), "feat-copy", "copy", false);
+
+		assertThat(copy.provider()).isEqualTo("codex");
 	}
 
 	@Test
@@ -945,6 +958,18 @@ class SessionStateMachineTest {
 				"{\"type\":\"system_init\",\"providerSessionId\":\"p\",\"model\":\"claude-sonnet-5\"}"));
 
 		assertThat(sessions.get(s.id()).state()).isEqualTo(SessionState.RUNNING);
+	}
+
+	@Test
+	void codexsOncePerThreadSystemInitAfterReadyLeavesTheSessionIdle() {
+		// found live (phase 27): Codex sends system_init once, right after `ready` — it opens no turn
+		SessionEntity s = session(SessionState.IDLE);
+		sessions.seed(s.toBuilder().provider("codex").build());
+
+		sessionService.onSidecarEvent(s.id(), mapper.readTree(
+				"{\"type\":\"system_init\",\"providerSessionId\":\"thread-1\",\"model\":\"gpt-6\"}"));
+
+		assertThat(sessions.get(s.id()).state()).isEqualTo(SessionState.IDLE);
 	}
 
 	@Test

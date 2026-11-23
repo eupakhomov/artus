@@ -58,7 +58,10 @@ public final class DockerCommandBuilder {
 		List<String> a = new ArrayList<>(List.of("docker", "run", "-i", "--rm", "--init",
 				"--name", containerName(s.sessionId()), "--label", LABEL + "=" + s.sessionId(),
 				"--user", s.user(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "2048",
-				"--network", s.network(), "--add-host=host.docker.internal:host-gateway"));
+				"--network", s.network(), "--add-host=host.docker.internal:host-gateway",
+				// never fetch an image at spawn: creation requires it locally, and a wake after it was removed must fail
+				// with "No such image" rather than pull whatever a registry serves under that name (found live, phase 27)
+				"--pull", "never"));
 		if (s.cpus() != null && !s.cpus().isBlank()) {
 			a.addAll(List.of("--cpus", s.cpus()));
 		}

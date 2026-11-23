@@ -653,9 +653,12 @@ public class SessionService {
 				sessions.updateModel(id, event.path("model").asText());
 				// system_init opens every turn. Arriving while IDLE, nobody sent a message: the
 				// provider started the turn itself, e.g. to read a finished background task's
-				// result (phase 25 step 4) — so the session is running again.
+				// result (phase 25 step 4) — so the session is running again. Claude only: the Codex
+				// adapter sends system_init once per thread, right after `ready` (often after the session
+				// already went IDLE), so there it opens no turn and would pin the session in RUNNING.
 				synchronized (lock(id)) {
-					if (sessions.get(id).state() == SessionState.IDLE) {
+					SessionEntity current = sessions.get(id);
+					if (current.state() == SessionState.IDLE && "claude".equals(current.provider())) {
 						transition(id, SessionState.RUNNING);
 					}
 				}
@@ -1040,6 +1043,9 @@ public class SessionService {
 			throw new IllegalArgumentException("cannot duplicate a system session");
 		}
 		ObjectNode overrides = configFactory.configOverridesFrom(source);
+		// a duplicate is the same kind of session: keep its provider (configOverridesFrom leaves it out because a quick
+		// session follows the default provider) — without it a Codex duplicate became a Claude session with a Codex model
+		overrides.put("provider", source.provider());
 		String sessionName = name != null && !name.isBlank() ? name : branch;
 		// sessionType is identity, not tunable config (proposal 7) — carried explicitly here rather
 		// than through configOverridesFrom, same as name/branch/repo; a duplicate of a review session

@@ -29,6 +29,7 @@ class DockerCommandBuilderTest {
 		assertThat(a).containsSubsequence("--label", "artus.session=" + ID);
 		assertThat(a).containsSubsequence("--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges");
 		assertThat(a).contains("--add-host=host.docker.internal:host-gateway");
+		assertThat(a).containsSubsequence("--pull", "never"); // a missing image is an error, never a registry pull
 		assertThat(a).containsSubsequence("-w", "/wt/s1/svc", "artus-session:latest", "node", "/opt/artus/sidecar/dist/index.js");
 		assertThat(a).doesNotContain("--privileged", "-v", "--volume");
 	}

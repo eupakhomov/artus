@@ -1059,6 +1059,21 @@ class SessionConfigFactoryTest {
 	}
 
 	@Test
+	void aProviderThatCannotBlockToolsOrReadTheEcosystemCannotRunAnAggregateButMayRunItsChildren() {
+		// found live (phase 27): a Codex aggregate had disallowedTools [] and no ecosystem
+		SessionConfigFactory factory = new SessionConfigFactory(propsWithLinearKey("", "authtoken"), fakeSettings(false, true, true),
+				null, mapper, org.mockito.Mockito.mock(de.pamir.agentic.ui.memory.MemoryEpisodeRepository.class), 8080,
+				fakeCatalog(Map.of("claude", fullCapabilities(), "codex", codexLikeCapabilities())), null, null, null, null);
+		ObjectNode codex = mapper.createObjectNode().put("provider", "codex").put("ecosystemPath", "/eco");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(factory, codex)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("cannot run an aggregate session");
+
+		ObjectNode claudeWithCodexChildren = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		claudeWithCodexChildren.putObject("childConfig").put("provider", "codex");
+		assertThat(prepareAggregate(factory, claudeWithCodexChildren).entity().childConfig().path("provider").asText()).isEqualTo("codex");
+	}
+
+	@Test
 	void anAggregateNeedsAnEcosystemFolder() {
 		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude");
 		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), overrides)))

@@ -14,6 +14,11 @@ import { log, readLines, writeEvent } from './stdio.js';
 
 /** Codex only offers a real analog for two of Claude's four permission modes — see
  * docs/plan/phase-5.13-codex-provider.md "Permission-mode mapping". */
+/** `thread/resume` of a thread whose rollout file does not exist (it never ran a turn). */
+export function isMissingRollout(e: unknown): boolean {
+  return e instanceof Error && /no rollout found/i.test(e.message);
+}
+
 export type CodexPermissionMode = 'default' | 'bypassPermissions';
 
 export interface SidecarConfig {
@@ -509,7 +514,20 @@ export async function runSession(config: SidecarConfig): Promise<never> {
     if (config.appendSystemPrompt) startParams['developerInstructions'] = config.appendSystemPrompt;
     if (Object.keys(mcpServers).length > 0) startParams['config'] = { mcp_servers: mcpServers };
 
-    const started = await rpc.call<{ thread: { id: string }; model: string; cwd: string }>(startMethod, startParams);
+    type Started = { thread: { id: string }; model: string; cwd: string };
+    let started: Started;
+    try {
+      started = await rpc.call<Started>(startMethod, startParams);
+    } catch (e) {
+      if (!config.resume || !isMissingRollout(e)) throw e;
+      // A thread that never ran a turn has no rollout on disk, so it cannot be resumed (a session parked or
+      // restarted before its first prompt) — there is no conversation to lose: start a new thread instead.
+      writeEvent({ type: 'error', fatal: false,
+        message: `Codex has no saved conversation for thread ${config.resume} (it never ran a turn) — starting a new one` });
+      const fresh: Record<string, unknown> = { ...startParams, cwd: config.cwd };
+      delete fresh['threadId'];
+      started = await rpc.call<Started>('thread/start', fresh);
+    }
     threadId = started.thread.id;
     currentModel = started.model;
 

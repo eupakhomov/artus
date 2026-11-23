@@ -180,6 +180,13 @@ public class SessionConfigFactory {
 		if (!caps.supports("agentSources") && arrayOrEmpty(config, "agentSources").size() > 0) {
 			throw new IllegalArgumentException("provider '" + provider + "' does not support agentSources");
 		}
+		if (aggregate && (!caps.supports("disallowedTools") || !caps.contextDirs())) {
+			// Found live (phase 27): a Codex aggregate kept its shell (disallowedTools is how an aggregate is kept from
+			// running commands) and lost its ecosystem (no context dirs), so it could neither be contained nor plan.
+			throw new IllegalArgumentException("provider '" + provider + "' cannot run an aggregate session: it needs a "
+					+ "provider that can block tools and read the ecosystem (Claude). Its children may still use '" + provider
+					+ "' (Children → Provider)");
+		}
 		if (!caps.contextDirs()) {
 			// Ecosystem/context dirs commonly come from a global default (settings.current().ecosystemRoot()),
 			// not explicit per-session intent, so this degrades with a visible warning rather than
