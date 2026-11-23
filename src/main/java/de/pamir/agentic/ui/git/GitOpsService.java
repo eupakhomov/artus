@@ -466,7 +466,9 @@ public class GitOpsService {
 		command.add("gh");
 		command.addAll(List.of(args));
 		try {
-			Process process = new ProcessBuilder(command).directory(cwd.toFile()).start();
+			ProcessBuilder builder = new ProcessBuilder(command).directory(cwd.toFile());
+			git.guardEnvironment(cwd, builder.environment()); // gh runs git in cwd (e.g. `git status` before pr create)
+			Process process = builder.start();
 			if (stdin != null) {
 				try (OutputStream out = process.getOutputStream()) {
 					out.write(stdin.getBytes(StandardCharsets.UTF_8));

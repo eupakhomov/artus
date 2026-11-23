@@ -2,12 +2,14 @@ package de.pamir.agentic.ui.git;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 @Component
@@ -15,6 +17,38 @@ public class GitCommandRunner {
 
 	private static final Logger log = LoggerFactory.getLogger(GitCommandRunner.class);
 	private static final int TIMEOUT_SECONDS = 60;
+
+	/** Phase 27 H0: keeps git in a Docker session's worktree from running anything the container planted. */
+	private final GitGuard guard;
+
+	/** Unguarded: unit tests and hand-built runners that never touch a Docker session's worktree. */
+	public GitCommandRunner() {
+		this(GitGuard.NONE);
+	}
+
+	@Autowired
+	public GitCommandRunner(GitGuard guard) {
+		this.guard = guard;
+	}
+
+	/**
+	 * The environment additions for any process that runs git in {@code cwd} — also {@code gh}, which runs git itself.
+	 * Applied to {@code environment} in place.
+	 */
+	public void guardEnvironment(Path cwd, Map<String, String> environment) {
+		environment.putAll(guard.envFor(cwd, environment));
+	}
+
+	/** Null when git in Docker sessions' worktrees can be guarded on this host, else why not. */
+	public String guardProblem() {
+		return guard.problem();
+	}
+
+	private ProcessBuilder builder(List<String> command, Path workingDir) {
+		ProcessBuilder pb = new ProcessBuilder(command).directory(workingDir.toFile());
+		guardEnvironment(workingDir, pb.environment());
+		return pb;
+	}
 
 	public record GitResult(int exitCode, String stdout, String stderr) {
 
@@ -28,7 +62,7 @@ public class GitCommandRunner {
 		command.add("git");
 		command.addAll(List.of(args));
 		try {
-			Process process = new ProcessBuilder(command).directory(workingDir.toFile()).start();
+			Process process = builder(command, workingDir).start();
 			String stdout = new String(process.getInputStream().readAllBytes());
 			String stderr = new String(process.getErrorStream().readAllBytes());
 			if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
@@ -62,7 +96,7 @@ public class GitCommandRunner {
 		command.add("git");
 		command.addAll(List.of(args));
 		try {
-			Process process = new ProcessBuilder(command).directory(workingDir.toFile())
+			Process process = builder(command, workingDir)
 					.redirectError(ProcessBuilder.Redirect.DISCARD).start();
 			byte[] read = process.getInputStream().readNBytes(maxBytes + 1);
 			boolean truncated = read.length > maxBytes;
