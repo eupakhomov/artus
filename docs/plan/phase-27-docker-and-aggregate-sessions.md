@@ -155,19 +155,31 @@ open in v1. Model access goes through the LiteLLM gateway (`ANTHROPIC_BASE_URL` 
 
 ## Definition of Done (A)
 
-- [ ] Spikes recorded.
+- [x] Spikes recorded.
 - [ ] A Claude and a Codex session run in Docker through the gateway: turn, approval prompt, park, wake/resume,
       backend restart (interrupted → Resume), close. No container or home dir left behind after close, `stop.sh`
       or `kill -9` + restart.
-- [ ] From inside a `bypassPermissions` Docker session: host home unreadable, ecosystem unwritable, another
+      *2026-11-23: Codex passes all of it (turn, park → wake with history, restart → interrupted → Resume, close, `stop.sh`,
+      `kill -9` + restart: no container, no home). Not verified: Claude in Docker (no container credential on this machine),
+      the gateway, an approval prompt inside a Docker session (bypass was used).*
+- [x] From inside a `bypassPermissions` Docker session: host home unreadable, ecosystem unwritable, another
       session's worktree invisible, REST API outside `/api/mcp/**` refused, another session's `sessionId` refused,
-      a planted git hook not executed by a host-side commit.
+      a planted git hook not executed by a host-side commit. *(2026-11-23, Codex session: `~` is the container home, host
+      `~/.ssh` absent, ecosystem write fails; REST/actuator with the scoped token 403, foreign `sessionId` 403, no token 401;
+      hook/config writes EROFS — plus the full H0 re-run below.)*
 - [ ] Memory, orchestration and review MCP tools work from the container; Linear (http) works; Serena and graphify
       work; CodeGraph and a non-`docker` catalog entry are 400s with the reason.
+      *2026-11-23: memory (`memory_search`) and orchestration (`spawn_child_session` → a Docker child, H6) work. Not run live:
+      review, Linear from a container, the 400s (unit-tested). Serena/graphify are refused by design (deviation above).*
 - [ ] Default-on setting, per-session override, template, duplicate and quick session all carry the choice; a custom
       image per session works; a missing image / stopped engine is a clear 400.
+      *2026-11-23: default-on, override, template, duplicate (after fixing it — it dropped the provider) and the quick-session
+      config carry it; a missing image is a 400 at creation and "No such image" on wake. Not verified: a working custom image,
+      a stopped engine (Docker Desktop also hosts Postgres here — simulated by removing the image).*
 - [ ] No secret value in the DB, journal, logs or `ps` output.
-- [ ] System sessions run in Docker with the flag on (ticket import, auto-title, reflection each verified once).
+- [x] System sessions run in Docker with the flag on (ticket import, auto-title, reflection each verified once).
+      *(2026-11-23, Codex system sessions; plus commit-message drafting; with a Claude system session and no container
+      credential the turn fails with the reason.)*
 - [ ] Backend unit/DB tests, both sidecar suites, frontend vitest + `tsc`, demo `--check`; both themes.
 
 ## Manual test script (A)
@@ -199,10 +211,11 @@ unlinked); `<repo>/.git/worktrees` is **read-only** except this session's own ad
 session's git), whose `commondir` and `gitdir` are read-only again (they redirect where git reads its config); and
 `DockerLauncher.validateGitLayout` re-checks all of it **on every spawn** (standard `git worktree` pointer, `commondir == ../..`,
 `gitdir` points back, no `extensions.worktreeConfig`) and refuses to start a tampered session. Verified: 8 attack variants blocked
-on plain mounts and on a live session container, a legitimate `git add`/`commit` still works, no host execution. Not done (deemed
-unnecessary after the structural fix): running every host git with `GIT_DIR`/`-c core.fsmonitor=false`; `gh` also runs git in the
-worktree and is covered by the same read-only plumbing. Residual: a container can still write *file contents* the host later
-reads with git (e.g. `.gitattributes`) — harmless without config-defined filters/drivers, which are read-only.
+on plain mounts and on a live session container, a legitimate `git add`/`commit` still works, no host execution. ~~Not done
+(deemed unnecessary after the structural fix): running every host git with a pinned config~~ — **wrong, see handover H0**: a
+nested repository inside the worktree brings its *own* config, which no mount can make read-only, and host git recursed into it.
+Fixed by `GitGuard` (H0). Residual: a container can still write *file contents* the host later reads with git (e.g.
+`.gitattributes`) — harmless without config-defined filters/drivers, which are read-only.
 
 **Two more review findings on the committed code, both reproduced/verified and fixed (same principle: the session home is
 container-writable, so the *host* must never read or write through it).**
@@ -228,8 +241,8 @@ container-writable, so the *host* must never read or write through it).**
   loopback→`host.docker.internal` rewrite of passthrough URLs.
 - **The container MCP file is a copy** (`<worktree-root>/.mcp/<id>.docker.json`, rewritten at every spawn with a fresh token) —
   `SidecarManager` does this, so `SessionService`'s constructor is unchanged.
-- **Not done:** A14 `docker.system-sessions` is stored but **not implemented** (the Settings checkbox is shown disabled; system sessions
-  still run on the host); the demo build needs nothing (new REST calls reject with the demo's 501); no macOS/Codex-in-container spike.
+- **Not done:** ~~A14 `docker.system-sessions` is stored but **not implemented** (the Settings checkbox is shown disabled; system sessions
+  still run on the host)~~ — implemented in the pre-push pass (2026-11-23, see the handover's live verification); the demo build needs nothing (new REST calls reject with the demo's 501); no macOS/Codex-in-container spike.
 - **Pre-existing, unrelated:** every `@SpringBootTest` DB test fails on a clean `HEAD` ("`jakarta.websocket.server.ServerContainer`
   not found in ServletContext", `WebSocketConfig`), so none of V26/repository code is covered by those; V26 was validated by
   running the real app on a scratch database instead.
@@ -437,18 +450,32 @@ tickets for details. (Pre-existing and also unchanged: the key is stored in ever
 
 - [ ] An aggregate session is created without a worktree, on an ecosystem, with its own model and child defaults;
       template, duplicate and quick session carry the type and child config.
+      *2026-11-23: created live (Claude Sonnet, Codex children in bypass). Template/duplicate/quick not run live.*
 - [ ] One approval of a plan starts all ready children automatically; a dependent child starts only after its
       dependency reports `done` and receives that handover in its kickoff prompt; for a `publishes` dependency
       only after its PR was merged by the user and the default-branch CI of the merge commit is green and the user entered the published version; red PR
       checks wake the dependency, a red publish run wakes the aggregate.
-- [ ] `blocked`/`failed`/crash of a dependency holds dependents and wakes the aggregate; plan amendment works.
+      *2026-11-23: one approval started the ready child; the dependent started after `done` with the handover in its kickoff
+      prompt. The publish chain was only exercised up to "no git remote → blocked" (the test ecosystem has no remote).*
+- [x] `blocked`/`failed`/crash of a dependency holds dependents and wakes the aggregate; plan amendment works.
+      *(2026-11-23: a blocked dependency held its dependent and woke the aggregate, which superseded it — S4 — and re-pointed
+      the dependent in one approved amendment.)*
 - [ ] `done` with a dirty worktree is refused; a silent child is nudged, then auto-handed-over.
 - [ ] `message_child` and `read_child_changes` work on running and parked children.
+      *2026-11-23: both work on an idle child (it committed the follow-up; its re-report was refused because its task was
+      already `done` — S1). Not run on a parked one.*
 - [ ] Final summary card after the last handover; `open_child_prs` creates cross-linked PRs and each child tracks CI.
+      *2026-11-23: summary produced once every remaining task was done (the dropped one ignored). `open_child_prs` needs a
+      GitHub remote — not run.*
 - [ ] Tree budget stops every member of the tree; `orchestration.max-children` honoured; session-cap queueing works.
-- [ ] Survives a backend restart mid-plan (waiting tasks still start later).
-- [ ] 7.4 fan-out from a development session is unchanged.
+      *2026-11-23: a tree budget below the spend refused a turn in the child and in the aggregate; raising it worked. Cap and
+      queueing not run live.*
+- [x] Survives a backend restart mid-plan (waiting tasks still start later). *(2026-11-23: restarted with one task waiting;
+      it started after its replacement dependency reported.)*
+- [x] 7.4 fan-out from a development session is unchanged. *(2026-11-23: `spawn_child_session` from a Docker dev session.)*
 - [ ] Works with children in Docker when track A has landed.
+      *2026-11-23: not run — a Docker aggregate puts its children in Docker, and the aggregate must be Claude, which has no
+      container credential on this machine. H6 (a Docker parent's child is Docker) verified live.*
 - [ ] Tests and checks as in track A's last item.
 
 ## Manual test script (B)
@@ -472,10 +499,222 @@ tickets for details. (Pre-existing and also unchanged: the key is stored in ever
 - **Reading the version automatically** (deferred): v1 asks the user. The version is in the publish run's build
   output, so a later step can parse it from `gh run view --log` (per-repo regex in Settings) and only fall back to
   the prompt when nothing matches.
-- **Git metadata isolation** (A0): whether ro overlays on `hooks/` + `config` are sufficient, or backend git for
-  Docker sessions must additionally run with a pinned config.
+- ~~**Git metadata isolation** (A0)~~ — answered by handover H0: the ro overlays are not sufficient on their own. Pinned config
+  is not sufficient either (a nested repo names its own filters; `.gitmodules` overrides `diff.ignoreSubmodules`); host git in a
+  Docker worktree runs through `GitGuard`, which refuses git inside any nested repository.
 - **Egress control** (deferred): an allowlisting proxy as `docker.network` follow-up once v1 is in use.
 - **Remote engine** (deferred): `DOCKER_HOST` pointing at another machine breaks identity-path mounts; running
   fully remote means moving the backend too, which decision A14 prepares but this phase does not deliver.
 - **Changing an already published dependency**: its branch is merged, so a late contract change is a new task (new
   branch, new version, new merge) added by amending the plan; `message_child` only helps before the merge.
+
+## Handover — pre-push review (2026-11-22)
+
+Review of the 13 unpushed commits (`20c4568..312a946`). **Do not push before H0 is fixed**; H1–H8 should land in the same
+push. Backend unit tests (DB-less run) pass on `312a946`; the `@Tag("integration")` tests, both sidecar suites and the frontend
+suite were not run for this review, and the frontend, `DockerSettings*`/`DockerEngine`, the Slack mirror changes and the
+Dockerfile were only skimmed or not read. Work top to bottom; tick a box only when the fix has a test.
+
+### H0 — Blocker: a container can run code on the host through host-side git
+
+- [x] **Nested repo + gitlink executes `core.fsmonitor` on the host.** The container may write the worktree and its own index
+      (admin dir). It creates `sub/` as a git repo whose `sub/.git/config` sets `core.fsmonitor = <script>`, and adds a gitlink
+      (`git update-index --add --cacheinfo 160000,<sha>,sub`). The next host `git status` / `git diff` recurses into `sub` and
+      runs the script as the host user. Reproduced on git 2.50.1 with worktree + index writes only (marker file created by both
+      `git status --porcelain` and `git diff HEAD`). The container can trigger it itself: `report_result` → `dirtyFiles` →
+      `git status --porcelain` (`GitWorktreeService`). This overturns "Not done (deemed unnecessary after the structural fix)"
+      in *As built — Track A* and answers the open question "Git metadata isolation (A0)": the pinned config **is** required.
+      **Fix:** every host-side git and `gh` process (`GitCommandRunner`, both entry points; `GitOpsService.runGh`; any other
+      `ProcessBuilder("git", …)`) gets command-scope config through its environment — `GIT_CONFIG_COUNT=2`,
+      `core.fsmonitor=false`, `diff.ignoreSubmodules=all` — which outranks repo config and is inherited by the git processes
+      `gh` and git itself spawn. In the repro each of the two settings alone blocked the execution; set both.
+      **Test:** the repro as a JUnit test against a temp repo (marker file must not appear after `dirtyFiles`, `status`,
+      `ChangesService.list`/`unifiedDiff`). Then re-run the 8 earlier attack variants plus this one on a live container.
+      Also update the Track A text and CLAUDE.md's Docker paragraph.
+
+### H1–H8 — Bugs
+
+- [x] **H1 — A CI fix from a Docker child is never pushed; the task loops.** After red PR checks the child is told to "push to
+      the same branch", but a container has no git credentials. On its re-report `AggregatePrService.openOne` returns
+      `existing` without pushing, CI stays red, the child is asked again — one paid turn per round. Fix: in the `existing`
+      branch push when the worktree head differs from the PR head (and refresh `pr_head_sha` so the CI poller re-arms); change
+      the child's message to "fix it, commit, then call report_result again — Artus pushes".
+- [x] **H2 — A task in `pushing` is stuck forever** after a backend restart or an exception in the async `publishPr`.
+      `publishTick` polls only `awaiting_merge`/`publishing`/`awaiting_version`. Fix: include `pushing` and re-run `publishPr`
+      (already idempotent); an exception there must end in `blockChain`, not only a log line.
+- [x] **H3 — A version the user types can be silently lost.** `checkAwaitingMerge`/`checkPublishing` read the handover, call
+      `gh` (seconds), then write the whole handover back without the aggregate lock; `transition(…, node)` does the same. A
+      `submitVersions` in that window is overwritten although "version noted" was journaled. Fix: merge in SQL
+      (`handover = handover || ?::jsonb`) for bookkeeping keys, or take `lock(aggregateId)` and re-read before every write.
+- [x] **H4 — Wake-ups to the aggregate are lost, including the final summary.** `wake` only logs when `sendUserMessage`
+      throws (aggregate `CRASHED`/interrupted, tree budget exhausted); `summaryRequested` is set before the attempt and never
+      rolled back. Fix: persist a pending wake (a column on `session` or a small table — new Flyway migration, V26/V27 are
+      committed) and deliver it from the 30 s tick and on resume. Also check the not-yet-verified case: waking a PARKED
+      aggregate while its idle children occupy every `ARTUS_MAX_SESSIONS` slot.
+- [x] **H5 — Stopping a child restarts it.** `ChildTurnSettled` is published on every `turn_complete` in
+      `becomeIdleAndDrainQueue`, including a user Stop and a compaction turn, so the child is nudged at once and runs again; a
+      second stop marks its task blocked. Fix: do not publish for an interrupted turn or a compact turn (and not while the
+      user's own message is what just completed, if that can be told apart cheaply).
+- [x] **H6 — `spawn_child_session` from a Docker parent creates a host child.** The overrides carry provider/model/ecosystem
+      but not `dockerEnabled`/`dockerImage`, so the child follows the Settings default and may run unsandboxed on a
+      container-written prompt. Fix: the child inherits the parent's Docker choice and image (fail closed: a 400, never a
+      host fallback).
+- [x] **H7 — Closing a Docker aggregate leaves its home behind.** The aggregate branch of `SessionService.close` never calls
+      `sidecars.removeDockerFiles`; for Codex that home holds a copy of `~/.codex/auth.json`. Also make
+      `POST /api/maintenance/orphans/clean` sweep homes of closed sessions.
+- [x] **H8 — Closed aggregates are polled forever.** `findInStates` and `aggregatesWithWaitingTasks` ignore the aggregate's
+      state, so a closed aggregate with a task in `awaiting_merge` costs a `gh pr view` every 30 s. Fix: join `session` and
+      skip `CLOSED`/`CLOSING`/`FAILED` aggregates (or settle the open chain tasks when the aggregate closes).
+
+### S1–S4 — Smaller issues
+
+- [x] **S1 — Re-reports are unconditional.** `report_result` from a child whose task is `done`, `publishing` or
+      `awaiting_version` rewrites the state (a publishing task falls back to `pushing` and loses `ciGreen`). Accept a report
+      only from `running` or `blocked`; anything else is a tool error naming the current state.
+- [x] **S2 — The publish timeout is checked before CI.** A backend that was down for more than 30 minutes after the merge
+      blocks a task whose publish run is green. Query the checks first, apply the timeout only to `PENDING`/`NONE`.
+- [x] **S3 — CLAUDE.md contradicts itself:** "`publishes:true` is rejected — not built yet" in the aggregate paragraph vs. the
+      publish chain described right after it. Remove the stale clause.
+- [x] **S4 — A started task can never leave the plan** (decided 2026-11-22: the aggregate must be able to drop or supersede
+      one). A `failed` or `blocked` task may be omitted from an amended plan (dropped) or replaced by a new task that names it
+      in a new optional `supersedes` field. A dropped/superseded task gets state `dropped`: it no longer counts for "every
+      task is done" nor against `orchestration.max-children`, its row and child session stay for the record, and a dependent
+      must be re-pointed in the same amendment (validation error otherwise). The service+branch uniqueness check ignores
+      dropped tasks only when their child is closed (the branch is still checked out otherwise). Plan table, strip (muted
+      row), Slack plan message and `plan_status` show it. Still one human approval, as for any amendment.
+
+### D1 — Decision: `.git/config` stays read-only in the container
+
+Considered whether this hurts a child's work; decided **to keep it** — it is the mount the host-execution defence rests on.
+What a child loses: anything that writes repo config — `git remote add`, upstream tracking (`push -u`, `branch -u`,
+`checkout --track`), local `git config`, `submodule init`, `sparse-checkout`, `lfs install --local`, `worktree add`. What an
+aggregate/Docker child needs — `add`, `commit`, `merge`, `rebase`, `stash`, plain `checkout -b`, `log`/`diff` — writes only the
+index, refs and objects, all writable. Identity comes from the generated `~/.gitconfig`; pushing is the backend's job (H1).
+One side effect to know: the host's own `git push -u` rewrites `.git/config` by rename, so a running container keeps reading
+the old file — harmless for the operations above.
+
+- [x] Verify on a live container (not verified in this review): the operations listed as working do work, and
+      `git checkout -b x origin/y` creates the branch with only a warning about the upstream.
+- [x] Tell the agent instead of letting it discover the errors: one sentence in a Docker session's system-prompt block
+      (`SessionConfigFactory`) — repo git config is read-only; do not add remotes or set upstreams; commit, Artus pushes.
+- [x] Document it in `docs/DEPLOY.md` §8g as a known limitation.
+
+### V — Verification before the push
+
+- [ ] Run "Manual test script (A)" and "Manual test script (B)" end to end on the fixed build, and tick every box of
+      "Definition of Done (A)" and "(B)" that passes — all are still unticked. Leave a failing one unticked with a one-line
+      note. Pay particular attention to "survives a backend restart mid-plan" (H2, H4) and "works with children in Docker"
+      (H0, H1, H6).
+- [x] Full local `./mvnw clean verify` against the compose DB (includes the `*DbTest` classes CI does not run), `npm test` +
+      `tsc` in both sidecars, `npm test` + `npm run build` in `frontend/`, `scripts/check-protocol-sync.mjs`.
+- [x] Review what this pass did not read: `DockerSettings`/`DockerSettingsService`/`DockerEngine`, `ToolCatalogService`
+      changes, `SlackSessionMirror`/`SlackToolSummary`, `docker/Dockerfile`, `scripts/build-image.sh`, and the frontend beyond
+      `AggregateStrip.tsx`.
+
+### Resolution (2026-11-22)
+
+All H/S/D items are fixed with tests; where the implementation differs from the text above, this is what was built and why.
+
+- **H0 — the config pins proposed above were not enough.** Re-tested per command with a fresh fixture: a nested repo can use a
+  clean filter (`filter.<x>.clean`, any name) instead of fsmonitor; a `.gitmodules` with `ignore = none` overrides
+  `diff.ignoreSubmodules`; and plumbing (`diff-files`, `diff-index`) ignores that setting entirely — all still executed. Git's
+  ownership check does not help either (it is skipped when `GIT_DIR` is set, which is how git starts the nested child).
+  What every variant needs is that child process, which git starts from its exec path. **`GitGuard`**: git and `gh` processes
+  whose cwd is inside a Docker session's worktree (looked up per call; a failed lookup guards) get `GIT_EXEC_PATH` =
+  `<worktree-root>/.git-guard/` — symlinks to the real exec path, except a `git` wrapper that refuses to run anywhere but the
+  worktree root — plus pinned `core.fsmonitor=false`, `diff.ignoreSubmodules=all`, `submodule.recurse=false`,
+  `push.recurseSubmodules=no`, `fetch.recurseSubmodules=false`. Fails closed (unbuildable guard → git refused there, Docker
+  creation refused). `GitGuardTest` runs every vector × command against real git (and proves the fixture executes on
+  unguarded git). Found on the way and fixed: `<repo>/.git/modules` (the main checkout's submodule gitdirs) was container-
+  writable — now mounted read-only when it exists. Trade-offs, documented in DEPLOY §8g: a Docker session's submodules are not
+  recursed into; a push to a local-path remote fails.
+- **H1** — `AggregatePrService.pushNewCommits`: an existing PR whose head moved is pushed and `attachPr` re-arms the poller.
+- **H2** — the tick handles `pushing`; single-flight per task (`claimPush`) so a report's in-flight push and the tick never
+  open two PRs; any exception in `publishPr` blocks the task.
+- **H3** — every handover write is a SQL merge of only the writer's own keys (`mergeHandover`, merging `transition`,
+  `finishMerging`); `submitVersions` and `maybeSatisfy` run under the aggregate lock.
+- **H4 — no new table/migration:** the session's message queue already persists and drains on resume and after a turn.
+  `SessionService.deliverOrHold` queues the update when the aggregate cannot take a turn (crashed/interrupted, no live sidecar,
+  budget exhausted) and only a closed aggregate refuses. New: raising a budget delivers held messages (the session's and, for an
+  aggregate, its children's). Verified by reading `wake()`: waking a PARKED session never enforces `ARTUS_MAX_SESSIONS`, so the
+  "all slots taken" case cannot block a wake.
+- **H5** — `quietTurn`: set by `interrupt` (only while a turn is in flight) and by `compact`; such a turn's end publishes no
+  `ChildTurnSettled`. Not done: a turn started by the *user* typing into a child is still chased like any other — not cheaply
+  distinguishable from the aggregate's own messages, and a nudge there is harmless.
+- **H6, H7, H8, S2, S3** — as written above.
+- **S1 — `failed` may report too**, not only `running`/`blocked`: the aggregate can message a failed child to retry. Refused:
+  `done`, the publish-chain states and `dropped`; refused in `report_result` before anything is journaled.
+- **S4 — explicit, not by omission:** a started task left out of the plan still stays (as before — omitting a blocked task the
+  aggregate means to unblock must not drop it). It leaves through `plan_children`'s `drop` list or a new task's `supersedes`.
+  The approval table ("Replaces" column + "Leaves the plan" line), the sidebar summary and Slack (first line, so the length cap
+  cannot cut it) all show what leaves. No migration: `dropped` is a state value, `droppedBy` lives in the handover.
+- **D1 — verified in a container** (artus-session image, the session's mount layout recreated with kernel read-only bind
+  mounts): commit, `checkout -b`, merge, stash, rebase, log/diff work; `remote add`, `git config`, `sparse-checkout`,
+  `worktree add` fail. **Upstream tracking is worse than predicted:** `push -u`, `branch -u` and `checkout -b x origin/y` exit 0
+  and may even print "set up to track", but nothing is recorded. The system-prompt note (`DOCKER_GIT_NOTE`) and DEPLOY §8g say so.
+- **Review of the unread files** (V, last item): one fix — a per-session/template `dockerImage` (and the Settings image) was put
+  into `docker run`'s argv unvalidated; a value like `--privileged` is parsed as a flag and makes the next word the image. Now
+  `DockerSettings.requireImage` (400). Only the user controls these values (no model-facing tool sets them), so this was
+  hardening, not an exploitable path. `DockerSettings.systemSessions` was stored but never read — implemented
+  on 2026-11-23 (below). Left as is: `DockerEngine` reads output after `waitFor` (fine for its few-line
+  outputs); the Dockerfile installs `@openai/codex` unpinned.
+- **Checks run:** `./mvnw clean verify` against the compose DB (908 tests incl. `ApplicationTests` and every `*DbTest`), both
+  sidecars (`tsc` + 53/29 tests), `check-protocol-sync`, frontend `tsc` + 204 tests + production build, `capture-demo --check`.
+
+### Live verification and follow-ups (2026-11-23)
+
+Run on this machine after Docker Desktop's WSL integration was enabled: the real backend, Postgres, the `artus-session` image and
+real containers, against a throwaway two-service ecosystem (local repos, no remotes). Model turns used **Codex** in containers
+(its `auth.json` is copied into the session home); Claude has no container credential here, so Claude ran only on the host.
+
+**User decisions (2026-11-23):** H5's remaining case (a turn the user typed into a child is still chased) is accepted;
+`docker.system-sessions` is to be exposed and implemented; commit later, once this is done.
+
+- [x] **H0 live re-run** against a running session container (planted with `docker exec` as the container user, as a
+      bypass agent could): repo hook, repo `.git/config`, renaming / rewriting the worktree's `.git` file, the admin dir's
+      `commondir`/`gitdir`, a new admin dir under `.git/worktrees` — all EROFS/EBUSY. Planted but inert: `config.worktree` (the
+      read-only config never enables it), a new `.git/modules/x` (the main checkout has no such submodule). The nested repo
+      (fsmonitor + clean filter + `.gitmodules ignore = none` + gitlink): Git panel status/diff, Changes list/file and commit
+      all refused by `GitGuard` with a clear message; **no marker on the host**. Control: plain unguarded host git on the same
+      worktree did execute it. After removing the gitlink the Git panel works again.
+- [x] **Decision 14 implemented** (`docker.system-sessions`): Settings → Docker "System sessions" checkbox enabled;
+      `SessionConfigFactory.systemDockerImage` (flag off → host; on → the Settings image, or an `IllegalStateException` naming
+      what is missing — never a host fallback); `SystemSessionService` bakes it into a new system row and `syncDocker` updates
+      a reused PARKED/CRASHED row before its wake; `DockerLauncher.plan` mounts only the scratch dir for `kind = 'system'`; no
+      git note in its prompt. Tests: `SessionConfigFactoryTest`, `SystemSessionServiceRunTurnTest` (follows the flag, fails
+      closed), `DockerLauncherTest`. Live: commit-message drafting, reflection, auto-title and ticket import each ran in a
+      container; with a Claude system session the turn failed with the credential reason.
+- [x] **Found live and fixed** (each with a test):
+  - *Codex session pinned in RUNNING at start* (phase 25 bug): Codex sends `system_init` once per thread right after `ready`;
+    the "system_init while IDLE = provider-started turn" rule now applies to Claude only (`SessionStateMachineTest`).
+  - *Codex session that never ran a turn could not be resumed* ("no rollout found for thread id" — after a restart or a park
+    before the first prompt; seen twice in normal use): `sidecar-codex` falls back to a new thread with a non-fatal notice
+    (`isMissingRollout`, vitest). Needs the image rebuilt (`scripts/build-image.sh`).
+  - *Duplicate dropped the provider* (a Codex duplicate became Claude): `SessionService.duplicate` carries it
+    (`SessionStateMachineTest`); the quick session still follows the default provider, as before.
+  - *A Codex aggregate was neither contained nor usable*: Codex has no `disallowedTools` (the aggregate kept its shell —
+    only the per-command approval gated it) and no context dirs (no ecosystem → it could not list services or plan). An
+    aggregate on such a provider is now a 400; its children may still be Codex (`SessionConfigFactoryTest`).
+  - *A wake after the image was removed tried to pull it from Docker Hub*: `docker run --pull never`
+    (`DockerCommandBuilderTest`); the crash card now says "No such image".
+- [x] **Script (A)** with a Codex session: steps 2, 4, 5, 6 (image removed instead of stopping the engine) and step 3 up to a
+      host-side commit (no PR: no remote). The DoD (A) boxes above say what passed and what was not run.
+- [x] **Script (B)** with a Claude aggregate on the host and Codex children: steps 1, 2, 4 (on an idle child), 5 (summary;
+      no PRs), 6, 7, plus a blocked publishing task superseded live (S4). Step 3 (publish chain) needs a GitHub remote and your
+      merges. The DoD (B) boxes above say what passed.
+- [x] Checks after these changes: `./mvnw clean verify` against the compose DB (916 tests, 0 failures), `sidecar-codex` `tsc`
+      + 31 tests, frontend `tsc` + 204 tests (+ the production build inside `verify`), `check-protocol-sync`, `capture-demo --check`.
+- [x] Cleanup verified: closing removes container, home and container MCP copy; `kill -9` stops the containers within 2 s
+      and the restart marks sessions interrupted; the orphan sweep removed the homes of retired system sessions.
+
+**Still open — needs the user:**
+- [ ] A Claude session in Docker and an aggregate with Docker children: needs `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or
+      `ANTHROPIC_API_KEY` in Artus's environment.
+- [ ] The publish chain and `open_child_prs` end to end (script B step 3, script A step 3's PR): needs services with a GitHub remote
+      and your merges.
+- [ ] Not live-tested, unit-tested only: approval prompt inside a Docker session, review/Linear MCP from a container, CodeGraph /
+      non-`docker` catalog 400s, custom image, a stopped engine, dirty-`done` refusal, the silent-child chase, `max-children` and
+      session-cap queueing, template/duplicate/quick for an aggregate.
+- [ ] Decide: a session's `mcp_config` row and its host-side MCP file hold the dashboard token and the Linear key (pre-existing,
+      host-only — containers get the scoped token, but the Linear key does reach a container's MCP copy, readable by a bypass
+      agent there).

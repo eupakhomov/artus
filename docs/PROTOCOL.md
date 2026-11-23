@@ -318,9 +318,10 @@ approval round-trip. Full mapping tables and rationale:
   Phase 27 track B (aggregate sessions, `docs/plan/phase-27-docker-and-aggregate-sessions.md`): `child_reported` also
   carries `status` (`done|blocked|failed`); the full structured handover (`artifacts`, `contractChanges`, `openIssues`,
   `testStatus`) is stored on the aggregate's task, not in this event. An aggregate's journal gets
-  `aggregate_plan {tasks:[{key, servicePath, branch, state, model, dependsOn[], childId?}]}` when `plan_children` stores a
+  `aggregate_plan {tasks:[{key, servicePath, branch, state, model, dependsOn[], childId?, droppedBy?}]}` when `plan_children` stores a
   plan, `aggregate_task_changed {key, state, childId?, childName?, summary?}` on every task transition (`running`, `done`,
-  `blocked`, `failed`; the only waiting→running trigger is the backend scheduler) and `aggregate_summary {summary, tasks[]}`
+  `blocked`, `failed`, `dropped` — a failed/blocked task taken out of the plan by `drop`/`supersedes`, `droppedBy` = its
+  replacement's key or null — and the publish-chain states; the only waiting→running trigger is the backend scheduler) and `aggregate_summary {summary, tasks[]}`
   from `record_summary` (latest wins). The aggregate is woken with a `user_message` only when a task is blocked/failed or
   every task is done — never for a routine `done`.
   `child_spawned {childId, childName, service}` — journaled on the parent when

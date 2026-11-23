@@ -394,7 +394,8 @@ effort, permissionMode, templateId, tools}` — branch/baseBranch not needed; th
 folded from `aggregate_plan`/`aggregate_task_changed`/`aggregate_summary`), the cross-service summary card, and no Git/Changes/Visualize
 (none of them is fetched either — an aggregate has no checkout); `plan_children`'s permission prompt renders as a table, Edit still
 edits the JSON; children show the existing parent chip and nest under it in the sidebar): an
-orchestrator with **no worktree** — cwd is a scratch dir `<worktree-root>/<id>/` (removed on close), `repoPath = "(aggregate)"`,
+orchestrator with **no worktree** (the aggregate itself must be Claude: a provider without `disallowedTools` + context dirs —
+Codex — is a 400; its children may still be Codex) — cwd is a scratch dir `<worktree-root>/<id>/` (removed on close), `repoPath = "(aggregate)"`,
 `servicePath` = the ecosystem root (required). With Docker selected it runs in the same container isolation as its children
 (scratch dir rw, ecosystem ro, no git plumbing) and that choice is also its children's default (`session.child_config`) — it
 reads their untrusted reports, so it must not be the unsandboxed link. **Structurally** it cannot run commands or edit files
@@ -404,17 +405,24 @@ collapsed so the text cannot rebuild a marker) and its
 system prompt says to treat that as data. It has no repo tools; its MCP tools (same in-process server) are `plan_children` (NOT pre-approved — the
 permission prompt is the human gate for the whole plan), and pre-approved `plan_status`, `message_child`, `read_child_changes`,
 `record_summary`, `list_services`, `check_children`; `spawn_child_session` is refused for it. `plan_children(tasks[{key, servicePath,
-branch, prompt, dependsOn[], model?}])` is validated (`AggregateService.validatePlan`: keys, branch names, known services,
+branch, prompt, dependsOn[], model?, publishes?, supersedes?}], drop?[])` is validated (`AggregateService.validatePlan`: keys, branch names, known services,
 dependencies exist, no cycles, at most `orchestration.max-children` tasks (Settings → Orchestration, default 5, 1–12; the same cap bounds
-7.4's `spawn_child_session`; `OrchestrationSettingsService`, `/api/orchestration/settings`), no two tasks on one service+branch; `publishes:true` is rejected — not built yet),
+7.4's `spawn_child_session`; `OrchestrationSettingsService`, `/api/orchestration/settings`), no two tasks on one service+branch),
 stored in `aggregate_task`, and **the backend scheduler** (`AggregateService.schedule`, also a 30 s tick) starts every task whose
 dependencies are `done` as an ordinary development child (template ← child defaults ← task model; Docker/Slack/ecosystem follow
 the aggregate; permission mode inherited, `plan` → `acceptEdits`), with the dependencies' structured handovers appended to its
 kickoff prompt; at `ARTUS_MAX_SESSIONS` a ready task simply waits. A child ends with `report_result(status, summary, artifacts,
-contractChanges, openIssues, testStatus)`; `done` is **refused while its worktree is dirty**. The aggregate is woken only when a task
-is blocked/failed/crashed/closed-unreported (`ChildSessionEnded`) or when every task is done (once per plan; it then calls
-`record_summary`). A **silent child** is chased: the first time a running child goes idle without having reported (`ChildTurnSettled`) it
-gets one reminder; the second time the backend writes the handover itself (`HandoffService` brief from its transcript, or a note that
+contractChanges, openIssues, testStatus)`; `done` is **refused while its worktree is dirty**, and any report is refused once the task is
+settled (`done`, in its publish chain, or `dropped` — `AggregateService.reportProblem`; only `running`/`blocked`/`failed` may report). A
+**failed or blocked task can leave the plan** with the same one approval: `plan_children`'s `drop` list, or a new task's `supersedes`
+(state `dropped`, `handover.droppedBy`; its row and child stay; it no longer counts for "every task is done" nor against the cap;
+dependents must be re-pointed in the same call; a replacement may reuse its branch only once its child is closed; the approval table,
+the sidebar row and Slack name what leaves the plan). The aggregate is woken only when a task
+is blocked/failed/crashed/closed-unreported (`ChildSessionEnded`) or when every remaining task is done (once per plan; it then calls
+`record_summary`). Wake-ups go through `SessionService.deliverOrHold`: when the aggregate cannot take a turn (interrupted/crashed,
+tree budget exhausted) the update is **held in its persisted message queue** and drains on resume or when the budget is raised —
+never dropped. Waking a PARKED aggregate never counts against `ARTUS_MAX_SESSIONS` (`wake()` does not enforce the cap). A **silent child** is chased: the first time a running child goes idle without having reported (`ChildTurnSettled`;
+not published for a turn the user stopped or a compaction turn — `SessionService.quietTurn`) it gets one reminder; the second time the backend writes the handover itself (`HandoffService` brief from its transcript, or a note that
 none could be made; status `blocked`) and wakes the aggregate. A child the startup sweep marks interrupted (`backend_restart`) keeps its
 task `running` (it is resumable) and the aggregate gets a `warning`. A template may carry `sessionType: aggregate` + `childConfig`
 (template editor "Type"; the create dialog follows it). `costBudgetUsd` on an aggregate is a **tree budget** (its own + all children;
@@ -424,13 +432,16 @@ commits and no PR yet (`createPullRequest` + `attachPr`, so the CI poller tracks
 requests — merge in this order" list (dependencies first); re-runnable (existing PRs are kept, bodies refreshed), per-child failures are
 reported and never stop the others, and child-written text is defanged of `@mentions` (the PR is the user's). **Publish chain** (`publishes: true`
 on a task whose service publishes an artifact others consume; decision 5a): the child's `done` is not "done" — the backend pushes its branch
-and opens the PR (`pushing`), CI is watched by the 30 s tick (`awaiting_merge`; green → a "ready to merge" notice; failing → the child is
-asked to fix it and report again; **merging stays with the user, Artus never merges**), once merged the default branch's CI run for the merge
-commit is watched (`publishing`, `gh api …/commits/{sha}/check-runs`; failure or 30 min without a result → blocked; no run at all for 3 ticks →
-nothing to wait for), then `awaiting_version`: the strip asks "Published version of X?" (`POST /api/sessions/{id}/tasks/{key}/versions`,
+and opens the PR (`pushing`; a task left there by a restart or a failure is retried by the tick, single-flight per task, and any
+exception blocks it), CI is watched by the 30 s tick (`awaiting_merge`; green → a "ready to merge" notice; failing → the child is
+asked to fix it, **commit** (not push — a Docker child has no git credentials) and report again; its re-report makes the backend push
+the new commits to the existing PR (`AggregatePrService.pushNewCommits`, re-arming the CI poller); **merging stays with the user, Artus never merges**), once merged the default branch's CI run for the merge
+commit is watched (`publishing`, `gh api …/commits/{sha}/check-runs` — asked *before* the 30-minute timeout is applied, so a run that went
+green while the backend was down still counts; failure or 30 min pending → blocked; no run at all for 3 ticks → nothing to wait for), then `awaiting_version`: the strip asks "Published version of X?" (`POST /api/sessions/{id}/tasks/{key}/versions`,
 accepted from the moment the PR exists) — **done only when CI is green and every artifact has a version**, and only then do dependents start,
 with `published versions (use exactly these): …` in their prompt. All state is in the `aggregate_task` row (restart-safe, conditional
-`transition`/`finishIfRunning` updates); the child is told not to bump versions (CI does). Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
+`transition`/`finishIfRunning` updates; every handover write **merges** only the keys its writer owns — `jsonb ||` — so a slow CI check
+can never wipe a version typed in meanwhile; a closed aggregate's tasks are neither scheduled nor polled); the child is told not to bump versions (CI does). Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
 the close dialog's checkbox, default on) closes the aggregate first (so its scheduler cannot start another child), then every open child
 with a clean worktree (`SessionService.closeChildren`, never commits/stashes/discards for you); a child that cannot be closed stays
 open and gets a `warning` in its own transcript (the aggregate's widget — and its dialog — are gone by then). 400 for a non-aggregate.
@@ -583,8 +594,19 @@ effect on the next use with no backend restart.
   **baked at creation** (V26), default from `defaultEnabled`, overridable per session/template (`dockerEnabled`/`dockerImage`
   config keys), carried by `configOverridesFrom` so duplicate/quick session inherit it. Identity-path mounts (worktree rw;
   `<repo>/.git` rw with `hooks/`+`config` ro, the worktree's own `.git` file ro, `.git/worktrees` ro except this session's admin dir
-  (whose `commondir`/`gitdir` are ro) — all of it re-validated on every spawn (`DockerLauncher.validateGitLayout`), because host git
-  runs in the worktree and a container-planted `core.fsmonitor` would execute on the host; ecosystem/context ro); skills/agents are **copied** into the worktree instead of
+  (whose `commondir`/`gitdir` are ro), `.git/modules` ro when it exists (the main checkout's submodule gitdirs) — all of it
+  re-validated on every spawn (`DockerLauncher.validateGitLayout`), because host git runs in the worktree and a container-planted
+  `core.fsmonitor` would execute on the host; ecosystem/context ro). **Host git and `gh` in a Docker worktree run through
+  `GitGuard`** (phase 27 handover H0): a container can still plant a *nested* repo (its own config: fsmonitor, clean filters, hooks)
+  as a gitlink, and every status/diff/add/stash — porcelain or plumbing, whatever `.gitmodules` says — would run it. So those
+  processes get `GIT_EXEC_PATH` = `<worktree-root>/.git-guard/` (symlinks to the real exec path, except a `git` wrapper that runs
+  only in the session's worktree root — the nested repo's child git is refused) plus pinned `core.fsmonitor=false`,
+  `diff.ignoreSubmodules=all`, `submodule.recurse=false`. Which cwd is guarded is looked up per call (Docker sessions not CLOSED;
+  a failed lookup guards); an unbuildable guard refuses git there and refuses Docker creation. Consequence: a Docker session's
+  real submodules are not recursed into (and a push to a *local-path* remote fails). The container's repo git config is
+  read-only, so the agent is told (`SessionConfigFactory.DOCKER_GIT_NOTE`): no remotes/upstreams/`git config`/submodule init,
+  commit but never push — pushing happens outside (Git panel, or Artus for an aggregate task); a Docker session's
+  `spawn_child_session` child is Docker too (never a host fallback); skills/agents are **copied** into the worktree instead of
   symlinked; per-session CLI home with `TMPDIR`/`CLAUDE_CODE_TMPDIR` inside it and a whitelisted generated `.gitconfig`. The home is container-writable, so the host never follows links in it
   (`DockerLauncher.prepareHome`: delete-then-`CREATE_NEW`+`NOFOLLOW_LINKS`) and never lets it steer the docker client: secret and
   ordinary env values never reach argv/DB/logs (`-e NAME`, values via the docker client's process env), except variables that
@@ -594,7 +616,14 @@ effect on the next use with no backend restart.
   **scoped token** (`McpSessionTokens`, `McpScopeFilter`: `/api/mcp/**` only, `tools/call` must name the token's own `sessionId`) —
   never the dashboard token. Creation is a 400 (never a silent host fallback) for: no engine/image, no model credential, backend
   bound to loopback, code intelligence, a catalog stdio tool not marked `docker`. Needs `scripts/build-image.sh` and a
-  non-loopback `--server.address`. Cleanup: container exit revokes the token; close removes the home; startup sweep kills by name.
+  non-loopback `--server.address`. Cleanup: container exit revokes the token; close removes the home (aggregates too); startup sweep
+  kills by name; `POST /api/maintenance/orphans/clean` also removes homes of sessions that are no longer active. `docker run`
+  gets `--pull never` (a removed image is "No such image" on wake, never a registry pull). **System sessions in Docker**
+  (`docker.system-sessions`, Settings → Docker "System sessions", decision 14): the three lanes run in the Settings image with only
+  their scratch dir mounted; the persisted system rows follow the setting before every wake (`SystemSessionService.syncDocker`,
+  `SessionConfigFactory.systemDockerImage`), and with the flag on an unusable Docker (no engine/image/credential, loopback bind) fails
+  the system turn with the reason — never a host fallback. They keep the provider they were created with (`session.system-provider`
+  applies to newly created system rows).
 - **Visualize** (Settings dialog → "Visualize", `visualize.model` ∈ `cheap|standard|premium`, default `standard`; phase 22,
   `docs/plan/phase-22-visualize.md`) — the widget's Visualize button runs one system turn on its own lane over the branch
   diff (`ChangesService.unifiedDiff`) plus a digest tail and gets a Mermaid diagram (model picks one of flowchart/sequence/
@@ -677,7 +706,8 @@ effect on the next use with no backend restart.
 delta (never sum `total_cost_usd`). While a turn runs the widget shows a sticky activity line (current tool, elapsed,
 tool count, `~$` estimate from `turn_usage` priced by Settings → Claude → "Live cost pricing", `claude.pricing`).
 The Claude CLI backgrounds Explore subagents by default and opens a turn by itself when a background task settles, so
-a `system_init` arriving while IDLE moves the session to RUNNING; live background tasks show as a strip and block idle
+a `system_init` arriving while IDLE moves a **Claude** session to RUNNING (Codex sends `system_init` once per thread, right
+after `ready`, so for Codex it opens no turn); live background tasks show as a strip and block idle
 parking. Sessions can be hidden from the dashboard (`session.hidden`, widget ⋯ menu or `h`, sidebar "Hidden"; back by
 itself on an approval prompt or crash; Settings → Sessions "Hide when parked"). Auto-title is switchable (Settings →
 Sessions) and journals a note when it renames. The dashboard re-lists sessions every 10 s, so backend-created
