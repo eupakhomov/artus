@@ -707,6 +707,13 @@ real containers, against a throwaway two-service ecosystem (local repos, no remo
 - [x] Cleanup verified: closing removes container, home and container MCP copy; `kill -9` stops the containers within 2 s
       and the restart marks sessions interrupted; the orphan sweep removed the homes of retired system sessions.
 
+- [x] **A follow-up message reopens a done task** (decided by the user 2026-11-23, after the live run showed a child's follow-up
+      commit could not be reported): `message_child` to a `done` task without a publish chain, or to one in `awaiting_merge`
+      (PR still open — the re-report pushes to it, as after red CI), moves it back to `running`; the child is told to commit and
+      report again, the silent-child chase and the final summary re-arm, dependents not started yet wait for the new report,
+      and the tool result names dependents that already started. Refused: `pushing` (try again), merged/published
+      (`publishing`, `awaiting_version`, published `done` — a late change is a new task), `dropped`. `AggregateServiceTest`.
+
 **Still open — needs the user:**
 - [ ] A Claude session in Docker and an aggregate with Docker children: needs `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or
       `ANTHROPIC_API_KEY` in Artus's environment.

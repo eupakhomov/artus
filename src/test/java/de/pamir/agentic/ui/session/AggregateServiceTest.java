@@ -464,6 +464,76 @@ class AggregateServiceTest {
 	}
 
 	@Test
+	void aFollowUpMessageReopensADoneTaskWhichMustReportAgainAndReArmsTheSummary() {
+		// decided 2026-11-23: message_child to a done task reopens it instead of leaving its re-report refused
+		service.plan(aggId, List.of(task("lib", "lib"), task("app", "app", "lib")));
+		UUID lib = tasks.rows.get(0).childId();
+		service.onChildReported(lib, done("lib done"));
+		service.onChildReported(tasks.rows.get(1).childId(), done("app done"));
+		verify(sessionService, times(1)).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("every task is done"));
+
+		String note = service.reopenForMessage(aggId, "lib");
+
+		assertThat(tasks.rows.get(0).state()).isEqualTo("running");
+		assertThat(note).contains("reopened", "already started from its earlier handover: app");
+		assertThat(service.reportProblem(lib)).isNull();
+		service.onChildReported(lib, done("lib done, with the follow-up"));
+		assertThat(tasks.rows.get(0).state()).isEqualTo("done");
+		assertThat(tasks.rows.get(0).handover().path("summary").asText()).isEqualTo("lib done, with the follow-up");
+		verify(sessionService, times(2)).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("every task is done"));
+	}
+
+	@Test
+	void messageChildTellsAReopenedChildToReportAgainAndTheAggregateWhoAlreadyStarted() {
+		service.plan(aggId, List.of(task("lib", "lib"), task("app", "app", "lib")));
+		UUID lib = tasks.rows.get(0).childId();
+		service.onChildReported(lib, done("lib done"));
+		SessionEntity libChild = children.get(0);
+		when(sessions.get(lib)).thenReturn(libChild);
+		AggregateMcpTools tools = new AggregateMcpTools(service, null, sessions, sessionService, null, journalPublisher, mapper);
+
+		String result = tools.messageChild(aggId.toString(), "lib", "also add a JSDoc comment");
+
+		assertThat(result).contains("sent to", "reopened", "already started from its earlier handover: app");
+		verify(sessionService).sendUserMessage(eq(lib), org.mockito.ArgumentMatchers.argThat(
+				(String m) -> m.contains("also add a JSDoc comment") && m.contains("reopened") && m.contains("report_result again")));
+	}
+
+	@Test
+	void aRunningTaskIsLeftAsItIsAndADependentThatHasNotStartedWaitsForTheNewReport() {
+		service.plan(aggId, List.of(task("lib", "lib"), task("app", "app", "lib")));
+		assertThat(service.reopenForMessage(aggId, "lib")).isNull(); // running: nothing to reopen
+		tasks.finish(aggId, "lib", "done", mapper.createObjectNode().put("summary", "x"));
+		service.reopenForMessage(aggId, "lib");
+		service.schedule(aggId);
+		assertThat(tasks.rows.get(1).state()).isEqualTo("waiting");
+	}
+
+	@Test
+	void onlyWorkThatCanStillChangeThroughItsChildIsReopened() {
+		service.plan(aggId, List.of(task("lib", "lib")));
+		AggregateTask t = tasks.rows.get(0);
+		java.util.function.BiConsumer<String, Boolean> as = (state, publishes) -> tasks.rows.set(0, new AggregateTask(aggId, "lib",
+				t.servicePath(), t.branch(), t.prompt(), t.dependsOn(), publishes, null, state, t.childId(),
+				mapper.createObjectNode().put("prUrl", "https://github.com/o/r/pull/1")));
+
+		as.accept("awaiting_merge", true); // PR still open: the re-report pushes to it
+		assertThat(service.reopenForMessage(aggId, "lib")).contains("reopened");
+		assertThat(tasks.rows.get(0).state()).isEqualTo("running");
+
+		as.accept("pushing", true);
+		assertThatThrownBy(() -> service.reopenForMessage(aggId, "lib")).hasMessageContaining("being pushed");
+		for (String merged : List.of("publishing", "awaiting_version")) {
+			as.accept(merged, true);
+			assertThatThrownBy(() -> service.reopenForMessage(aggId, "lib")).hasMessageContaining("already merged");
+		}
+		as.accept("done", true);
+		assertThatThrownBy(() -> service.reopenForMessage(aggId, "lib")).hasMessageContaining("merged and published");
+		as.accept("dropped", false);
+		assertThatThrownBy(() -> service.reopenForMessage(aggId, "lib")).hasMessageContaining("dropped");
+	}
+
+	@Test
 	void aChildThatCrashesOrIsClosedUnreportedBlocksItsTask() {
 		service.plan(aggId, List.of(task("lib", "lib"), task("app", "app", "lib")));
 		UUID libChild = tasks.rows.get(0).childId();

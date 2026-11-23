@@ -107,7 +107,10 @@ public class AggregateMcpTools {
 	@McpTool(name = "message_child",
 			annotations = @McpTool.McpAnnotations(title = "Message a child session", readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false),
 			description = "Aggregate sessions only: send a message to the child session of a task (waking it if parked) — "
-					+ "e.g. to unblock it or to ask for a change. It answers by working and, when done, calling report_result again.")
+					+ "e.g. to unblock it or to ask for a change. It answers by working and, when done, calling report_result again. "
+					+ "Messaging a done task (or one whose pull request is still open) reopens it: it is running again until the "
+					+ "child reports, and dependents that have not started wait for that report. A merged or published task cannot "
+					+ "be reopened — add a new task with plan_children instead.")
 	public String messageChild(
 			@McpToolParam(required = true, description = "Your session id, given in your system prompt") String sessionId,
 			@McpToolParam(required = true, description = "The task key from the plan") String taskKey,
@@ -116,8 +119,14 @@ public class AggregateMcpTools {
 		if (task.childId() == null) {
 			throw new IllegalStateException("task '" + taskKey + "' has no child session yet (state: " + task.state() + ")");
 		}
-		sessionService.sendUserMessage(task.childId(), "[message from the aggregate]: " + message);
-		return "sent to " + sessions.get(task.childId()).name();
+		String reopened = aggregates.reopenForMessage(task.aggregateId(), taskKey);
+		String text = "[message from the aggregate]: " + message;
+		if (reopened != null) {
+			text += "\n\n[Artus] Your task \"" + taskKey + "\" is reopened for this. When you are done, COMMIT the change and call "
+					+ "report_result again (status done, or blocked/failed).";
+		}
+		sessionService.sendUserMessage(task.childId(), text);
+		return "sent to " + sessions.get(task.childId()).name() + (reopened == null ? "" : "; " + reopened);
 	}
 
 	@McpTool(name = "read_child_changes",

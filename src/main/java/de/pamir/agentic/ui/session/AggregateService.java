@@ -1020,6 +1020,53 @@ public class AggregateService {
 		return tasks.findByAggregate(aggregateId);
 	}
 
+	/**
+	 * A follow-up {@code message_child} asks the child for more work, so a settled task is reopened first (decided
+	 * 2026-11-23): {@code done} without a publish chain, or {@code awaiting_merge} (its PR is still open — the re-report
+	 * pushes the new commits to it, as after red CI), goes back to {@code running}. The child must report again, it is
+	 * chased again if it goes silent, dependents not started yet wait for the new report, and the summary is asked for
+	 * again once every task is done. Running, blocked and failed tasks are left as they are.
+	 *
+	 * @return a note for the aggregate (which dependents already started from the earlier handover), or null when
+	 * nothing was reopened
+	 * @throws IllegalStateException when the work can no longer change through this child: it is being pushed, it was
+	 *                               merged/published (a late change is a new task), or the task was dropped
+	 */
+	public String reopenForMessage(UUID aggregateId, String key) {
+		synchronized (lock(aggregateId)) {
+			AggregateTask task = task(aggregateId, key);
+			String state = task.state();
+			boolean reopenable = (AggregateTask.DONE.equals(state) && !task.publishes()) || AggregateTask.AWAITING_MERGE.equals(state);
+			if (!reopenable) {
+				return switch (state) {
+					case AggregateTask.DROPPED -> throw new IllegalStateException("task '" + key + "' was dropped from the plan — "
+							+ "its child must not continue; amend the plan instead");
+					case AggregateTask.PUSHING -> throw new IllegalStateException("task '" + key + "' is being pushed right now — "
+							+ "try again in a moment");
+					case AggregateTask.DONE, AggregateTask.PUBLISHING, AggregateTask.AWAITING_VERSION -> throw new IllegalStateException(
+							"task '" + key + "' is already merged" + (AggregateTask.DONE.equals(state) ? " and published" : "")
+									+ " — a further change is a new task: amend the plan with plan_children (new key and branch)");
+					default -> null; // running, blocked, failed: the child may report anyway
+				};
+			}
+			if (!tasks.transition(aggregateId, key, state, AggregateTask.RUNNING,
+					mapper.createObjectNode().put("readyNotified", false).put("reopened", true))) {
+				throw new IllegalStateException("task '" + key + "' changed state meanwhile — check plan_status and try again");
+			}
+			settles.remove(task.childId());
+			summaryRequested.remove(aggregateId);
+			publishTask(aggregateId, key, AggregateTask.RUNNING, sessions.find(task.childId()).orElse(null),
+					"reopened by a follow-up message from the aggregate");
+			List<String> started = tasks.findByAggregate(aggregateId).stream()
+					.filter(t -> t.dependsOn().contains(key))
+					.filter(t -> !AggregateTask.WAITING.equals(t.state()) && !AggregateTask.DROPPED.equals(t.state()))
+					.map(AggregateTask::key).toList();
+			return "task '" + key + "' is reopened (running) until its child reports again"
+					+ (started.isEmpty() ? "" : "; already started from its earlier handover: " + String.join(", ", started)
+					+ " — message them if this change affects them");
+		}
+	}
+
 	/** The task of {@code aggregateId} with this key, for message_child / read_child_changes. */
 	public AggregateTask task(UUID aggregateId, String key) {
 		return tasks.findByAggregate(aggregateId).stream().filter(t -> t.key().equals(key)).findFirst()

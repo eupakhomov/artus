@@ -413,7 +413,10 @@ dependencies are `done` as an ordinary development child (template ← child def
 the aggregate; permission mode inherited, `plan` → `acceptEdits`), with the dependencies' structured handovers appended to its
 kickoff prompt; at `ARTUS_MAX_SESSIONS` a ready task simply waits. A child ends with `report_result(status, summary, artifacts,
 contractChanges, openIssues, testStatus)`; `done` is **refused while its worktree is dirty**, and any report is refused once the task is
-settled (`done`, in its publish chain, or `dropped` — `AggregateService.reportProblem`; only `running`/`blocked`/`failed` may report). A
+settled (`done`, in its publish chain, or `dropped` — `AggregateService.reportProblem`; only `running`/`blocked`/`failed` may report). A follow-up `message_child` **reopens** a `done` task (no publish chain) or one whose PR is
+still open (`awaiting_merge`): it is `running` again until the child reports, the silent-child chase and the final summary re-arm,
+and the tool result names dependents that already started (`AggregateService.reopenForMessage`); a merged/published, pushing or
+dropped task is refused (a late change is a new task). A
 **failed or blocked task can leave the plan** with the same one approval: `plan_children`'s `drop` list, or a new task's `supersedes`
 (state `dropped`, `handover.droppedBy`; its row and child stay; it no longer counts for "every task is done" nor against the cap;
 dependents must be re-pointed in the same call; a replacement may reuse its branch only once its child is closed; the approval table,
