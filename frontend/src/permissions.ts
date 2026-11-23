@@ -49,7 +49,13 @@ export function permissionSummary(toolName: string, input: Record<string, unknow
     text = questions[0].question;
   } else if (isAggregatePlan(toolName) && Array.isArray(input['tasks'])) {
     const keys = (input['tasks'] as unknown[]).map((t) => String((t as Record<string, unknown>)['key'] ?? '?'));
-    text = `${keys.length} child session${keys.length === 1 ? '' : 's'}: ${keys.join(', ')}`;
+    // phase 27 S4: what an amendment takes out of the plan is named up front, never only on the full card
+    const leaving = new Set<string>([
+      ...(Array.isArray(input['drop']) ? (input['drop'] as unknown[]).map(String) : []),
+      ...(input['tasks'] as unknown[]).map((t) => (t as Record<string, unknown>)['supersedes'])
+        .filter((v): v is string => typeof v === 'string' && v !== ''),
+    ]);
+    text = `${leaving.size > 0 ? `drops ${[...leaving].join(', ')}; ` : ''}${keys.length} child session${keys.length === 1 ? '' : 's'}: ${keys.join(', ')}`;
   } else {
     const key = PATH_KEYS.find((k) => typeof input[k] === 'string');
     text = key ? (input[key] as string) : JSON.stringify(input);

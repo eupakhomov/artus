@@ -123,7 +123,7 @@ class AggregateTaskRepositoryDbTest {
 	}
 
 	@Test
-	void findInStatesReturnsExactlyTheTasksInTheGivenStates_andUpdateHandoverLeavesTheStateAlone() {
+	void findInStatesReturnsExactlyTheTasksInTheGivenStates_andMergeHandoverLeavesTheStateAlone() {
 		UUID agg = aggregate();
 		waiting(agg, "a", true);
 		waiting(agg, "b", true);
@@ -136,9 +136,58 @@ class AggregateTaskRepositoryDbTest {
 				.containsExactlyInAnyOrder("a", "b");
 		assertThat(tasks.findInStates(List.of("done"))).extracting(AggregateTask::key).containsExactly("c");
 
-		tasks.updateHandover(agg, "a", mapper.readTree("{\"prUrl\":\"u\",\"versions\":{\"x\":\"1.0\"}}"));
+		tasks.mergeHandover(agg, "a", mapper.readTree("{\"versions\":{\"x\":\"1.0\"}}"));
 		assertThat(get(agg, "a").state()).isEqualTo("awaiting_merge");
 		assertThat(get(agg, "a").handover().path("versions").path("x").asText()).isEqualTo("1.0");
+		assertThat(get(agg, "a").handover().path("prUrl").asText()).isEqualTo("u"); // merged, not replaced
+	}
+
+	@Test
+	void handoverWritesMergeSoASlowCiCheckCannotWipeATypedInVersion() {
+		// H3: the tick read the row, called gh for seconds, then wrote; the user's version must survive that write
+		UUID agg = aggregate();
+		waiting(agg, "lib", true);
+		tasks.finish(agg, "lib", "publishing", mapper.readTree("{\"prUrl\":\"u\",\"artifacts\":[\"x\"]}"));
+		tasks.mergeHandover(agg, "lib", mapper.readTree("{\"versions\":{\"x\":\"2.0\"}}"));     // the user, meanwhile
+		tasks.mergeHandover(agg, "lib", mapper.readTree("{\"noCheckTicks\":1}"));                  // the tick's own key only
+		assertThat(tasks.transition(agg, "lib", "publishing", "awaiting_version", mapper.readTree("{\"ciGreen\":true}"))).isTrue();
+		var h = get(agg, "lib").handover();
+		assertThat(h.path("versions").path("x").asText()).isEqualTo("2.0");
+		assertThat(h.path("noCheckTicks").asInt()).isEqualTo(1);
+		assertThat(h.path("ciGreen").asBoolean()).isTrue();
+		assertThat(h.path("prUrl").asText()).isEqualTo("u");
+
+		tasks.finishMerging(agg, "lib", "blocked", mapper.readTree("{\"status\":\"blocked\",\"summary\":\"publish run failed\"}"));
+		assertThat(get(agg, "lib").state()).isEqualTo("blocked");
+		assertThat(get(agg, "lib").handover().path("versions").path("x").asText()).isEqualTo("2.0");
+	}
+
+	@Test
+	void onlyAFailedOrBlockedTaskCanBeDropped() {
+		UUID agg = aggregate();
+		waiting(agg, "a", false);
+		waiting(agg, "b", false);
+		tasks.finish(agg, "a", "done", mapper.readTree("{}"));
+		tasks.finish(agg, "b", "failed", mapper.readTree("{\"summary\":\"nope\"}"));
+		assertThat(tasks.markDropped(agg, "a", mapper.readTree("{}"))).isFalse();
+		assertThat(tasks.markDropped(agg, "b", mapper.readTree("{\"droppedBy\":\"c\"}"))).isTrue();
+		assertThat(get(agg, "b").state()).isEqualTo("dropped");
+		assertThat(get(agg, "b").handover().path("summary").asText()).isEqualTo("nope");
+		assertThat(get(agg, "b").handover().path("droppedBy").asText()).isEqualTo("c");
+	}
+
+	@Test
+	void aClosedAggregatesTasksAreNeitherScheduledNorPolled() {
+		// H8: a closed aggregate with a PR still open would otherwise cost a gh call every 30 s until it is merged
+		UUID agg = aggregate();
+		waiting(agg, "a", true);
+		waiting(agg, "b", false);
+		tasks.finish(agg, "a", "awaiting_merge", mapper.readTree("{\"prUrl\":\"u\"}"));
+		assertThat(tasks.findInStates(List.of("awaiting_merge"))).extracting(AggregateTask::aggregateId).contains(agg);
+		assertThat(tasks.aggregatesWithWaitingTasks()).contains(agg);
+		sessions.updateState(agg, SessionState.CLOSED, null);
+		assertThat(tasks.findInStates(List.of("awaiting_merge"))).extracting(AggregateTask::aggregateId).doesNotContain(agg);
+		assertThat(tasks.aggregatesWithWaitingTasks()).doesNotContain(agg);
 	}
 
 	@Test

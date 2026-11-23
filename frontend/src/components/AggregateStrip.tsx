@@ -16,11 +16,13 @@ const STATE_COLOR: Record<AggregateTaskState, string> = {
   awaiting_merge: 'var(--amber)',
   publishing: 'var(--accent)',
   awaiting_version: 'var(--amber)',
+  dropped: 'var(--muted)',
 };
 
 const STATE_LABEL: Record<AggregateTaskState, string> = {
   waiting: 'waiting', running: 'running', done: 'done', blocked: 'blocked', failed: 'failed',
   pushing: 'pushing the PR', awaiting_merge: 'waiting for the merge', publishing: 'publishing', awaiting_version: 'needs the version',
+  dropped: 'dropped',
 };
 
 /** The publish chain's prompt: link to the PR, and one field per artifact that still has no version. */
@@ -78,7 +80,7 @@ function TaskRow({ sessionId, task, all, onOpen }: { sessionId: string; task: Ag
   return (
     <>
     <div
-      className={`agg-row${task.childId ? ' clickable' : ''}`}
+      className={`agg-row${task.childId ? ' clickable' : ''}${task.state === 'dropped' ? ' dropped' : ''}`}
       title={[task.summary, task.childId ? 'click to open the child session' : null].filter(Boolean).join('\n\n') || undefined}
       onClick={() => task.childId && onOpen(task.childId)}
     >
@@ -86,7 +88,8 @@ function TaskRow({ sessionId, task, all, onOpen }: { sessionId: string; task: Ag
       <span className="agg-key">{task.key}</span>
       <span className="agg-meta">{baseName(task.servicePath)}{task.branch ? ` · ${task.branch}` : ''}</span>
       <span className="agg-state">
-        {unmet.length > 0 ? `waiting on ${unmet.join(', ')}` : STATE_LABEL[task.state]}
+        {unmet.length > 0 ? `waiting on ${unmet.join(', ')}`
+          : task.state === 'dropped' && task.droppedBy ? `replaced by ${task.droppedBy}` : STATE_LABEL[task.state]}
         {needsYou && ' · needs your approval'}
       </span>
       {cost !== null && cost > 0 && <span className="agg-cost">${cost.toFixed(2)}</span>}
@@ -113,11 +116,12 @@ export default function AggregateStrip({ sessionId, aggregate, onOpen, awaitingA
     );
   }
   const done = aggregate.tasks.filter((t) => t.state === 'done').length;
+  const live = aggregate.tasks.filter((t) => t.state !== 'dropped').length; // a dropped task left the plan
   return (
     <div className="agg-strip">
       <div className="agg-head">
         <span>Plan</span>
-        <span className="agg-progress">{done}/{aggregate.tasks.length} done</span>
+        <span className="agg-progress">{done}/{live} done</span>
       </div>
       {aggregate.tasks.map((t) => <TaskRow key={t.key} sessionId={sessionId} task={t} all={aggregate.tasks} onOpen={onOpen} />)}
       {aggregate.summary && (

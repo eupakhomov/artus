@@ -656,6 +656,8 @@ html[data-demo] .sidebar { height: calc(100vh - var(--topbar-h, 49px) - var(--de
 .agg-row.clickable:hover { background: var(--panel2); }
 .agg-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .agg-key { font-weight: 600; flex: none; }
+.agg-row.dropped .agg-key, .agg-row.dropped .agg-meta { text-decoration: line-through; color: var(--muted); }
+.plan-drops { color: var(--muted); font-size: calc(12px * var(--font-scale)); }
 .agg-meta { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
 .agg-state { color: var(--muted); flex: none; font-size: calc(11.5px * var(--font-scale)); }
 .agg-cost { color: var(--muted); flex: none; font-size: calc(11.5px * var(--font-scale)); }

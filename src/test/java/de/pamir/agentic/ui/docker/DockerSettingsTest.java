@@ -78,4 +78,16 @@ class DockerSettingsTest {
 		assertThat(new DockerSettingsService(repo, mapper, "").backendProblem()).isNull();
 		assertThat(new DockerSettingsService(repo, mapper, "192.168.1.5").backendProblem()).isNull();
 	}
+
+	@Test
+	void anImageThatWouldBeParsedAsADockerFlagIsRefused() {
+		// it sits right before the command in `docker run`: "--privileged" would make the next word the image
+		for (String bad : List.of("--privileged", "-v", "img name", "a,b", "")) {
+			org.assertj.core.api.Assertions.assertThatThrownBy(() -> DockerSettings.requireImage(bad))
+					.isInstanceOf(IllegalArgumentException.class);
+		}
+		for (String ok : List.of("artus-session:latest", "ghcr.io/acme/artus-jdk:21", "img@sha256:abc123", "localhost:5000/x/y:1.2")) {
+			org.assertj.core.api.Assertions.assertThat(DockerSettings.requireImage(ok)).isEqualTo(ok);
+		}
+	}
 }

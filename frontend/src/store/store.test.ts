@@ -594,6 +594,16 @@ describe('aggregate events (phase 27 track B)', () => {
     expect(useStore.getState().views[SID]?.aggregate?.tasks.find((t) => t.key === 'app')?.state).toBe('waiting');
   });
 
+  it('keeps a dropped task (S4) with the key of its replacement', () => {
+    const amended = { tasks: [
+      { key: 'lib', servicePath: '/eco/lib', branch: 'feat/a', state: 'dropped', dependsOn: [], droppedBy: 'lib2' },
+      { key: 'lib2', servicePath: '/eco/lib', branch: 'feat/b', state: 'waiting', dependsOn: [] },
+    ] };
+    useStore.getState().apply(SID, env('aggregate_plan', amended, 1));
+    const lib = useStore.getState().views[SID]?.aggregate?.tasks.find((t) => t.key === 'lib');
+    expect(lib).toMatchObject({ state: 'dropped', droppedBy: 'lib2' });
+  });
+
   it('flags a blocked task in the transcript as a warning', () => {
     useStore.getState().apply(SID, env('aggregate_plan', plan, 1));
     useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'lib', state: 'blocked', summary: 'needs the schema' }, 2));

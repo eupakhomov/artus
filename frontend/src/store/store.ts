@@ -116,7 +116,9 @@ export interface SessionView {
 
 export type AggregateTaskState = 'waiting' | 'running' | 'done' | 'blocked' | 'failed'
   // publish chain (a `publishes` task): the child is done, its artifact is not out yet
-  | 'pushing' | 'awaiting_merge' | 'publishing' | 'awaiting_version';
+  | 'pushing' | 'awaiting_merge' | 'publishing' | 'awaiting_version'
+  // a failed/blocked task the aggregate took out of the plan (phase 27 S4) — kept for the record
+  | 'dropped';
 
 export interface AggregateTaskView {
   key: string;
@@ -138,6 +140,8 @@ export interface AggregateTaskView {
   prUrl: string | null;
   /** the user has to act: merge the PR, or name the published version */
   needsYou: boolean;
+  /** a dropped task (S4): the key of the task that replaced it, or null for a plain drop */
+  droppedBy: string | null;
 }
 
 export interface AggregateView {
@@ -163,6 +167,7 @@ function taskFromPlan(raw: Record<string, unknown>): AggregateTaskView {
     versions: {},
     prUrl: null,
     needsYou: false,
+    droppedBy: typeof raw['droppedBy'] === 'string' ? raw['droppedBy'] as string : null,
   };
 }
 
@@ -499,7 +504,7 @@ function reduce(view: SessionView, e: Envelope): SessionView {
         ...base,
         tasks: exists ? base.tasks.map((x) => (x.key === key ? patch(x) : x))
           : [...base.tasks, patch({ key, servicePath: '', branch: '', state, dependsOn: [], model: null, childId: null, childName: null, summary: null,
-            publishes: false, artifacts: [], versions: {}, prUrl: null, needsYou: false })],
+            publishes: false, artifacts: [], versions: {}, prUrl: null, needsYou: false, droppedBy: null })],
       };
       t.push({
         kind: 'note', level: state === 'blocked' || state === 'failed' || p['needsYou'] === true ? 'warn' : 'info',

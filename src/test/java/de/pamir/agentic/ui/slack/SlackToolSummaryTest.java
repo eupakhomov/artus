@@ -14,6 +14,10 @@ class SlackToolSummaryTest {
 		return mapper.readTree("{\"sessionId\":\"abc\",\"tasks\":" + tasksJson + "}");
 	}
 
+	private JsonNode plan(String tasksJson, String dropJson) {
+		return mapper.readTree("{\"sessionId\":\"abc\",\"tasks\":" + tasksJson + ",\"drop\":" + dropJson + "}");
+	}
+
 	@Test
 	void anAggregatePlanShowsEveryTaskNotJustASessionId() {
 		String text = SlackToolSummary.summarize("mcp__memory__plan_children", plan("["
@@ -29,6 +33,18 @@ class SlackToolSummaryTest {
 	void aPublishingTaskIsMarkedInThePlanApproval() {
 		String text = SlackToolSummary.summarize("plan_children", plan("[{\"key\":\"lib\",\"servicePath\":\"/eco/lib\",\"branch\":\"b\",\"prompt\":\"p\",\"publishes\":true}]"), false);
 		assertThat(text).contains("publishes: waits for your merge and the version");
+	}
+
+	@Test
+	void whatAnAmendmentTakesOutOfThePlanLeadsTheMessageSoTheCapCannotHideIt() {
+		StringBuilder many = new StringBuilder("[{\"key\":\"lib2\",\"servicePath\":\"/eco/lib\",\"branch\":\"b2\",\"prompt\":\"retry\",\"supersedes\":\"lib\"}");
+		for (int i = 0; i < 12; i++) {
+			many.append(",{\"key\":\"t").append(i).append("\",\"servicePath\":\"/eco/s").append(i).append("\",\"branch\":\"b\",\"prompt\":\"")
+					.append("x".repeat(200)).append("\"}");
+		}
+		String text = SlackToolSummary.summarize("plan_children", plan(many + "]", "[\"web\"]"), false);
+		assertThat(text).startsWith("Leaves the plan: web, lib");
+		assertThat(text).contains("lib2 \u2014 lib @ b2, starts now (replaces lib)");
 	}
 
 	@Test

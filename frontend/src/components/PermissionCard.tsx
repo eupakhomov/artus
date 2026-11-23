@@ -16,7 +16,7 @@ const text = (v: unknown) => (typeof v === 'string' ? v : '');
 function PlanTable({ tasks }: { tasks: Record<string, unknown>[] }) {
   return (
     <table className="plan-table">
-      <thead><tr><th>Task</th><th>Service</th><th>Branch</th><th>After</th><th>Model</th><th>Publishes</th><th>Prompt</th></tr></thead>
+      <thead><tr><th>Task</th><th>Service</th><th>Branch</th><th>After</th><th>Model</th><th>Publishes</th><th>Replaces</th><th>Prompt</th></tr></thead>
       <tbody>
         {tasks.map((t, i) => {
           const deps = Array.isArray(t['dependsOn']) ? (t['dependsOn'] as unknown[]).map(String) : [];
@@ -31,6 +31,7 @@ function PlanTable({ tasks }: { tasks: Record<string, unknown>[] }) {
               <td title="after its child is done: push, open a PR, wait for your merge and CI, then ask you for the version — only then do the tasks that depend on it start">
                 {t['publishes'] === true ? 'yes — waits for merge + version' : 'no'}
               </td>
+              <td title="a failed or blocked task this one replaces — it leaves the plan when you approve">{text(t['supersedes']) || '—'}</td>
               <td className="prompt" title={prompt}>{prompt.length > 140 ? `${prompt.slice(0, 140)}…` : prompt}</td>
             </tr>
           );
@@ -80,6 +81,11 @@ export default function PermissionCard({
   // phase 27 track B: an aggregate's plan, shown as a table (the JSON stays one Edit click away)
   const planTasks = isAggregatePlan(item.toolName) && Array.isArray(item.input['tasks'])
     ? (item.input['tasks'] as Record<string, unknown>[]) : null;
+  // S4: what this amendment takes out of the plan — an explicit drop, or what a task supersedes. Never approved blind.
+  const planDrops = planTasks ? Array.from(new Set([
+    ...(Array.isArray(item.input['drop']) ? (item.input['drop'] as unknown[]).map(String) : []),
+    ...planTasks.map((t) => text(t['supersedes'])).filter(Boolean),
+  ])) : [];
 
   const bashCommand = item.toolName === 'Bash' && typeof item.input['command'] === 'string'
     ? (item.input['command'] as string)
@@ -110,6 +116,11 @@ export default function PermissionCard({
       {planTasks && !editing && (
         <>
           <PlanTable tasks={planTasks} />
+          {planDrops.length > 0 && (
+            <div className="t-text plan-drops">
+              Leaves the plan: <b>{planDrops.join(', ')}</b> (failed or blocked; their sessions stay open for you to close)
+            </div>
+          )}
           {!resolved && (
             <div className="t-text" style={{ color: 'var(--muted)', fontSize: 'calc(12px * var(--font-scale))' }}>
               Approving starts every task without a dependency right away, as its own session on a new branch; the rest start when their

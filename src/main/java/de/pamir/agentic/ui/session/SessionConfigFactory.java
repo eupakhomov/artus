@@ -319,8 +319,13 @@ public class SessionConfigFactory {
 		if (unreachable != null) {
 			throw new IllegalArgumentException(unreachable);
 		}
+		// H0: host git in a container-writable worktree must be guarded; never start a session it cannot be
+		String guard = worktrees == null ? null : worktrees.gitGuardProblem();
+		if (guard != null) {
+			throw new IllegalArgumentException(guard);
+		}
 		String image = nullableText(config, "dockerImage");
-		image = image == null ? d.image() : image;
+		image = image == null ? d.image() : DockerSettings.requireImage(image.strip()); // argv position: never a flag
 		String credentials = DockerEnv.missingCredentials(provider, DockerEnv.resolve(d, System::getenv, config.get("envVars")),
 				Path.of(System.getProperty("user.home"), ".codex", "auth.json"));
 		if (credentials != null) {
@@ -930,11 +935,27 @@ public class SessionConfigFactory {
 				+ "file/line comments); pass this as `sessionId`: " + session.id();
 	}
 
-	/** The extra system-prompt text a spawn should append (memory + orchestration + code-intel + review blocks), or null if all are empty. */
+	/**
+	 * Phase 27 D1: a Docker session's repository git config is mounted read-only (the host's git reads it — a container
+	 * must not be able to plant commands there). Told up front, so the agent does not discover it through errors. Not for
+	 * an aggregate: it has no checkout.
+	 */
+	static final String DOCKER_GIT_NOTE = "This session runs in a Docker container. The repository's git config is read-only "
+			+ "here: do not add remotes, change `git config`, use sparse-checkout or `git worktree add` — those commands fail. "
+			+ "Do not rely on upstream tracking either: `push -u`, `branch -u` and `checkout -b <name> origin/<x>` exit 0 and may "
+			+ "even say the upstream was set, but none is recorded. Committing, branching (`checkout -b`), merging, rebasing "
+			+ "and stashing work. There are no git credentials in the container, so do not push: commit your work — pushing happens "
+			+ "outside the container (the user's Git panel, or Artus itself for an aggregate's task).";
+
+	String dockerSystemPromptBlock(SessionEntity session) {
+		return session.dockerEnabled() && !session.isAggregate() ? DOCKER_GIT_NOTE : null;
+	}
+
+	/** The extra system-prompt text a spawn should append (memory + orchestration + code-intel + review + Docker blocks), or null if all are empty. */
 	String extraSystemPrompt(SessionEntity session) {
 		String joined = Stream
 				.of(memorySystemPromptBlock(session), orchestrationSystemPromptBlock(session),
-						codeIntelSystemPromptBlock(session), reviewSystemPromptBlock(session))
+						codeIntelSystemPromptBlock(session), reviewSystemPromptBlock(session), dockerSystemPromptBlock(session))
 				.filter(Objects::nonNull)
 				.collect(Collectors.joining("\n\n"));
 		return joined.isBlank() ? null : joined;

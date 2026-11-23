@@ -53,6 +53,17 @@ final class SlackToolSummary {
 		if (!tasks.isArray() || tasks.isEmpty()) {
 			return "";
 		}
+		// S4: what leaves the plan is part of what is approved — first, so the length cap can never cut it off
+		java.util.LinkedHashSet<String> leaving = new java.util.LinkedHashSet<>();
+		input.path("drop").forEach(d -> leaving.add(d.asText()));
+		tasks.forEach(t -> {
+			if (t.hasNonNull("supersedes") && !t.path("supersedes").asText().isBlank()) {
+				leaving.add(t.path("supersedes").asText());
+			}
+		});
+		if (!leaving.isEmpty()) {
+			sb.append("Leaves the plan: ").append(String.join(", ", leaving)).append('\n');
+		}
 		sb.append(tasks.size()).append(tasks.size() == 1 ? " child session:" : " child sessions:");
 		for (JsonNode t : tasks) {
 			String service = t.path("servicePath").asText("");
@@ -71,6 +82,9 @@ final class SlackToolSummary {
 			}
 			if (t.path("publishes").asBoolean(false)) {
 				sb.append(" (publishes: waits for your merge and the version)");
+			}
+			if (t.hasNonNull("supersedes") && !t.path("supersedes").asText().isBlank()) {
+				sb.append(" (replaces ").append(t.path("supersedes").asText()).append(')');
 			}
 			sb.append("\n   ").append(truncate(t.path("prompt").asText("").replaceAll("\\s+", " ").strip(), 90));
 		}

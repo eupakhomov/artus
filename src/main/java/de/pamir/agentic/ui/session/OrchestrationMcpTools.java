@@ -135,6 +135,14 @@ public class OrchestrationMcpTools {
 				+ "(with your own sessionId, given in your system prompt) with a concise summary of what you did.";
 		ObjectNode overrides = mapper.createObjectNode();
 		overrides.put("provider", parent.provider());
+		if (parent.dockerEnabled()) {
+			// H6: the prompt was written inside a container — the child it starts must be sandboxed too. A child that
+			// cannot run in Docker is refused (400 → tool error), never started on the host instead.
+			overrides.put("dockerEnabled", true);
+			if (parent.dockerImage() != null) {
+				overrides.put("dockerImage", parent.dockerImage());
+			}
+		}
 		if (model != null && !model.isBlank()) {
 			overrides.put("model", model);
 		}
@@ -198,6 +206,13 @@ public class OrchestrationMcpTools {
 			throw new IllegalArgumentException("status must be one of " + AggregateService.STATUSES);
 		}
 		boolean aggregateChild = aggregates != null && parent.isAggregate();
+		if (aggregateChild) {
+			// S1: a task that is already done, publishing or dropped is settled — refused before anything is journaled
+			String problem = aggregates.reportProblem(child.id());
+			if (problem != null) {
+				throw new IllegalStateException(problem);
+			}
+		}
 		if (aggregateChild && "done".equals(state)) {
 			// a handover must describe a branch state that exists: uncommitted work would be invisible to everyone else
 			List<String> dirty = worktrees.dirtyFiles(Path.of(child.worktreePath()));

@@ -64,7 +64,15 @@ final class FakeSidecarManager extends SidecarManager {
 		}
 	}
 
-	List<String> sentTo(UUID sessionId) {
+	/** Sessions whose Docker home / container MCP copy were removed (close). */
+	final List<UUID> dockerFilesRemoved = new CopyOnWriteArrayList<>();
+
+	@Override
+	public void removeDockerFiles(SessionEntity session) {
+		dockerFilesRemoved.add(session.id());
+	}
+
+		List<String> sentTo(UUID sessionId) {
 		return sentLines.getOrDefault(sessionId, List.of());
 	}
 }

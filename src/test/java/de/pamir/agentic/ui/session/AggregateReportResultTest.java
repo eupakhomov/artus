@@ -45,6 +45,7 @@ class AggregateReportResultTest {
 	void setUp() {
 		sessions = mock(SessionRepository.class);
 		sessionService = mock(SessionService.class);
+		when(sessionService.deliverOrHold(any(UUID.class), anyString())).thenReturn(true); // delivered (H4 holds are tested in SessionService)
 		worktrees = mock(GitWorktreeService.class);
 		aggregates = mock(AggregateService.class);
 		aggregate = base("agg").sessionType("aggregate").repoPath("(aggregate)").servicePath("/eco").ecosystemPath("/eco").build();
@@ -108,6 +109,44 @@ class AggregateReportResultTest {
 		verify(worktrees, never()).dirtyFiles(any()); // the clean-worktree rule is for aggregate children only
 		verify(sessionService).unhide(ordinaryParent.id());
 		verify(sessionService).sendUserMessage(org.mockito.ArgumentMatchers.eq(ordinaryParent.id()), org.mockito.ArgumentMatchers.contains("finished"));
+	}
+
+	@Test
+	void aChildWhoseTaskIsAlreadySettledIsRefusedBeforeAnythingIsJournaled() {
+		// S1: a late report must not rewrite a done / publishing / dropped task — and must not show up as a report either
+		JournalPublisher journal = mock(JournalPublisher.class);
+		OrchestrationMcpTools t = new OrchestrationMcpTools(mock(SettingsService.class), sessions, sessionService, worktrees,
+				mock(EventJournal.class), journal, new ObjectMapper(), aggregates);
+		when(aggregates.reportProblem(child.id())).thenReturn("your task \"lib\" is already done — there is nothing left to report");
+
+		assertThatThrownBy(() -> t.reportResult(child.id().toString(), "again", "done", null, null, null, null))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("already done");
+		verify(aggregates, never()).onChildReported(any(), any());
+		verify(journal, never()).record(any(), anyString(), any());
+	}
+
+	@Test
+	void aChildSpawnedByADockerSessionIsADockerSessionToo() {
+		// H6: its prompt was written inside a container — it must not start on the host
+		SessionEntity dockerParent = base("sandboxed").ecosystemPath("/eco").dockerEnabled(true).dockerImage("artus-sidecar:7").build();
+		when(sessions.get(dockerParent.id())).thenReturn(dockerParent);
+		SettingsService settings = mock(SettingsService.class);
+		de.pamir.agentic.ui.config.Settings current = mock(de.pamir.agentic.ui.config.Settings.class);
+		when(settings.current()).thenReturn(current);
+		when(current.monorepoServiceGlobs()).thenReturn("");
+		when(worktrees.repoRootOf(any(Path.class))).thenAnswer(inv -> java.util.Optional.of(inv.getArgument(0)));
+		when(worktrees.isKnownService(any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), any(), any())).thenReturn(true);
+		when(worktrees.defaultBranch(any())).thenReturn("main");
+		when(sessionService.create(any())).thenAnswer(inv -> base("kid").parentSessionId(dockerParent.id()).build());
+		OrchestrationMcpTools t = new OrchestrationMcpTools(settings, sessions, sessionService, worktrees, mock(EventJournal.class),
+				mock(JournalPublisher.class), new ObjectMapper(), aggregates);
+
+		t.spawnChildSession(dockerParent.id().toString(), "/eco/svc", "feat/x", "do it", null);
+
+		ArgumentCaptor<SessionService.CreateOptions> created = ArgumentCaptor.forClass(SessionService.CreateOptions.class);
+		verify(sessionService).create(created.capture());
+		assertThat(created.getValue().overrides().path("dockerEnabled").asBoolean()).isTrue();
+		assertThat(created.getValue().overrides().path("dockerImage").asText()).isEqualTo("artus-sidecar:7");
 	}
 
 	@Test

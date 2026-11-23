@@ -32,6 +32,12 @@ public record AggregateTask(UUID aggregateId, String key, String servicePath, St
 	public static final String BLOCKED = "blocked";
 	/** The child reported {@code failed}; dependents keep waiting. */
 	public static final String FAILED = "failed";
+	/**
+	 * S4: a failed/blocked task the aggregate took out of the plan (plan_children's {@code drop}, or a task that
+	 * {@code supersedes} it). Counts neither for "every task is done" nor against the task cap; its row and child session
+	 * stay for the record.
+	 */
+	public static final String DROPPED = "dropped";
 
 	public AggregateTask {
 		dependsOn = dependsOn == null ? List.of() : List.copyOf(dependsOn);

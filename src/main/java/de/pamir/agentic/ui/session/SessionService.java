@@ -74,6 +74,11 @@ public class SessionService {
 	 * {@link #becomeIdleAndDrainQueue} sees the freshly-spawned sidecar report ready, ahead of
 	 * any queued text turn. */
 	private final Set<UUID> pendingCompactAfterWake = ConcurrentHashMap.newKeySet();
+	/**
+	 * Phase 27 H5: sessions whose current turn was stopped by the user or is a compaction. Its end is not the child
+	 * "settling" — an aggregate must not nudge (and so restart) a child the user just stopped.
+	 */
+	private final Set<UUID> quietTurn = ConcurrentHashMap.newKeySet();
 	/** Live provider background tasks per session, from the latest {@code background_tasks} event (phase 25). */
 	private final Map<UUID, Integer> backgroundTaskCounts = new ConcurrentHashMap<>();
 	/** Per child: the state its parent was last told about ({@code child_attention}), until the child's turn settles (phase 25). */
@@ -296,6 +301,67 @@ public class SessionService {
 		sessions.updateCostBudget(id, budget);
 		record(id, "budget_updated", mapper.createObjectNode()
 				.put("costBudgetUsd", budget == null ? null : budget.toPlainString()));
+		// messages held while the budget was exhausted (an aggregate's update, H4) are delivered now. An aggregate's budget
+		// covers its whole tree, so its children's held messages go too.
+		releaseHeld(id);
+		for (SessionEntity child : sessions.findByParent(id)) {
+			releaseHeld(child.id());
+		}
+	}
+
+	/** Delivers what waits in an IDLE/PARKED session's queue once its budget allows it again. Best effort. */
+	private void releaseHeld(UUID id) {
+		try {
+			synchronized (lock(id)) {
+				SessionEntity session = sessions.get(id);
+				if (sessions.queued(id).isEmpty() || budgetExhausted(session)) {
+					return;
+				}
+				if (session.state() == SessionState.IDLE && sidecars.hasLiveHandle(id)) {
+					drainQueue(id);
+				} else if (session.state() == SessionState.PARKED) {
+					wake(session); // drains once it reports ready
+				}
+			}
+		} catch (RuntimeException e) {
+			log.warn("session {}: could not deliver held messages after a budget change: {}", id, e.getMessage());
+		}
+	}
+
+	/**
+	 * Phase 27 H4: a backend-generated message (an aggregate's update) that must not be lost. Delivered like {@link
+	 * #sendUserMessage} when the session can take it; when it cannot take a turn right now — interrupted or crashed (it
+	 * drains on resume), budget exhausted (drains when raised), no live sidecar — it is held in the persisted queue.
+	 *
+	 * @return true when delivered or queued behind running work, false when held
+	 * @throws IllegalStateException for a closed/closing/failed session: nobody is left to read it
+	 */
+	public boolean deliverOrHold(UUID id, String text) {
+		synchronized (lock(id)) {
+			SessionEntity session = sessions.get(id);
+			SessionState state = session.state();
+			if (state == SessionState.CLOSED || state == SessionState.CLOSING || state == SessionState.FAILED) {
+				throw new IllegalStateException("session is " + state + " and does not accept messages");
+			}
+			boolean held = state == SessionState.CRASHED
+					|| (state == SessionState.IDLE && !sidecars.hasLiveHandle(id))
+					|| ((state == SessionState.IDLE || state == SessionState.PARKED) && budgetExhausted(session));
+			if (!held) {
+				try {
+					sendUserMessage(id, text);
+					return true;
+				} catch (RuntimeException e) {
+					// a PARKED wake that failed after queueing (the session is CRASHED now): queued, it drains on resume
+					if (sessions.queued(id).stream().anyMatch(q -> text.equals(q.text()))) {
+						return false;
+					}
+					throw e;
+				}
+			}
+			sessions.enqueue(id, text);
+			recordQueue(id);
+			return false;
+		}
 	}
 
 	public void rename(UUID id, String name) {
@@ -364,6 +430,10 @@ public class SessionService {
 
 	public void interrupt(UUID id) {
 		record(id, "interrupt", mapper.createObjectNode());
+		SessionState state = sessions.get(id).state();
+		if (state == SessionState.RUNNING || state == SessionState.WAITING_INPUT) {
+			quietTurn.add(id); // only a turn in flight ends because of this; an idle session would carry the mark to the next one
+		}
 		sidecars.handle(id).send("{\"type\":\"interrupt\"}");
 	}
 
@@ -389,6 +459,7 @@ public class SessionService {
 			SessionEntity session = sessions.get(id);
 			SessionState state = session.state();
 			if (state == SessionState.IDLE && sidecars.hasLiveHandle(id)) {
+				quietTurn.add(id);
 				sidecars.handle(id).send(mapper.createObjectNode().put("type", "compact").toString());
 			} else if (state == SessionState.PARKED) {
 				pendingCompactAfterWake.add(id);
@@ -438,6 +509,7 @@ public class SessionService {
 				}
 				sidecars.terminate(id);
 				deleteRecursively(Path.of(session.worktreePath()));
+				sidecars.removeDockerFiles(session); // H7: a Docker aggregate's home (Codex: a copy of auth.json)
 				transition(id, SessionState.CLOSED);
 				releaseSessionState(id);
 				if (session.reflectionEnabled()) {
@@ -634,6 +706,7 @@ public class SessionService {
 	// package-private (not private): unit-tested directly — see docs/plan/phase-9-production-hardening.md T2
 	void onSidecarExit(UUID id, int code, List<String> stderrTail, boolean shutdownRequested) {
 		pendingPermissions.clear(id);
+		quietTurn.remove(id); // the turn it marked died with the process
 		backgroundTaskCounts.remove(id); // they died with the process
 		synchronized (lock(id)) {
 			SessionEntity session = sessions.find(id).orElse(null);
@@ -692,7 +765,9 @@ public class SessionService {
 			return;
 		}
 		transition(id, SessionState.IDLE);
+		boolean quiet = quietTurn.remove(id); // the turn that just ended was a Stop or a compaction (H5)
 		if (pendingCompactAfterWake.remove(id)) {
+			quietTurn.add(id);
 			sidecars.handle(id).send(mapper.createObjectNode().put("type", "compact").toString());
 			return; // its own turn_complete re-enters here to drain anything queued behind it
 		}
@@ -703,10 +778,16 @@ public class SessionService {
 			}
 			return; // queued messages stay queued until the budget is raised
 		}
-		if (session.parentSessionId() != null && sessions.peekQueue(id).isEmpty()) {
-			// phase 27 track B: a child whose turn ended with nothing queued — did it report?
+		if (session.parentSessionId() != null && !quiet && sessions.peekQueue(id).isEmpty()) {
+			// phase 27 track B: a child whose turn ended with nothing queued — did it report? (Not after a Stop or a
+			// compaction: the user stopped it on purpose, and a compaction is not the child's work ending.)
 			events.publishEvent(new ChildTurnSettled(id, session.parentSessionId()));
 		}
+		drainQueue(id);
+	}
+
+	/** Sends the oldest queued message, if any. Caller holds the session lock and the session is IDLE with a live sidecar. */
+	private void drainQueue(UUID id) {
 		// peek (not pop): only removed from the queue once dispatch actually succeeds, so a
 		// dead sidecar handle or transient send failure can't silently drop the message
 		sessions.peekQueue(id).ifPresent(next -> {
@@ -1056,6 +1137,7 @@ public class SessionService {
 	 * that object's monitor until the block exits.
 	 */
 	private void releaseSessionState(UUID id) {
+		quietTurn.remove(id);
 		locks.remove(id);
 		journal.release(id);
 	}

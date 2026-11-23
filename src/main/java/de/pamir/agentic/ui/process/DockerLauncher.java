@@ -155,6 +155,13 @@ public class DockerLauncher {
 				throw new IllegalStateException("cannot prepare " + gitDir + ": " + e.getMessage(), e);
 			}
 			layout = validateGitLayout(worktree, gitDir);
+			// H0: the gitdirs of the main checkout's own submodules live here, and the user's (and the backend's) git in
+			// the main checkout reads their config — a container must not be able to plant an fsmonitor/filter there.
+			// This worktree's own submodules (if any) live under its admin dir, which stays writable.
+			Path modules = gitDir.resolve("modules");
+			if (Files.isDirectory(modules, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+				readOnly.add(modules.toAbsolutePath().normalize());
+			}
 		}
 		List<DockerSettings.Mount> extra = d.extraMounts().stream().map(DockerSettings::parseMount).toList();
 		DockerCommandBuilder.Spec spec = new DockerCommandBuilder.Spec(s.id(),
@@ -241,6 +248,36 @@ public class DockerLauncher {
 		} catch (IOException e) {
 			log.warn("session {}: could not remove docker files: {}", sessionId, e.getMessage());
 		}
+	}
+
+	/**
+	 * Orphan sweep ({@code POST /api/maintenance/orphans/clean}, H7): every per-session home — and container MCP copy —
+	 * whose session is not in {@code activeIds} (closed, failed, gone). A Codex home holds a copy of {@code auth.json}.
+	 * Links a container planted in a home are removed as links, never followed.
+	 */
+	public List<String> cleanOrphanHomes(Set<UUID> activeIds) {
+		List<String> removed = new ArrayList<>();
+		Path root = settings.homeRoot();
+		if (!Files.isDirectory(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+			return removed;
+		}
+		try (var children = Files.list(root)) {
+			for (Path home : children.toList()) {
+				UUID id;
+				try {
+					id = UUID.fromString(home.getFileName().toString());
+				} catch (IllegalArgumentException notASessionHome) {
+					continue;
+				}
+				if (!activeIds.contains(id)) {
+					removeSessionFiles(id);
+					removed.add(home.toString());
+				}
+			}
+		} catch (IOException e) {
+			log.warn("could not sweep docker homes under {}: {}", root, e.getMessage());
+		}
+		return removed;
 	}
 
 	private void prepareHome(SessionEntity s, Path home) {

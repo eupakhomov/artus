@@ -693,6 +693,19 @@ class SessionConfigFactoryTest {
 	}
 
 	@Test
+	void aDockerSessionIsToldItsRepoGitConfigIsReadOnlyButAnAggregateIsNot() {
+		// D1: told up front instead of discovered through failing `git push -u` / `git remote add`
+		SessionConfigFactory factory = factoryWith(new AppProperties("/repo", "/wt", "/skills", "/memory", 4, "t", "", "", "logs",
+				30, 65536, 1048576, Map.of()), fakeSettings(false, false, false));
+		SessionEntity docker = SessionEntity.builder().id(UUID.randomUUID()).name("d").provider("claude").repoPath("/repo")
+				.branch("b").baseBranch("main").worktreePath("/wt").contextDirs(List.of()).allowedTools(List.of())
+				.disallowedTools(List.of()).state(SessionState.IDLE).kind("user").dockerEnabled(true).build();
+		assertThat(factory.extraSystemPrompt(docker)).contains("git config is read-only", "do not push");
+		assertThat(factory.extraSystemPrompt(docker.toBuilder().dockerEnabled(false).build())).isNull();
+		assertThat(factory.dockerSystemPromptBlock(docker.toBuilder().sessionType("aggregate").build())).isNull();
+	}
+
+	@Test
 	void extraSystemPromptCarriesTheGraphifyBlockForEveryProviderWhileSerenasStaysClaudeOnly() {
 		SessionConfigFactory factory = graphifyFactory("graphify", fakeSerena(true, "/serena", "uv", "SERENA OVERRIDE TEXT"),
 				fakeGraphify(true, "/graphify", "uv"));

@@ -100,6 +100,17 @@ class DockerLauncherTest {
 	}
 
 	@Test
+	void theMainCheckoutsSubmoduleGitdirsAreReadOnlyInTheContainer() throws Exception {
+		// H0: the user's own git in the main checkout reads .git/modules/<name>/config — a container must not plant
+		// an fsmonitor there. Mounted only when it exists (no submodules = nothing to protect).
+		var without = launcher.plan(session("claude"), List.of("node", "x"), null, Map.of());
+		assertThat(String.join(" ", without.argv())).doesNotContain(".git/modules");
+		Files.createDirectories(repo.resolve(".git/modules/lib"));
+		var with = launcher.plan(session("claude"), List.of("node", "x"), null, Map.of());
+		assertThat(with.argv()).contains("type=bind,src=" + repo.resolve(".git/modules") + ",dst=" + repo.resolve(".git/modules") + ",readonly");
+	}
+
+	@Test
 	void theContainerGetsOnlyTheWhitelistedGitSettings() throws Exception {
 		launcher.plan(session("claude"), List.of("node", "x"), null, Map.of());
 		String ini = Files.readString(launcher.homeDir(id).resolve(".gitconfig"));
@@ -223,6 +234,26 @@ class DockerLauncherTest {
 		launcher.removeSessionFiles(id);
 		assertThat(launcher.homeDir(id)).doesNotExist();
 		assertThat(mcpDir.resolve(id + ".docker.json")).doesNotExist();
+	}
+
+	@Test
+	void theOrphanSweepRemovesHomesOfSessionsThatAreNoLongerActive() throws Exception {
+		// H7: a Codex home holds a copy of auth.json — it must not outlive its session
+		launcher.plan(session("claude"), List.of("node", "x"), null, Map.of());
+		UUID gone = UUID.randomUUID();
+		Path goneHome = Files.createDirectories(launcher.homeDir(gone).resolve(".codex"));
+		Files.writeString(goneHome.resolve("auth.json"), "{}");
+		Path victim = Files.writeString(tmp.resolve("outside.txt"), "keep");
+		Files.createSymbolicLink(launcher.homeDir(gone).resolve("link"), victim); // planted by its container
+		Files.createDirectories(launcher.homeDir(id).getParent().resolve("not-a-session"));
+
+		List<String> removed = launcher.cleanOrphanHomes(java.util.Set.of(id));
+
+		assertThat(removed).containsExactly(launcher.homeDir(gone).toString());
+		assertThat(launcher.homeDir(gone)).doesNotExist();
+		assertThat(launcher.homeDir(id)).exists();                                   // active: kept
+		assertThat(victim).hasContent("keep");                                       // the link was removed, not followed
+		assertThat(launcher.homeDir(id).getParent().resolve("not-a-session")).exists();
 	}
 
 	private void assertRefused(String reasonPart) {

@@ -81,28 +81,52 @@ class AggregateServiceTest {
 			return rows.stream().filter(r -> states.contains(r.state())).toList();
 		}
 
-		@Override
-		public boolean transition(UUID aggregateId, String key, String from, String to, JsonNode handover) {
+		/** Postgres' {@code jsonb || jsonb}: top-level keys of {@code patch} replace those of {@code base}. */
+		static JsonNode merge(JsonNode base, JsonNode patch) {
+			if (patch == null) {
+				return base;
+			}
+			tools.jackson.databind.node.ObjectNode out = base instanceof tools.jackson.databind.node.ObjectNode o ? o.deepCopy()
+					: new ObjectMapper().createObjectNode();
+			patch.properties().forEach(e -> out.set(e.getKey(), e.getValue()));
+			return out;
+		}
+
+		private void replace(UUID aggregateId, String key, java.util.function.Predicate<AggregateTask> when, String state,
+							 java.util.function.UnaryOperator<JsonNode> handover, boolean[] hit) {
 			for (int i = 0; i < rows.size(); i++) {
 				AggregateTask r = rows.get(i);
-				if (r.aggregateId().equals(aggregateId) && r.key().equals(key) && from.equals(r.state())) {
+				if (r.aggregateId().equals(aggregateId) && r.key().equals(key) && when.test(r)) {
 					rows.set(i, new AggregateTask(aggregateId, key, r.servicePath(), r.branch(), r.prompt(), r.dependsOn(), r.publishes(),
-							r.model(), to, r.childId(), handover != null ? handover : r.handover()));
-					return true;
+							r.model(), state == null ? r.state() : state, r.childId(), handover.apply(r.handover())));
+					hit[0] = true;
 				}
 			}
-			return false;
 		}
 
 		@Override
-		public void updateHandover(UUID aggregateId, String key, JsonNode handover) {
-			for (int i = 0; i < rows.size(); i++) {
-				AggregateTask r = rows.get(i);
-				if (r.aggregateId().equals(aggregateId) && r.key().equals(key)) {
-					rows.set(i, new AggregateTask(aggregateId, key, r.servicePath(), r.branch(), r.prompt(), r.dependsOn(), r.publishes(),
-							r.model(), r.state(), r.childId(), handover));
-				}
-			}
+		public boolean transition(UUID aggregateId, String key, String from, String to, JsonNode patch) {
+			boolean[] hit = {false};
+			replace(aggregateId, key, r -> from.equals(r.state()), to, h -> merge(h, patch), hit);
+			return hit[0];
+		}
+
+		@Override
+		public void mergeHandover(UUID aggregateId, String key, JsonNode patch) {
+			replace(aggregateId, key, r -> true, null, h -> merge(h, patch), new boolean[1]);
+		}
+
+		@Override
+		public void finishMerging(UUID aggregateId, String key, String state, JsonNode patch) {
+			replace(aggregateId, key, r -> true, state, h -> merge(h, patch), new boolean[1]);
+		}
+
+		@Override
+		public boolean markDropped(UUID aggregateId, String key, JsonNode patch) {
+			boolean[] hit = {false};
+			replace(aggregateId, key, r -> AggregateTask.FAILED.equals(r.state()) || AggregateTask.BLOCKED.equals(r.state()),
+					AggregateTask.DROPPED, h -> merge(h, patch), hit);
+			return hit[0];
 		}
 
 		@Override
@@ -149,6 +173,7 @@ class AggregateServiceTest {
 		tasks = new MemoryTasks();
 		sessions = mock(SessionRepository.class);
 		sessionService = mock(SessionService.class);
+		when(sessionService.deliverOrHold(any(UUID.class), anyString())).thenReturn(true); // delivered (H4 holds are tested in SessionService)
 		worktrees = mock(GitWorktreeService.class);
 		SettingsService settings = mock(SettingsService.class);
 		settingsMock = settings;
@@ -264,7 +289,7 @@ class AggregateServiceTest {
 		assertThat(kickoff).contains("do app", "Results of the tasks you depend on", "renamed the order accessor",
 				"renamed getOrder()", "orders-client", "tests green", "report_result");
 		// a routine done does not interrupt the aggregate; only the second (last) task will
-		verify(sessionService, never()).sendUserMessage(eq(aggId), anyString());
+		verify(sessionService, never()).deliverOrHold(eq(aggId), anyString());
 	}
 
 	@Test
@@ -315,9 +340,109 @@ class AggregateServiceTest {
 		assertThat(tasks.rows).extracting(AggregateTask::state).containsExactly("blocked", "waiting");
 		verify(sessionService, times(1)).create(any()); // app never started
 		ArgumentCaptor<String> msg = ArgumentCaptor.forClass(String.class);
-		verify(sessionService).sendUserMessage(eq(aggId), msg.capture());
+		verify(sessionService).deliverOrHold(eq(aggId), msg.capture());
 		assertThat(msg.getValue()).contains("BLOCKED", "needs the schema decision", "app", "message_child", "plan_children",
 				"<<<child-report lib", "<<<end child-report #");
+	}
+
+	// ------------------------------------------------------------------ S4: dropping / superseding a failed task
+
+	private AggregateTask row(String key) {
+		return tasks.rows.stream().filter(t -> t.key().equals(key)).findFirst().orElseThrow();
+	}
+
+	private static AggregateService.PlanTask replacement(String key, String service, String supersedes, String... deps) {
+		return new AggregateService.PlanTask(key, "/eco/" + service, "feat/" + key, "retry " + key, List.of(deps), false, null, supersedes);
+	}
+
+	private static AggregateService.Handover failed(String why) {
+		return new AggregateService.Handover("failed", why, List.of(), null, null, null);
+	}
+
+	@Test
+	void aFailedTaskCanBeSupersededItsDependentRepointedAndTheSummaryIgnoresIt() {
+		service.plan(aggId, List.of(task("lib", "lib"), task("app", "app", "lib")));
+		service.onChildReported(row("lib").childId(), failed("the schema cannot change"));
+		assertThat(row("lib").state()).isEqualTo("failed");
+
+		// the dependent still points at the dropped task: refused, and nothing changed
+		assertThatThrownBy(() -> service.plan(aggId, List.of(replacement("lib2", "lib", "lib"), task("app", "app", "lib"))))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("which is dropped");
+		assertThat(row("lib").state()).isEqualTo("failed");
+
+		service.plan(aggId, List.of(replacement("lib2", "lib", "lib"), task("app", "app", "lib2")));
+		assertThat(row("lib").state()).isEqualTo("dropped");
+		assertThat(row("lib").handover().path("droppedBy").asText()).isEqualTo("lib2");
+		assertThat(row("lib2").state()).isEqualTo("running");
+		assertThat(row("app").dependsOn()).containsExactly("lib2");
+
+		service.onChildReported(row("lib2").childId(), done("lib2 done"));
+		service.onChildReported(row("app").childId(), done("app done"));
+		ArgumentCaptor<String> msg = ArgumentCaptor.forClass(String.class);
+		verify(sessionService, org.mockito.Mockito.atLeastOnce()).deliverOrHold(eq(aggId), msg.capture());
+		String summary = msg.getAllValues().stream().filter(m -> m.contains("every task is done")).findFirst().orElseThrow();
+		assertThat(summary).contains("### lib2 (", "### app (").doesNotContain("### lib (");
+	}
+
+	@Test
+	void aPlainDropTakesABlockedTaskOutOfThePlan() {
+		service.plan(aggId, List.of(task("lib", "lib"), task("app", "app")));
+		service.onChildReported(row("lib").childId(), new AggregateService.Handover("blocked", "needs a decision", List.of(), null, null, null));
+		service.plan(aggId, List.of(task("app", "app")), List.of("lib"));
+		assertThat(row("lib").state()).isEqualTo("dropped");
+		assertThat(row("lib").handover().path("droppedBy").isNull()).isTrue();
+
+		service.onChildReported(row("app").childId(), done("app done"));
+		verify(sessionService).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("every task is done"));
+	}
+
+	@Test
+	void onlyAFailedOrBlockedTaskCanLeaveThePlan_AndADroppedKeyNeverComesBack() {
+		service.plan(aggId, List.of(task("lib", "lib"), task("app", "app")));
+		assertThatThrownBy(() -> service.plan(aggId, List.of(task("app", "app")), List.of("lib")))
+				.hasMessageContaining("it is running");                                   // still running
+		assertThatThrownBy(() -> service.plan(aggId, List.of(task("app", "app")), List.of("nope")))
+				.hasMessageContaining("no such task");
+		assertThatThrownBy(() -> service.plan(aggId, List.of(task("lib", "lib"), task("app", "app")), List.of("lib")))
+				.hasMessageContaining("it is running");
+
+		service.onChildReported(row("lib").childId(), failed("no"));
+		assertThatThrownBy(() -> service.plan(aggId, List.of(task("lib", "lib"), task("app", "app")), List.of("lib")))
+				.hasMessageContaining("both kept in the plan and dropped");
+		service.plan(aggId, List.of(task("app", "app")), List.of("lib"));
+		assertThatThrownBy(() -> service.plan(aggId, List.of(task("lib", "lib"), task("app", "app"))))
+				.hasMessageContaining("was dropped");
+	}
+
+	@Test
+	void aReplacementCannotReuseTheBranchOfADroppedTaskWhoseChildIsStillOpen() {
+		service.plan(aggId, List.of(task("lib", "lib")));
+		service.onChildReported(row("lib").childId(), failed("no"));
+		AggregateService.PlanTask sameBranch = new AggregateService.PlanTask("lib2", "/eco/lib", "feat/lib", "retry", List.of(), false, null, "lib");
+		assertThatThrownBy(() -> service.plan(aggId, List.of(sameBranch)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("still open");
+		assertThat(row("lib").state()).isEqualTo("failed");                              // nothing applied
+	}
+
+	@Test
+	void aDroppedTaskNoLongerCountsAgainstTheCap() {
+		List<AggregateService.PlanTask> five = List.of(task("a", "a"), task("b", "b"), task("c", "c"), task("d", "d"), task("e", "e"));
+		service.plan(aggId, five);
+		service.onChildReported(row("e").childId(), failed("no"));
+		List<AggregateService.PlanTask> next = new ArrayList<>(five.subList(0, 4));
+		next.add(replacement("f", "f", "e"));
+		service.plan(aggId, next);                                                        // 5 live tasks + 1 dropped: fine
+		assertThat(row("e").state()).isEqualTo("dropped");
+	}
+
+	@Test
+	void aChildOfADroppedTaskCannotReportAnyMore() {
+		service.plan(aggId, List.of(task("lib", "lib"), task("app", "app")));
+		UUID libChild = row("lib").childId();
+		service.onChildReported(libChild, failed("no"));
+		service.plan(aggId, List.of(task("app", "app")), List.of("lib"));
+		assertThat(service.reportProblem(libChild)).contains("dropped");
+		assertThatThrownBy(() -> service.onChildReported(libChild, done("late"))).hasMessageContaining("dropped");
 	}
 
 	@Test
@@ -327,13 +452,15 @@ class AggregateServiceTest {
 		service.onChildReported(tasks.rows.get(1).childId(), done("app done"));
 
 		ArgumentCaptor<String> msg = ArgumentCaptor.forClass(String.class);
-		verify(sessionService, times(1)).sendUserMessage(eq(aggId), msg.capture());
+		verify(sessionService, times(1)).deliverOrHold(eq(aggId), msg.capture());
 		assertThat(msg.getValue()).contains("every task is done", "lib done", "app done", "record_summary", "feat/app",
 				"<<<child-report lib", "<<<child-report app");
 
-		// a repeated report (e.g. after message_child) must not wake it again for the same plan
-		service.onChildReported(tasks.rows.get(1).childId(), done("app done, again"));
-		verify(sessionService, times(1)).sendUserMessage(eq(aggId), anyString());
+		// S1: a repeated report from a done task is refused — it can neither rewrite the task nor wake the aggregate again
+		UUID app = tasks.rows.get(1).childId();
+		assertThatThrownBy(() -> service.onChildReported(app, done("app done, again")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("already done");
+		verify(sessionService, times(1)).deliverOrHold(eq(aggId), anyString());
 	}
 
 	@Test
@@ -345,7 +472,7 @@ class AggregateServiceTest {
 
 		assertThat(tasks.rows.get(0).state()).isEqualTo("blocked");
 		assertThat(tasks.rows.get(0).handover().path("summary").asText()).contains("crashed without reporting");
-		verify(sessionService).sendUserMessage(eq(aggId), org.mockito.ArgumentMatchers.contains("BLOCKED"));
+		verify(sessionService).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("BLOCKED"));
 
 		// a child that already reported is not blocked retroactively by being closed afterwards
 		AggregateTask done = tasks.rows.get(0);
@@ -377,7 +504,7 @@ class AggregateServiceTest {
 		service.plan(aggId, List.of(task("lib", "lib")));
 
 		assertThat(tasks.rows.get(0).state()).isEqualTo("failed");
-		verify(sessionService).sendUserMessage(eq(aggId), org.mockito.ArgumentMatchers.contains("could not be started: branch already exists"));
+		verify(sessionService).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("could not be started: branch already exists"));
 	}
 
 	@Test
@@ -409,7 +536,7 @@ class AggregateServiceTest {
 		verify(sessionService).sendUserMessage(libChild, AggregateService.NUDGE);
 		assertThat(AggregateService.NUDGE).contains("report_result", "COMMIT", "blocked");
 		assertThat(tasks.rows.get(0).state()).isEqualTo("running");
-		verify(sessionService, never()).sendUserMessage(eq(aggId), anyString());   // the aggregate is not bothered yet
+		verify(sessionService, never()).deliverOrHold(eq(aggId), anyString());   // the aggregate is not bothered yet
 	}
 
 	@Test
@@ -439,7 +566,7 @@ class AggregateServiceTest {
 		assertThat(tasks.rows).extracting(AggregateTask::state).containsExactly("blocked", "waiting");
 		assertThat(tasks.rows.get(0).handover().path("summary").asText()).contains("went idle twice", "Added the field; tests not run.");
 		ArgumentCaptor<String> msg = ArgumentCaptor.forClass(String.class);
-		verify(sessionService).sendUserMessage(eq(aggId), msg.capture());
+		verify(sessionService).deliverOrHold(eq(aggId), msg.capture());
 		assertThat(msg.getValue()).contains("BLOCKED", "went idle twice", "<<<child-report lib #");
 	}
 
@@ -476,7 +603,7 @@ class AggregateServiceTest {
 		assertThat(tasks.rows.get(0).state()).isEqualTo("done");
 		assertThat(tasks.rows.get(0).handover().path("summary").asText()).isEqualTo("my real report");
 		assertThat(tasks.rows.get(1).state()).isEqualTo("running");                 // the dependent started on the REAL report
-		verify(sessionService, never()).sendUserMessage(eq(aggId), org.mockito.ArgumentMatchers.contains("BLOCKED"));
+		verify(sessionService, never()).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("BLOCKED"));
 	}
 
 	@Test

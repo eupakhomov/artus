@@ -72,11 +72,11 @@ public class AggregatePrService {
 		if (child == null || child.state() == SessionState.CLOSED) {
 			return new PrResult(task.key(), "skipped", null, "its child session is closed (the worktree is gone)");
 		}
+		Path worktree = Path.of(child.worktreePath());
 		if (child.prUrl() != null && !child.prUrl().isBlank()) {
 			urls.put(task.key(), child.prUrl());
-			return new PrResult(task.key(), "existing", child.prUrl(), null);
+			return pushNewCommits(aggregate, task, child, worktree);
 		}
-		Path worktree = Path.of(child.worktreePath());
 		try {
 			if (gitOps.status(worktree, child.baseBranch()).aheadOfBase() <= 0) {
 				return new PrResult(task.key(), "skipped", null, "no commits on the branch beyond " + child.baseBranch());
@@ -90,6 +90,26 @@ public class AggregatePrService {
 		} catch (RuntimeException e) {
 			log.warn("aggregate {}: PR for {} failed: {}", aggregate.id(), task.key(), e.getMessage());
 			return new PrResult(task.key(), "failed", null, e.getMessage());
+		}
+	}
+
+	/**
+	 * The PR exists, but the child may have committed since — a CI fix, most often. A Docker child has no git credentials
+	 * (its container never sees the user's auth), so the backend pushes for it, then re-arms the CI poller on the new head
+	 * (handover H1). A no-op push ("Everything up-to-date") is harmless when the child pushed by itself.
+	 */
+	private PrResult pushNewCommits(SessionEntity aggregate, AggregateTask task, SessionEntity child, Path worktree) {
+		try {
+			String head = gitOps.headSha(worktree);
+			if (java.util.Objects.equals(head, child.prHeadSha())) {
+				return new PrResult(task.key(), "existing", child.prUrl(), null);
+			}
+			gitOps.push(worktree, child.branch());
+			sessions.attachPr(child.id(), child.prUrl(), head); // new head: CI status back to PENDING
+			return new PrResult(task.key(), "existing", child.prUrl(), "pushed the new commits to the existing pull request");
+		} catch (RuntimeException e) {
+			log.warn("aggregate {}: pushing {}'s new commits failed: {}", aggregate.id(), task.key(), e.getMessage());
+			return new PrResult(task.key(), "failed", child.prUrl(), "the pull request exists, but pushing the new commits failed: " + e.getMessage());
 		}
 	}
 

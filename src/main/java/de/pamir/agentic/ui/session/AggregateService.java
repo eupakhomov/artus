@@ -41,11 +41,20 @@ public class AggregateService {
 	private static final Pattern BRANCH = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,119}");
 	public static final Set<String> STATUSES = Set.of("done", "blocked", "failed");
 
-	/** One task as proposed in {@code plan_children}. */
+	/**
+	 * One task as proposed in {@code plan_children}. {@code supersedes} (S4, optional) names a failed/blocked task this one
+	 * replaces — that task is dropped by the same approval.
+	 */
 	public record PlanTask(String key, String servicePath, String branch, String prompt, List<String> dependsOn,
-						   boolean publishes, String model) {
+						   boolean publishes, String model, String supersedes) {
 		public PlanTask {
 			dependsOn = dependsOn == null ? List.of() : List.copyOf(dependsOn);
+			supersedes = supersedes == null || supersedes.isBlank() ? null : supersedes.strip();
+		}
+
+		public PlanTask(String key, String servicePath, String branch, String prompt, List<String> dependsOn,
+						boolean publishes, String model) {
+			this(key, servicePath, branch, prompt, dependsOn, publishes, model, null);
 		}
 	}
 
@@ -57,8 +66,14 @@ public class AggregateService {
 		}
 	}
 
-	/** What {@link #validatePlan} decided: tasks to insert/replace, and not-yet-started ones the new plan dropped. */
-	record PlanDiff(List<PlanTask> upsert, List<String> dropWaiting) {
+	/**
+	 * What {@link #validatePlan} decided: tasks to insert/replace, not-yet-started ones the new plan left out (deleted), and
+	 * failed/blocked ones it takes out of the plan (key -> the task that supersedes it, or "" for a plain drop).
+	 */
+	record PlanDiff(List<PlanTask> upsert, List<String> dropWaiting, Map<String, String> dropStarted) {
+		PlanDiff(List<PlanTask> upsert, List<String> dropWaiting) {
+			this(upsert, dropWaiting, Map.of());
+		}
 	}
 
 	private final AggregateTaskRepository tasks;
@@ -128,11 +143,29 @@ public class AggregateService {
 	 * not started are replaced or dropped, tasks that started stay as they are (and may be repeated unchanged).
 	 */
 	public List<AggregateTask> plan(UUID aggregateId, List<PlanTask> proposed) {
+		return plan(aggregateId, proposed, List.of());
+	}
+
+	/** @param drop failed/blocked tasks to take out of the plan (S4) — approved together with the rest of the plan */
+	public List<AggregateTask> plan(UUID aggregateId, List<PlanTask> proposed, List<String> drop) {
 		SessionEntity aggregate = requireAggregate(aggregateId);
 		synchronized (lock(aggregateId)) {
 			List<AggregateTask> existing = tasks.findByAggregate(aggregateId);
-			PlanDiff diff = validatePlan(proposed, existing, limits == null ? OrchestrationSettingsService.DEFAULT_MAX_CHILDREN : limits.maxChildren());
+			PlanDiff diff = validatePlan(proposed, drop, existing, limits == null ? OrchestrationSettingsService.DEFAULT_MAX_CHILDREN : limits.maxChildren());
 			checkServices(aggregate, diff.upsert());
+			checkBranchesOfDropped(diff, existing);
+			diff.dropStarted().forEach((key, by) -> {
+				ObjectNode patch = mapper.createObjectNode();
+				if (by.isEmpty()) {
+					patch.putNull("droppedBy");
+				} else {
+					patch.put("droppedBy", by);
+				}
+				if (tasks.markDropped(aggregateId, key, patch)) {
+					publishTask(aggregateId, key, AggregateTask.DROPPED, null,
+							by.isEmpty() ? "dropped from the plan" : "superseded by task \"" + by + "\"");
+				}
+			});
 			for (PlanTask t : diff.upsert()) {
 				tasks.upsertWaiting(new AggregateTask(aggregateId, t.key(), t.servicePath(), t.branch(), t.prompt(),
 						t.dependsOn(), t.publishes(), t.model(), AggregateTask.WAITING, null, null));
@@ -152,6 +185,10 @@ public class AggregateService {
 	 * amendment never rewrites a task that already started.
 	 */
 	static PlanDiff validatePlan(List<PlanTask> proposed, List<AggregateTask> existing, int maxTasks) {
+		return validatePlan(proposed, List.of(), existing, maxTasks);
+	}
+
+	static PlanDiff validatePlan(List<PlanTask> proposed, List<String> drop, List<AggregateTask> existing, int maxTasks) {
 		if (proposed == null || proposed.isEmpty()) {
 			throw new IllegalArgumentException("the plan has no tasks");
 		}
@@ -176,22 +213,48 @@ public class AggregateService {
 				throw new IllegalArgumentException("task '" + t.key() + "': prompt is required");
 			}
 		}
+		// S4: started tasks leaving the plan — an explicit drop, or one a proposed task supersedes
+		Map<String, AggregateTask> existingByKeyAll = new LinkedHashMap<>();
+		existing.forEach(t -> existingByKeyAll.put(t.key(), t));
+		Map<String, String> dropStarted = new LinkedHashMap<>();
+		for (String key : drop == null ? List.<String>of() : drop) {
+			dropStarted.put(requireDroppable(key, existingByKeyAll, byKey, "drop"), "");
+		}
+		for (PlanTask t : proposed) {
+			if (t.supersedes() != null) {
+				if (t.supersedes().equals(t.key())) {
+					throw new IllegalArgumentException("task '" + t.key() + "' cannot supersede itself — give the replacement a new key");
+				}
+				String old = dropStarted.put(requireDroppable(t.supersedes(), existingByKeyAll, byKey, "supersede"), t.key());
+				if (old != null && !old.isEmpty()) {
+					throw new IllegalArgumentException("task '" + t.supersedes() + "' is superseded twice (by '" + old + "' and '" + t.key() + "')");
+				}
+			}
+		}
 		// the complete graph after this plan: every proposed task, plus started ones the proposal did not repeat
 		Map<String, List<String>> deps = new LinkedHashMap<>();
 		Map<String, String> serviceBranch = new LinkedHashMap<>();
-		List<String> drop = new ArrayList<>();
+		Set<String> gone = new LinkedHashSet<>(dropStarted.keySet()); // dropped now or earlier: not part of the graph
+		List<String> dropWaiting = new ArrayList<>();
 		for (AggregateTask old : existing) {
 			PlanTask again = byKey.get(old.key());
-			if (old.started()) {
+			if (AggregateTask.DROPPED.equals(old.state())) {
+				if (again != null) {
+					throw new IllegalArgumentException("task '" + old.key() + "' was dropped — give its replacement a new key");
+				}
+				gone.add(old.key());
+			} else if (dropStarted.containsKey(old.key())) {
+				// leaving the plan with this approval
+			} else if (old.started()) {
 				if (again != null && (!again.servicePath().equals(old.servicePath()) || !again.branch().equals(old.branch())
-						|| !again.dependsOn().equals(old.dependsOn()))) {
+						|| !again.dependsOn().equals(old.dependsOn()) || again.supersedes() != null)) {
 					throw new IllegalArgumentException("task '" + old.key() + "' already started — it cannot be changed "
-							+ "(add a new task instead)");
+							+ "(add a new task instead; a failed or blocked one can be dropped or superseded)");
 				}
 				deps.put(old.key(), old.dependsOn());
 				serviceBranch.put(old.key(), old.servicePath() + "@" + old.branch());
 			} else if (again == null) {
-				drop.add(old.key());
+				dropWaiting.add(old.key());
 			}
 		}
 		List<PlanTask> upsert = new ArrayList<>();
@@ -212,6 +275,10 @@ public class AggregateService {
 				if (dep.equals(entry.getKey())) {
 					throw new IllegalArgumentException("task '" + dep + "' depends on itself");
 				}
+				if (gone.contains(dep)) {
+					throw new IllegalArgumentException("task '" + entry.getKey() + "' depends on '" + dep + "', which is dropped — "
+							+ "point it at the replacement (a waiting task can be changed in the same plan)");
+				}
 				if (!deps.containsKey(dep)) {
 					throw new IllegalArgumentException("task '" + entry.getKey() + "' depends on unknown task '" + dep + "'");
 				}
@@ -227,7 +294,43 @@ public class AggregateService {
 		if (cycle != null) {
 			throw new IllegalArgumentException("the plan has a dependency cycle through task '" + cycle + "'");
 		}
-		return new PlanDiff(upsert, drop);
+		return new PlanDiff(upsert, dropWaiting, dropStarted);
+	}
+
+	/** {@code key} names an existing failed/blocked task the proposal does not repeat; returns it. */
+	private static String requireDroppable(String key, Map<String, AggregateTask> existing, Map<String, PlanTask> proposed, String verb) {
+		AggregateTask t = existing.get(key);
+		if (t == null) {
+			throw new IllegalArgumentException("cannot " + verb + " '" + key + "': no such task in the plan");
+		}
+		if (!AggregateTask.FAILED.equals(t.state()) && !AggregateTask.BLOCKED.equals(t.state())) {
+			throw new IllegalArgumentException("cannot " + verb + " task '" + key + "': it is " + t.state()
+					+ " — only a failed or blocked task can leave the plan");
+		}
+		if (proposed.containsKey(key)) {
+			throw new IllegalArgumentException("task '" + key + "' is both kept in the plan and dropped — leave it out of the list");
+		}
+		return key;
+	}
+
+	/**
+	 * A replacement may reuse the branch of a task it drops only once that task's child is closed: the branch is still
+	 * checked out in its worktree otherwise, and starting would fail.
+	 */
+	private void checkBranchesOfDropped(PlanDiff diff, List<AggregateTask> existing) {
+		for (PlanTask t : diff.upsert()) {
+			for (AggregateTask d : existing) {
+				boolean leaving = AggregateTask.DROPPED.equals(d.state()) || diff.dropStarted().containsKey(d.key());
+				if (!leaving || d.childId() == null || !d.servicePath().equals(t.servicePath()) || !d.branch().equals(t.branch())) {
+					continue;
+				}
+				boolean open = sessions.find(d.childId()).map(c -> c.state() != SessionState.CLOSED).orElse(false);
+				if (open) {
+					throw new IllegalArgumentException("task '" + t.key() + "' reuses branch " + t.branch() + " of the dropped task '"
+							+ d.key() + "', whose child session is still open — use a new branch, or ask the user to close that session first");
+				}
+			}
+		}
 	}
 
 	private static String findCycle(Map<String, List<String>> deps) {
@@ -455,15 +558,24 @@ public class AggregateService {
 		this.clock = clock;
 	}
 
-	/** Polls CI for every task between "merged or waiting to be" and "published". Restart-safe: all state is in the row. */
+	/**
+	 * Polls CI for every task between "pushed" and "published". Restart-safe: all state is in the row — a task left in
+	 * {@code pushing} by a restart or a failed push is picked up again here (H2).
+	 */
 	void publishTick() {
 		if (gitOps == null) {
 			return;
 		}
 		try {
-			for (AggregateTask task : tasks.findInStates(List.of(AggregateTask.AWAITING_MERGE, AggregateTask.PUBLISHING, AggregateTask.AWAITING_VERSION))) {
+			for (AggregateTask task : tasks.findInStates(List.of(AggregateTask.PUSHING, AggregateTask.AWAITING_MERGE,
+					AggregateTask.PUBLISHING, AggregateTask.AWAITING_VERSION))) {
 				try {
 					switch (task.state()) {
+						case AggregateTask.PUSHING -> {
+							if (prs != null && claimPush(task.aggregateId(), task.key())) {
+								publishPr(task.aggregateId(), task.key()); // re-entrant safe: openForTask keeps an existing PR
+							}
+						}
 						case AggregateTask.AWAITING_MERGE -> checkAwaitingMerge(task);
 						case AggregateTask.PUBLISHING -> checkPublishing(task);
 						default -> maybeSatisfy(task.aggregateId(), task.key()); // AWAITING_VERSION: waits for the user, nothing to poll
@@ -477,6 +589,13 @@ public class AggregateService {
 		}
 	}
 
+	/** Push + PR runs in flight ("aggregateId/key"): the tick must not open a second PR for a task the report just started. */
+	private final Set<String> pushing = ConcurrentHashMap.newKeySet();
+
+	private boolean claimPush(UUID aggregateId, String key) {
+		return pushing.add(aggregateId + "/" + key);
+	}
+
 	private boolean beginPublishing(AggregateTask task, Handover h) {
 		ObjectNode handover = mapper.valueToTree(h);
 		JsonNode old = task.handover();
@@ -487,27 +606,40 @@ public class AggregateService {
 		settles.remove(task.childId());
 		publishTask(task.aggregateId(), task.key(), AggregateTask.PUSHING, sessions.find(task.childId()).orElse(null),
 				"pushing the branch and opening the pull request", false);
-		async.accept(() -> publishPr(task.aggregateId(), task.key()));
+		if (claimPush(task.aggregateId(), task.key())) {
+			async.accept(() -> publishPr(task.aggregateId(), task.key()));
+		} // else a tick is already pushing it: that run sees the new commits too
 		return true;
 	}
 
-	/** Package-private: the slow half of {@link #beginPublishing} (git push + gh), called directly by tests. */
+	/**
+	 * Package-private: the slow half of {@link #beginPublishing} (git push + gh), called directly by tests. Releases the
+	 * push claim; anything unexpected blocks the task with the reason instead of leaving it in {@code pushing} (H2).
+	 */
 	void publishPr(UUID aggregateId, String key) {
-		AggregateTask task = taskOrNull(aggregateId, key);
-		SessionEntity aggregate = sessions.find(aggregateId).orElse(null);
-		if (task == null || aggregate == null || !AggregateTask.PUSHING.equals(task.state())) {
-			return;
-		}
-		AggregatePrService.PrResult r = prs.openForTask(aggregate, task);
-		if (!"opened".equals(r.status()) && !"existing".equals(r.status())) {
-			blockChain(task, "could not open the pull request: " + (r.reason() == null ? r.status() : r.reason()));
-			return;
-		}
-		ObjectNode node = copyOf(task.handover());
-		node.put("prUrl", r.url());
-		if (tasks.transition(aggregateId, key, AggregateTask.PUSHING, AggregateTask.AWAITING_MERGE, node)) {
-			publishTask(aggregateId, key, AggregateTask.AWAITING_MERGE, null, "pull request opened: " + r.url()
-					+ " — its CI is watched; merging stays with you", false);
+		try {
+			AggregateTask task = taskOrNull(aggregateId, key);
+			SessionEntity aggregate = sessions.find(aggregateId).orElse(null);
+			if (task == null || aggregate == null || !AggregateTask.PUSHING.equals(task.state())) {
+				return;
+			}
+			AggregatePrService.PrResult r;
+			try {
+				r = prs.openForTask(aggregate, task);
+			} catch (RuntimeException e) {
+				r = new AggregatePrService.PrResult(key, "failed", null, e.getMessage());
+			}
+			if (!"opened".equals(r.status()) && !"existing".equals(r.status())) {
+				blockChain(task, "could not open the pull request: " + (r.reason() == null ? r.status() : r.reason()));
+				return;
+			}
+			if (tasks.transition(aggregateId, key, AggregateTask.PUSHING, AggregateTask.AWAITING_MERGE,
+					mapper.createObjectNode().put("prUrl", r.url()).put("readyNotified", false))) {
+				publishTask(aggregateId, key, AggregateTask.AWAITING_MERGE, null, ("opened".equals(r.status()) ? "pull request opened: "
+						: "pull request updated: ") + r.url() + " — its CI is watched; merging stays with you", false);
+			}
+		} finally {
+			pushing.remove(aggregateId + "/" + key);
 		}
 	}
 
@@ -517,32 +649,33 @@ public class AggregateService {
 			return;
 		}
 		GitOpsService.PrCheckResult res = gitOps.checkPrStatus(Path.of(task.servicePath()), prUrl);
-		ObjectNode node = copyOf(task.handover());
+		// H3: every write below sends only the keys it owns (merged in SQL), never the whole handover read before the slow gh
+		// call — a version the user typed in meanwhile must survive
 		switch (res.status()) {
 			case SUCCESS -> {
-				if (!node.path("readyNotified").asBoolean(false)) {
-					node.put("readyNotified", true);
-					tasks.updateHandover(task.aggregateId(), task.key(), node);
+				if (!task.handover().path("readyNotified").asBoolean(false)) {
+					tasks.mergeHandover(task.aggregateId(), task.key(), mapper.createObjectNode().put("readyNotified", true));
 					long waiting = tasks.findByAggregate(task.aggregateId()).stream().filter(t -> t.dependsOn().contains(task.key())).count();
 					publishTask(task.aggregateId(), task.key(), AggregateTask.AWAITING_MERGE, null,
 							"CI is green — ready to merge: " + prUrl + (waiting > 0 ? " (" + waiting + " task(s) wait on it)" : ""), true);
 				}
 			}
 			case FAILURE -> {
-				node.put("readyNotified", false);
-				if (tasks.transition(task.aggregateId(), task.key(), AggregateTask.AWAITING_MERGE, AggregateTask.RUNNING, node)) {
+				if (tasks.transition(task.aggregateId(), task.key(), AggregateTask.AWAITING_MERGE, AggregateTask.RUNNING,
+						mapper.createObjectNode().put("readyNotified", false))) {
 					publishTask(task.aggregateId(), task.key(), AggregateTask.RUNNING, null, "CI failed on the pull request — the child was asked to fix it", false);
 					try {
-						sessionService.sendUserMessage(task.childId(), "[Artus] CI failed on your pull request " + prUrl + ". Fix it, push to the "
-								+ "same branch, then call report_result again.");
+						// H1: commit, not push — a Docker child has no git credentials; its re-report makes Artus push it
+						sessionService.sendUserMessage(task.childId(), "[Artus] CI failed on your pull request " + prUrl + ". Fix it, COMMIT "
+								+ "the fix on this branch (do not push — Artus pushes it), then call report_result again with status done.");
 					} catch (RuntimeException e) {
 						blockChain(taskOrNull(task.aggregateId(), task.key()), "CI failed on the pull request and its child session could not be asked to fix it: " + e.getMessage());
 					}
 				}
 			}
 			case MERGED -> {
-				node.put("publishingSince", clock.get().toString());
-				if (tasks.transition(task.aggregateId(), task.key(), AggregateTask.AWAITING_MERGE, AggregateTask.PUBLISHING, node)) {
+				if (tasks.transition(task.aggregateId(), task.key(), AggregateTask.AWAITING_MERGE, AggregateTask.PUBLISHING,
+						mapper.createObjectNode().put("publishingSince", clock.get().toString()))) {
 					publishTask(task.aggregateId(), task.key(), AggregateTask.PUBLISHING, null, "merged — waiting for the default branch's CI to publish it", false);
 					maybeSatisfy(task.aggregateId(), task.key()); // versions may already be typed in
 				}
@@ -553,40 +686,53 @@ public class AggregateService {
 	}
 
 	private void checkPublishing(AggregateTask task) {
-		ObjectNode node = copyOf(task.handover());
-		if (node.path("ciGreen").asBoolean(false)) {
+		JsonNode h = task.handover() == null ? mapper.createObjectNode() : task.handover();
+		if (h.path("ciGreen").asBoolean(false)) {
 			maybeSatisfy(task.aggregateId(), task.key());
 			return;
 		}
-		java.time.Instant since = node.hasNonNull("publishingSince") ? java.time.Instant.parse(node.get("publishingSince").asText()) : clock.get();
+		// S2: ask CI first — a backend that was down past the timeout must still see a run that went green meanwhile
+		GitOpsService.MergeCommitChecks checks;
+		try {
+			checks = gitOps.mergeCommitChecks(Path.of(task.servicePath()), h.path("prUrl").asText());
+		} catch (RuntimeException e) {
+			checks = null; // gh failed or no merge commit yet: unknown, like pending
+		}
+		if (checks != null) {
+			switch (checks.status()) {
+				case SUCCESS -> {
+					markCiGreen(task, checks.url());
+					return;
+				}
+				case FAILURE -> {
+					blockChain(task, "the publish run failed" + (checks.url() == null ? "" : ": " + checks.url())
+							+ " — the branch is already merged, so the fix is a new task");
+					return;
+				}
+				case NONE -> {
+					int ticks = h.path("noCheckTicks").asInt(0) + 1;
+					if (ticks >= NO_CHECKS_TICKS) {
+						markCiGreen(task, null); // no pipeline on the default branch: nothing to wait for
+					} else {
+						tasks.mergeHandover(task.aggregateId(), task.key(), mapper.createObjectNode().put("noCheckTicks", ticks));
+					}
+					return;
+				}
+				default -> { /* PENDING: the timeout below */ }
+			}
+		}
+		java.time.Instant since = h.hasNonNull("publishingSince") ? java.time.Instant.parse(h.get("publishingSince").asText()) : clock.get();
 		if (clock.get().isAfter(since.plus(PUBLISH_TIMEOUT))) {
 			blockChain(task, "the default branch's CI did not finish within " + PUBLISH_TIMEOUT.toMinutes() + " minutes after the merge");
-			return;
-		}
-		GitOpsService.MergeCommitChecks checks = gitOps.mergeCommitChecks(Path.of(task.servicePath()), node.path("prUrl").asText());
-		switch (checks.status()) {
-			case SUCCESS -> markCiGreen(task, node, checks.url());
-			case FAILURE -> blockChain(task, "the publish run failed" + (checks.url() == null ? "" : ": " + checks.url())
-					+ " — the branch is already merged, so the fix is a new task");
-			case NONE -> {
-				int ticks = node.path("noCheckTicks").asInt(0) + 1;
-				node.put("noCheckTicks", ticks);
-				if (ticks >= NO_CHECKS_TICKS) {
-					markCiGreen(task, node, null); // no pipeline on the default branch: nothing to wait for
-				} else {
-					tasks.updateHandover(task.aggregateId(), task.key(), node);
-				}
-			}
-			default -> { /* PENDING */ }
 		}
 	}
 
-	private void markCiGreen(AggregateTask task, ObjectNode node, String url) {
-		node.put("ciGreen", true);
+	private void markCiGreen(AggregateTask task, String url) {
+		ObjectNode patch = mapper.createObjectNode().put("ciGreen", true);
 		if (url != null) {
-			node.put("ciUrl", url);
+			patch.put("ciUrl", url);
 		}
-		tasks.updateHandover(task.aggregateId(), task.key(), node);
+		tasks.mergeHandover(task.aggregateId(), task.key(), patch);
 		maybeSatisfy(task.aggregateId(), task.key());
 	}
 
@@ -608,6 +754,12 @@ public class AggregateService {
 	 * The user may type the versions in earlier (while CI still runs) — they are kept and this runs again after each step.
 	 */
 	private void maybeSatisfy(UUID aggregateId, String key) {
+		synchronized (lock(aggregateId)) { // serialized with submitVersions: reads the row fresh, decides, transitions
+			satisfyLocked(aggregateId, key);
+		}
+	}
+
+	private void satisfyLocked(UUID aggregateId, String key) {
 		AggregateTask task = taskOrNull(aggregateId, key);
 		if (task == null || task.handover() == null || !task.handover().path("ciGreen").asBoolean(false)
 				|| !(AggregateTask.PUBLISHING.equals(task.state()) || AggregateTask.AWAITING_VERSION.equals(task.state()))) {
@@ -640,8 +792,8 @@ public class AggregateService {
 				throw new IllegalStateException("task '" + key + "' is not waiting for a published version (state: " + task.state() + ")");
 			}
 			List<String> required = requiredVersions(task.handover());
-			ObjectNode node = copyOf(task.handover());
-			ObjectNode stored = node.has("versions") && node.get("versions") instanceof ObjectNode o ? o : node.putObject("versions");
+			JsonNode current = task.handover() == null ? null : task.handover().get("versions");
+			ObjectNode stored = current instanceof ObjectNode o ? o.deepCopy() : mapper.createObjectNode();
 			for (var e : versions.entrySet()) {
 				if (!required.contains(e.getKey())) {
 					throw new IllegalArgumentException("'" + e.getKey() + "' is not an artifact of this task (expected: " + String.join(", ", required) + ")");
@@ -652,7 +804,9 @@ public class AggregateService {
 				}
 				stored.put(e.getKey(), v);
 			}
-			tasks.updateHandover(aggregateId, key, node);
+			ObjectNode patch = mapper.createObjectNode();
+			patch.set("versions", stored); // only the key this writer owns (H3)
+			tasks.mergeHandover(aggregateId, key, patch);
 			publishTask(aggregateId, key, task.state(), null, "version noted: " + versions, false);
 			maybeSatisfy(aggregateId, key);
 			return task(aggregateId, key);
@@ -664,9 +818,9 @@ public class AggregateService {
 		if (task == null) {
 			return;
 		}
-		ObjectNode node = copyOf(task.handover());
-		node.put("status", "blocked").put("summary", reason);
-		tasks.finish(task.aggregateId(), task.key(), AggregateTask.BLOCKED, node);
+		// merged, so the PR url and any typed-in versions stay (H3)
+		tasks.finishMerging(task.aggregateId(), task.key(), AggregateTask.BLOCKED,
+				mapper.createObjectNode().put("status", "blocked").put("summary", reason));
 		publishTask(task.aggregateId(), task.key(), AggregateTask.BLOCKED, null, reason, false);
 		afterTaskSettled(task.aggregateId(), task.key(), AggregateTask.BLOCKED, reason);
 	}
@@ -675,15 +829,32 @@ public class AggregateService {
 		return tasks.findByAggregate(aggregateId).stream().filter(t -> t.key().equals(key)).findFirst().orElse(null);
 	}
 
-	private ObjectNode copyOf(JsonNode handover) {
-		return handover instanceof ObjectNode o ? o.deepCopy() : mapper.createObjectNode();
-	}
-
 	// ------------------------------------------------------------------ handovers and failures
 
 	/** @return false when {@code childId} belongs to no aggregate task (an ordinary 7.4 child) */
 	public boolean onChildReported(UUID childId, Handover h) {
 		return settle(childId, h, false);
+	}
+
+	/** States a child may report from (S1): its work is not settled yet, or it was settled as not done and can be revisited. */
+	private static final Set<String> REPORTABLE = Set.of(AggregateTask.RUNNING, AggregateTask.BLOCKED, AggregateTask.FAILED);
+
+	/**
+	 * Why {@code childId} may not call report_result now, or null (also null for a child that is not an aggregate's).
+	 * A task that is done, in its publish chain or dropped is settled: a late report must not rewrite it (S1) — e.g. a
+	 * publishing task falling back to {@code pushing} and losing its green CI.
+	 */
+	public String reportProblem(UUID childId) {
+		AggregateTask task = tasks.findByChild(childId).orElse(null);
+		if (task == null || REPORTABLE.contains(task.state())) {
+			return null;
+		}
+		return switch (task.state()) {
+			case AggregateTask.DONE -> "your task \"" + task.key() + "\" is already done — there is nothing left to report";
+			case AggregateTask.DROPPED -> "your task \"" + task.key() + "\" was dropped from the plan — stop working on it";
+			default -> "your task \"" + task.key() + "\" is " + task.state().replace('_', ' ') + " (Artus is publishing it) — wait; "
+					+ "if CI fails you will be asked to fix it";
+		};
 	}
 
 	/**
@@ -697,6 +868,12 @@ public class AggregateService {
 		}
 		if (h.status() == null || !STATUSES.contains(h.status())) {
 			throw new IllegalArgumentException("status must be one of " + STATUSES);
+		}
+		if (!onlyIfRunning) {
+			String problem = reportProblem(childId);
+			if (problem != null) {
+				throw new IllegalStateException(problem);
+			}
 		}
 		if ("done".equals(h.status()) && task.publishes() && !onlyIfRunning && prs != null && gitOps != null) {
 			return beginPublishing(task, h); // not done until its artifact is out: push, PR, merge, CI, version
@@ -803,9 +980,11 @@ public class AggregateService {
 					+ "\nDecide: message_child to unblock it, amend the plan with plan_children, or ask the user.");
 			return;
 		}
-		if (all.stream().allMatch(t -> AggregateTask.DONE.equals(t.state())) && summaryRequested.add(aggregateId)) {
+		// dropped tasks (S4) left the plan: "every task is done" means every remaining one, and at least one
+		List<AggregateTask> live = all.stream().filter(t -> !AggregateTask.DROPPED.equals(t.state())).toList();
+		if (!live.isEmpty() && live.stream().allMatch(t -> AggregateTask.DONE.equals(t.state())) && summaryRequested.add(aggregateId)) {
 			StringBuilder sb = new StringBuilder("[aggregate] every task is done. Handovers:");
-			for (AggregateTask t : all) {
+			for (AggregateTask t : live) {
 				sb.append("\n\n### ").append(t.key()).append(" (").append(Path.of(t.servicePath()).getFileName()).append(", branch ")
 						.append(t.branch()).append(")\n").append(untrusted(t.key(), describe(t.handover())));
 			}
@@ -816,10 +995,18 @@ public class AggregateService {
 		}
 	}
 
+	/**
+	 * Delivers an update to the aggregate — or, when it cannot take a turn now (interrupted by a restart, crashed, tree
+	 * budget exhausted), holds it in the aggregate's persisted message queue, which drains on resume / when the budget is
+	 * raised (H4). Only a closed aggregate loses it, and then nobody is left to read it.
+	 */
 	private void wake(UUID aggregateId, String text) {
 		try {
 			sessionService.unhide(aggregateId);
-			sessionService.sendUserMessage(aggregateId, text);
+			if (!sessionService.deliverOrHold(aggregateId, text)) {
+				journal.record(aggregateId, "warning", mapper.createObjectNode().put("message", "an aggregate update is waiting in "
+						+ "this session's queue — it is delivered when the session is resumed or its budget is raised"));
+			}
 		} catch (RuntimeException e) {
 			log.warn("aggregate {}: could not wake it: {}", aggregateId, e.getMessage());
 			journal.record(aggregateId, "warning", mapper.createObjectNode()
@@ -845,6 +1032,9 @@ public class AggregateService {
 		n.set("dependsOn", mapper.valueToTree(t.dependsOn()));
 		if (t.childId() != null) {
 			n.put("childId", t.childId().toString());
+		}
+		if (t.handover() != null && t.handover().hasNonNull("droppedBy")) {
+			n.put("droppedBy", t.handover().get("droppedBy").asText());
 		}
 		return n;
 	}

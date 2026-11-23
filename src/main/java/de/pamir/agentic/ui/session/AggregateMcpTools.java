@@ -33,11 +33,12 @@ public class AggregateMcpTools {
 	public record PlanTaskInput(String key, String servicePath, String branch, String prompt,
 								@JsonProperty(required = false) List<String> dependsOn,
 								@JsonProperty(required = false) Boolean publishes,
-								@JsonProperty(required = false) String model) {
+								@JsonProperty(required = false) String model,
+								@JsonProperty(required = false) String supersedes) {
 	}
 
 	public record TaskView(String key, String servicePath, String branch, String state, List<String> dependsOn,
-						   String childId, String summary, boolean publishes, String prUrl) {
+						   String childId, String summary, boolean publishes, String prUrl, String droppedBy) {
 	}
 
 	private static final int DEFAULT_DIFF_CHARS = 60_000;
@@ -69,25 +70,35 @@ public class AggregateMcpTools {
 					+ "tasks that must be DONE first; their handovers are given to the dependent). Waits for the user's "
 					+ "approval. Approved tasks whose dependencies are done start automatically as child sessions; the rest "
 					+ "start as their dependencies finish. Call it again to amend: tasks that have not started can be "
-					+ "changed or dropped, started ones stay.")
+					+ "changed or left out, started ones stay — except a failed or blocked task, which can leave the plan: "
+					+ "name it in `drop`, or give its replacement (a new key) `supersedes`. Tasks depending on it must be "
+					+ "pointed at the replacement in the same call. The whole amendment again waits for the user's approval.")
 	public List<TaskView> planChildren(
 			@McpToolParam(required = true, description = "Your session id, given in your system prompt") String sessionId,
 			@McpToolParam(required = true, description = "The complete list of tasks. Set publishes=true on a task whose service PUBLISHES an "
 					+ "artifact (library, client) that other tasks consume: after its child is done the user merges its pull request, CI publishes, "
-					+ "the user names the version — only then do the tasks depending on it start") List<PlanTaskInput> tasks) {
+					+ "the user names the version — only then do the tasks depending on it start") List<PlanTaskInput> tasks,
+			@McpToolParam(required = false, description = "Keys of FAILED or BLOCKED tasks to take out of the plan (they stop "
+					+ "counting for \"every task is done\"; their child sessions stay open for the user to close)") List<String> drop) {
 		UUID id = aggregateId(sessionId);
 		List<AggregateService.PlanTask> proposed = new ArrayList<>();
 		for (PlanTaskInput t : tasks == null ? List.<PlanTaskInput>of() : tasks) {
 			proposed.add(new AggregateService.PlanTask(t.key(), t.servicePath(), t.branch(), t.prompt(), t.dependsOn(),
-					Boolean.TRUE.equals(t.publishes()), t.model()));
+					Boolean.TRUE.equals(t.publishes()), t.model(), t.supersedes()));
 		}
-		return aggregates.plan(id, proposed).stream().map(AggregateMcpTools::view).toList();
+		return aggregates.plan(id, proposed, drop == null ? List.of() : drop).stream().map(AggregateMcpTools::view).toList();
+	}
+
+	/** The pre-S4 call shape (no drop list); not an MCP tool itself. */
+	public List<TaskView> planChildren(String sessionId, List<PlanTaskInput> tasks) {
+		return planChildren(sessionId, tasks, null);
 	}
 
 	@McpTool(name = "plan_status",
 			annotations = @McpTool.McpAnnotations(title = "Plan status", readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false),
 			description = "Aggregate sessions only: every task of the plan with its state (waiting, running, done, blocked, "
-					+ "failed), its child session and the summary it reported — for recovery after a restart or a long wait.")
+					+ "failed, dropped, or a publish-chain state), its child session and the summary it reported — for recovery "
+					+ "after a restart or a long wait.")
 	public List<TaskView> planStatus(
 			@McpToolParam(required = true, description = "Your session id, given in your system prompt") String sessionId) {
 		return aggregates.tasksOf(aggregateId(sessionId)).stream().map(AggregateMcpTools::view).toList();
@@ -161,7 +172,8 @@ public class AggregateMcpTools {
 		return new TaskView(t.key(), t.servicePath(), t.branch(), t.state(), t.dependsOn(),
 				t.childId() == null ? null : t.childId().toString(),
 				t.handover() == null ? null : t.handover().path("summary").asText(null),
-				t.publishes(), t.handover() == null ? null : t.handover().path("prUrl").asText(null));
+				t.publishes(), t.handover() == null ? null : t.handover().path("prUrl").asText(null),
+				t.handover() == null ? null : t.handover().path("droppedBy").asText(null));
 	}
 
 	/** The caller must be an aggregate session. */

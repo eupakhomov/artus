@@ -80,4 +80,9 @@ describe('aggregate plan (phase 27 track B)', () => {
     expect(permissionSummary('mcp__memory__plan_children', input)).toBe('3 child sessions: lib, app, web');
     expect(permissionSummary('plan_children', { tasks: [{ key: 'only' }] })).toBe('1 child session: only');
   });
+
+  it('names what an amendment takes out of the plan first (S4)', () => {
+    const amend = { tasks: [{ key: 'lib2', supersedes: 'lib' }, { key: 'app' }], drop: ['web'] };
+    expect(permissionSummary('plan_children', amend)).toBe('drops web, lib; 2 child sessions: lib2, app');
+  });
 });

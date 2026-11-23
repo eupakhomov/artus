@@ -63,6 +63,7 @@ class AggregatePublishChainTest {
 		tasks = new AggregateServiceTest.MemoryTasks();
 		sessions = mock(SessionRepository.class);
 		sessionService = mock(SessionService.class);
+		when(sessionService.deliverOrHold(any(UUID.class), anyString())).thenReturn(true); // delivered (H4 holds are tested in SessionService)
 		gitOps = mock(GitOpsService.class);
 		prs = mock(AggregatePrService.class);
 		journal = mock(JournalPublisher.class);
@@ -214,12 +215,91 @@ class AggregatePublishChainTest {
 	// ------------------------------------------------------------------ things going wrong
 
 	@Test
+	void aTaskLeftInPushingByARestartIsPickedUpByTheTick() {
+		// H2: the async push never ran (the backend died first) — the row says pushing, nothing would ever move it
+		service.runAsyncWith(task -> { });
+		libAwaitingMerge("x");
+		assertThat(row("lib").state()).isEqualTo("pushing");
+		verify(prs, never()).openForTask(any(), any());
+
+		AggregateService restarted = new AggregateService(tasks, sessions, sessionService, mock(GitWorktreeService.class),
+				mock(SettingsService.class), journal, mapper, null, null, gitOps, prs);
+		restarted.publishTick();
+		assertThat(row("lib").state()).isEqualTo("awaiting_merge");
+		assertThat(row("lib").handover().path("prUrl").asText()).isEqualTo(PR);
+	}
+
+	@Test
+	void theTickNeverOpensASecondPrWhileTheReportsPushIsInFlight() {
+		java.util.List<Runnable> pending = new ArrayList<>();
+		service.runAsyncWith(pending::add);                                      // the report's push is "still running"
+		libAwaitingMerge("x");
+		service.publishTick();
+		verify(prs, never()).openForTask(any(), any());                          // claimed by the report's run
+		pending.forEach(Runnable::run);
+		verify(prs, times(1)).openForTask(any(), any());
+		assertThat(row("lib").state()).isEqualTo("awaiting_merge");
+	}
+
+	@Test
+	void anExceptionWhileOpeningThePrBlocksTheTaskInsteadOfLeavingItInPushing() {
+		when(prs.openForTask(any(), any())).thenThrow(new IllegalStateException("worktree vanished"));
+		libAwaitingMerge("x");
+		assertThat(row("lib").state()).isEqualTo("blocked");
+		assertThat(row("lib").handover().path("summary").asText()).contains("worktree vanished");
+		verify(sessionService).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("worktree vanished"));
+	}
+
+	@Test
+	void aVersionTypedInWhileTheTickWaitsForGhSurvivesTheTicksWrite() {
+		// H3: the tick read the row, then gh took seconds — the user saved a version meanwhile
+		libAwaitingMerge("orders-client");
+		ci(PrCheckStatus.MERGED);
+		service.publishTick();                                                  // -> publishing
+		when(gitOps.mergeCommitChecks(any(), eq(PR))).thenAnswer(inv -> {
+			service.submitVersions(aggId, "lib", Map.of("orders-client", "2.5.0"));
+			return new MergeCommitChecks(PublishChecks.NONE, null);
+		});
+		service.publishTick();
+		assertThat(row("lib").handover().path("versions").path("orders-client").asText()).isEqualTo("2.5.0");
+		assertThat(row("lib").handover().path("noCheckTicks").asInt()).isEqualTo(1);
+	}
+
+	@Test
+	void aRunThatWentGreenWhileTheBackendWasDownPastTheTimeoutIsNotBlocked() {
+		// S2: ask CI before applying the 30-minute timeout
+		libAwaitingMerge("x");
+		ci(PrCheckStatus.MERGED);
+		service.publishTick();                                                  // -> publishing
+		now.set(now.get().plusSeconds(3 * 3600));                               // the backend was down for hours
+		publishRun(PublishChecks.SUCCESS, "https://github.com/o/lib/actions/runs/7");
+		service.publishTick();
+		assertThat(row("lib").state()).isEqualTo("awaiting_version");
+	}
+
+	@Test
+	void aLateReportWhilePublishingIsRefusedAndChangesNothing() {
+		// S1: it would have sent the task back to pushing and lost its green CI
+		UUID libChild = libAwaitingMerge("x");
+		ci(PrCheckStatus.MERGED);
+		publishRun(PublishChecks.SUCCESS, null);
+		service.publishTick();
+		service.publishTick();
+		assertThat(row("lib").state()).isEqualTo("awaiting_version");
+		assertThatThrownBy(() -> service.onChildReported(libChild, done("x")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("awaiting version");
+		assertThat(row("lib").state()).isEqualTo("awaiting_version");
+		assertThat(row("lib").handover().path("ciGreen").asBoolean()).isTrue();
+	}
+
+
+	@Test
 	void aFailedPushOrPrBlocksTheTaskAndWakesTheAggregate() {
 		when(prs.openForTask(any(), any())).thenReturn(new AggregatePrService.PrResult("lib", "failed", null, "gh pr create failed: no auth"));
 		libAwaitingMerge("x");
 
 		assertThat(row("lib").state()).isEqualTo("blocked");
-		verify(sessionService).sendUserMessage(eq(aggId), org.mockito.ArgumentMatchers.contains("could not open the pull request: gh pr create failed: no auth"));
+		verify(sessionService).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("could not open the pull request: gh pr create failed: no auth"));
 		assertThat(row("app").state()).isEqualTo("waiting");
 	}
 
@@ -233,7 +313,9 @@ class AggregatePublishChainTest {
 
 		assertThat(row("lib").state()).isEqualTo("running");
 		verify(sessionService).sendUserMessage(eq(libChild), org.mockito.ArgumentMatchers.contains("CI failed on your pull request " + PR));
-		verify(sessionService, never()).sendUserMessage(eq(aggId), anyString());   // the child is trusted to fix it first
+		// H1: a Docker child cannot push — it is told to commit, and its re-report makes Artus push
+		verify(sessionService).sendUserMessage(eq(libChild), org.mockito.ArgumentMatchers.contains("do not push"));
+		verify(sessionService, never()).deliverOrHold(eq(aggId), anyString());   // the child is trusted to fix it first
 
 		service.onChildReported(libChild, done("orders-client"));                  // fixed and reported again
 		assertThat(row("lib").state()).isEqualTo("awaiting_merge");
@@ -246,7 +328,7 @@ class AggregatePublishChainTest {
 		ci(PrCheckStatus.CLOSED);
 		service.publishTick();
 		assertThat(row("lib").state()).isEqualTo("blocked");
-		verify(sessionService).sendUserMessage(eq(aggId), org.mockito.ArgumentMatchers.contains("closed without being merged"));
+		verify(sessionService).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("closed without being merged"));
 	}
 
 	@Test
@@ -257,7 +339,7 @@ class AggregatePublishChainTest {
 		service.publishTick();
 		service.publishTick();
 		assertThat(row("lib").state()).isEqualTo("blocked");
-		verify(sessionService).sendUserMessage(eq(aggId), org.mockito.ArgumentMatchers.contains("the fix is a new task"));
+		verify(sessionService).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("the fix is a new task"));
 	}
 
 	@Test
@@ -276,7 +358,7 @@ class AggregatePublishChainTest {
 		now.set(now.get().plusSeconds(2 * 60));
 		service.publishTick();
 		assertThat(row("lib").state()).isEqualTo("blocked");
-		verify(sessionService).sendUserMessage(eq(aggId), org.mockito.ArgumentMatchers.contains("did not finish within 30 minutes"));
+		verify(sessionService).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("did not finish within 30 minutes"));
 	}
 
 	@Test

@@ -36,6 +36,20 @@ public record DockerSettings(
 	static final List<String> DEFAULT_PASSTHROUGH = List.of("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY");
 
 	private static final Pattern ENV_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+	/**
+	 * An image reference ({@code name[:tag][@digest]}, optionally with a registry). It lands in {@code docker run}'s argv right
+	 * before the command, so a value starting with {@code -} would be parsed as a flag — {@code --privileged} would turn the
+	 * next word into the image and run the session privileged. Never accepted.
+	 */
+	private static final Pattern IMAGE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}");
+
+	/** Throws {@link IllegalArgumentException} (→ 400) unless {@code image} is a plain image reference. */
+	public static String requireImage(String image) {
+		if (image == null || !IMAGE.matcher(image).matches()) {
+			throw new IllegalArgumentException("docker image '" + image + "' is not a valid image reference (name[:tag][@digest])");
+		}
+		return image;
+	}
 	private static final Pattern NETWORK = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]*");
 	private static final Pattern CPUS = Pattern.compile("\\d+(\\.\\d+)?");
 	private static final Pattern MEMORY = Pattern.compile("\\d+[bkmgBKMG]?");
@@ -50,8 +64,7 @@ public record DockerSettings(
 
 	/** Normalizes blanks/nulls and throws {@link IllegalArgumentException} (→ 400) on anything invalid. */
 	public DockerSettings validated() {
-		String img = image == null || image.isBlank() ? DEFAULT_IMAGE : image.strip();
-		requireNoWhitespaceOrComma(img, "image");
+		String img = requireImage(image == null || image.isBlank() ? DEFAULT_IMAGE : image.strip());
 		String net = network == null || network.isBlank() ? "bridge" : network.strip();
 		if (!NETWORK.matcher(net).matches()) {
 			throw new IllegalArgumentException("docker network '" + net + "' is not a valid network name");

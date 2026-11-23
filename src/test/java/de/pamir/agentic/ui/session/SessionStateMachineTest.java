@@ -261,6 +261,91 @@ class SessionStateMachineTest {
 		sessionService.sendUserMessage(parent.id(), "fine: the child's cost is not part of the parent's budget");
 	}
 
+	// --- phase 27 handover H4: an aggregate's update is held, never lost ---
+
+	@Test
+	void deliverOrHoldDispatchesLikeAUserMessageWhenTheSessionCanTakeIt() {
+		SessionEntity s = session(SessionState.IDLE);
+		sidecars.spawn(s, null, false, null, e -> { }, (h, c) -> { });
+		assertThat(sessionService.deliverOrHold(s.id(), "task lib is BLOCKED")).isTrue();
+		assertThat(sidecars.sentTo(s.id())).anyMatch(line -> line.contains("task lib is BLOCKED"));
+	}
+
+	@Test
+	void anInterruptedSessionHoldsTheUpdateInItsQueueForTheResume() {
+		SessionEntity s = session(SessionState.CRASHED); // e.g. interrupted by a backend restart
+		assertThat(sessionService.deliverOrHold(s.id(), "every task is done")).isFalse();
+		assertThat(sessions.queued(s.id())).extracting(SessionRepository.QueuedMessage::text).containsExactly("every task is done");
+	}
+
+	@Test
+	void anUpdateHeldByAnExhaustedBudgetIsDeliveredWhenTheBudgetIsRaised() {
+		SessionEntity agg = aggregateWithBudget("5.00");
+		sidecars.spawn(agg, null, false, null, e -> { }, (h, c) -> { });
+		journal.setCostToDate(agg.id(), new BigDecimal("5.00"));
+
+		assertThat(sessionService.deliverOrHold(agg.id(), "task app is FAILED")).isFalse();
+		assertThat(sidecars.sentTo(agg.id())).isEmpty();
+		assertThat(sessions.queued(agg.id())).hasSize(1);
+
+		sessionService.updateCostBudget(agg.id(), new BigDecimal("20.00"));
+		assertThat(sidecars.sentTo(agg.id())).anyMatch(line -> line.contains("task app is FAILED"));
+		assertThat(sessions.queued(agg.id())).isEmpty();
+	}
+
+	@Test
+	void aClosedSessionCannotHoldAnything() {
+		SessionEntity s = session(SessionState.CLOSED);
+		assertThatThrownBy(() -> sessionService.deliverOrHold(s.id(), "x")).isInstanceOf(IllegalStateException.class);
+	}
+
+	// --- phase 27 handover H5: a Stop or a compaction is not a child "settling" ---
+
+	@Test
+	void aChildTheUserStoppedIsNotChasedForAReport() {
+		SessionEntity parent = aggregateWithBudget("100.00");
+		SessionEntity child = childOf(parent);
+		sessionService.sendUserMessage(child.id(), "work"); // RUNNING
+		sessionService.interrupt(child.id());
+		sessionService.becomeIdleAndDrainQueue(child.id());
+		assertThat(publishedEvents).noneMatch(e -> e instanceof ChildTurnSettled);
+
+		sessionService.sendUserMessage(child.id(), "carry on");
+		sessionService.becomeIdleAndDrainQueue(child.id()); // an ordinary turn end: chased as before
+		assertThat(publishedEvents).filteredOn(e -> e instanceof ChildTurnSettled).hasSize(1);
+	}
+
+	@Test
+	void aCompactionTurnIsNotAChildSettling() {
+		SessionEntity parent = aggregateWithBudget("100.00");
+		SessionEntity child = childOf(parent);
+		sessionService.compact(child.id());
+		sessionService.becomeIdleAndDrainQueue(child.id());
+		assertThat(publishedEvents).noneMatch(e -> e instanceof ChildTurnSettled);
+	}
+
+	@Test
+	void stoppingAnIdleSessionDoesNotSilenceItsNextTurn() {
+		SessionEntity parent = aggregateWithBudget("100.00");
+		SessionEntity child = childOf(parent);
+		sessionService.interrupt(child.id());              // nothing in flight: no mark
+		sessionService.sendUserMessage(child.id(), "work");
+		sessionService.becomeIdleAndDrainQueue(child.id());
+		assertThat(publishedEvents).filteredOn(e -> e instanceof ChildTurnSettled).hasSize(1);
+	}
+
+	// --- phase 27 handover H7 ---
+
+	@Test
+	void closingADockerAggregateRemovesItsHome() throws Exception {
+		SessionEntity agg = aggregateWithBudget("1.00").toBuilder().dockerEnabled(true).build();
+		sessions.seed(agg);
+		java.nio.file.Files.createDirectories(Path.of(agg.worktreePath()));
+		sessionService.close(agg.id(), "fail", null);
+		assertThat(sessions.get(agg.id()).state()).isEqualTo(SessionState.CLOSED);
+		assertThat(sidecars.dockerFilesRemoved).contains(agg.id());
+	}
+
 	@Test
 	void sendUserMessageEnqueuesAndWakesAParkedSession() {
 		SessionEntity s = session(SessionState.PARKED);

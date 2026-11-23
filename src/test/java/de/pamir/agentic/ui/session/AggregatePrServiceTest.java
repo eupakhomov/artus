@@ -94,6 +94,42 @@ class AggregatePrServiceTest {
 	}
 
 	@Test
+	void newCommitsOnABranchThatAlreadyHasAPrArePushedForTheChild() throws Exception {
+		// H1: a Docker child fixed CI by committing — it cannot push, so the backend does, and re-arms the CI poller
+		SessionEntity lib = SessionEntity.builder().id(UUID.randomUUID()).name("lib").provider("claude").repoPath("/eco/lib")
+				.servicePath("/eco/lib").branch("feat/lib").baseBranch("main").worktreePath("/wt/lib").state(SessionState.IDLE)
+				.kind("user").parentSessionId(aggId).contextDirs(List.of()).allowedTools(List.of()).disallowedTools(List.of())
+				.tools(List.of()).pluginDirs(List.of()).prUrl("https://gh/o/lib/pull/1").prHeadSha("old").build();
+		AggregateTask t = done("lib", "lib", lib, "Adds the field");
+		when(gitOps.headSha(Path.of("/wt/lib"))).thenReturn("new");
+
+		AggregatePrService.PrResult r = service.openForTask(aggregate, t);
+
+		assertThat(r.status()).isEqualTo("existing");
+		verify(gitOps).push(Path.of("/wt/lib"), "feat/lib");
+		verify(sessions).attachPr(lib.id(), "https://gh/o/lib/pull/1", "new");
+		verify(gitOps, never()).createPullRequest(any(), anyString(), anyString(), anyString());
+	}
+
+	@Test
+	void anUnchangedHeadIsNotPushedAgain_AndAFailedPushIsReported() throws Exception {
+		SessionEntity lib = SessionEntity.builder().id(UUID.randomUUID()).name("lib").provider("claude").repoPath("/eco/lib")
+				.servicePath("/eco/lib").branch("feat/lib").baseBranch("main").worktreePath("/wt/lib").state(SessionState.IDLE)
+				.kind("user").parentSessionId(aggId).contextDirs(List.of()).allowedTools(List.of()).disallowedTools(List.of())
+				.tools(List.of()).pluginDirs(List.of()).prUrl("https://gh/o/lib/pull/1").prHeadSha("same").build();
+		AggregateTask t = done("lib", "lib", lib, "Adds the field");
+		when(gitOps.headSha(Path.of("/wt/lib"))).thenReturn("same");
+		assertThat(service.openForTask(aggregate, t).status()).isEqualTo("existing");
+		verify(gitOps, never()).push(any(), anyString());
+
+		when(gitOps.headSha(Path.of("/wt/lib"))).thenReturn("newer");
+		when(gitOps.push(any(), anyString())).thenThrow(new IllegalStateException("rejected"));
+		AggregatePrService.PrResult r = service.openForTask(aggregate, t);
+		assertThat(r.status()).isEqualTo("failed");
+		assertThat(r.reason()).contains("pushing the new commits failed", "rejected");
+	}
+
+	@Test
 	void aChildThatAlreadyHasAPrKeepsItAndOnlyItsBodyIsRefreshed() throws Exception {
 		SessionEntity lib = child("lib", "https://gh/o/lib/pull/1", SessionState.IDLE);
 		SessionEntity app = child("app", null, SessionState.IDLE);

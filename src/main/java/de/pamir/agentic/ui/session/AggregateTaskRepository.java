@@ -29,29 +29,56 @@ public class AggregateTaskRepository {
 				.param(aggregateId).query(this::map).list();
 	}
 
-	/** Aggregates that still have a task to start — what the scheduler tick works through. */
+	/** Aggregate states whose tasks nobody works on any more (H8: no scheduling, no CI polling for them). */
+	private static final String OPEN_AGGREGATE = "EXISTS (SELECT 1 FROM session s WHERE s.id = aggregate_task.aggregate_id "
+			+ "AND s.state NOT IN ('CLOSED', 'CLOSING', 'FAILED'))";
+
+	/** Open aggregates that still have a task to start — what the scheduler tick works through. */
 	public List<UUID> aggregatesWithWaitingTasks() {
-		return jdbc.sql("SELECT DISTINCT aggregate_id FROM aggregate_task WHERE state = 'waiting'")
+		return jdbc.sql("SELECT DISTINCT aggregate_id FROM aggregate_task WHERE state = 'waiting' AND " + OPEN_AGGREGATE)
 				.query((rs, i) -> rs.getObject("aggregate_id", UUID.class)).list();
 	}
 
-	/** Tasks in the publish chain, across aggregates — what the scheduler tick polls CI for. */
+	/** Tasks of open aggregates in these states — what the scheduler tick polls CI for (publish chain). */
 	public List<AggregateTask> findInStates(List<String> states) {
-		return jdbc.sql("SELECT * FROM aggregate_task WHERE state = ANY(?::text[]) ORDER BY created_at")
+		return jdbc.sql("SELECT * FROM aggregate_task WHERE state = ANY(?::text[]) AND " + OPEN_AGGREGATE + " ORDER BY created_at")
 				.params((Object) states.toArray(String[]::new)).query(this::map).list();
 	}
 
-	/** {@code from -> to} in one statement (with a new handover when non-null); false = it was not in {@code from} any more. */
-	public boolean transition(UUID aggregateId, String key, String from, String to, JsonNode handover) {
-		return jdbc.sql("UPDATE aggregate_task SET state = ?, handover = COALESCE(?::jsonb, handover), updated_at = now() "
+	/**
+	 * {@code from -> to} in one statement; {@code patch} (when non-null) is merged into the handover's top-level keys, never
+	 * replacing it — so a slow CI check can never wipe a version the user typed in meanwhile (H3). False = it was not in
+	 * {@code from} any more.
+	 */
+	public boolean transition(UUID aggregateId, String key, String from, String to, JsonNode patch) {
+		return jdbc.sql("UPDATE aggregate_task SET state = ?, handover = CASE WHEN ?::jsonb IS NULL THEN handover "
+						+ "ELSE COALESCE(handover, '{}'::jsonb) || ?::jsonb END, updated_at = now() "
 						+ "WHERE aggregate_id = ? AND task_key = ? AND state = ?")
-				.params(to, json(handover), aggregateId, key, from).update() == 1;
+				.params(to, json(patch), json(patch), aggregateId, key, from).update() == 1;
 	}
 
-	/** Replaces the handover only (the state is untouched): published versions, PR url, CI bookkeeping. */
-	public void updateHandover(UUID aggregateId, String key, JsonNode handover) {
-		jdbc.sql("UPDATE aggregate_task SET handover = ?::jsonb, updated_at = now() WHERE aggregate_id = ? AND task_key = ?")
-				.params(json(handover), aggregateId, key).update();
+	/**
+	 * Merges {@code patch} into the handover's top-level keys (the state is untouched): published versions, PR url, CI
+	 * bookkeeping. Each writer sends only the keys it owns, so concurrent writers never undo each other (H3).
+	 */
+	public void mergeHandover(UUID aggregateId, String key, JsonNode patch) {
+		jdbc.sql("UPDATE aggregate_task SET handover = COALESCE(handover, '{}'::jsonb) || ?::jsonb, updated_at = now() "
+						+ "WHERE aggregate_id = ? AND task_key = ?")
+				.params(json(patch), aggregateId, key).update();
+	}
+
+	/** Like {@link #transition} from whatever state it is in: the publish chain giving up (blocked), keeping versions/PR url. */
+	public void finishMerging(UUID aggregateId, String key, String state, JsonNode patch) {
+		jdbc.sql("UPDATE aggregate_task SET state = ?, handover = COALESCE(handover, '{}'::jsonb) || ?::jsonb, updated_at = now() "
+						+ "WHERE aggregate_id = ? AND task_key = ?")
+				.params(state, json(patch), aggregateId, key).update();
+	}
+
+	/** S4: a failed/blocked task leaves the plan (its row and child session stay for the record). False = not droppable any more. */
+	public boolean markDropped(UUID aggregateId, String key, JsonNode patch) {
+		return jdbc.sql("UPDATE aggregate_task SET state = 'dropped', handover = COALESCE(handover, '{}'::jsonb) || ?::jsonb, "
+						+ "updated_at = now() WHERE aggregate_id = ? AND task_key = ? AND state IN ('failed', 'blocked')")
+				.params(json(patch), aggregateId, key).update() == 1;
 	}
 
 	public Optional<AggregateTask> findByChild(UUID childId) {
