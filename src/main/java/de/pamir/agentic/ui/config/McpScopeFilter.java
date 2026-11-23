@@ -29,7 +29,8 @@ import java.util.UUID;
  * <ul>
  *   <li>refused (403) anywhere but {@code /api/mcp/**} — the token never reaches the REST API or the actuator;</li>
  *   <li>for each JSON-RPC {@code tools/call} in the body, refused unless {@code arguments.sessionId} is the token's
- *       own session — one container cannot act as another session;</li>
+ *       own session — one container cannot act as another session (except on the credential proxy,
+ *       {@code /api/mcp/proxy/**}, which binds the session to the token itself);</li>
  *   <li>otherwise marked ({@link #ATTRIBUTE}) so the two gates above stand aside: a container is not a "trusted
  *       local client" and does not hold the dashboard token, but this token is the gate for exactly this path.</li>
  * </ul>
@@ -44,6 +45,8 @@ public class McpScopeFilter extends OncePerRequestFilter {
 	private static final String PREFIX = "Bearer ";
 	private static final Logger log = LoggerFactory.getLogger(McpScopeFilter.class);
 	private static final int MAX_BODY = 4 * 1024 * 1024;
+	/** {@code de.pamir.agentic.ui.docker.DockerMcpConfig.PROXY_PATH} */
+	static final String PROXY_PATH = "/api/mcp/proxy/";
 
 	private final McpSessionTokens tokens;
 	private final ObjectMapper mapper;
@@ -75,7 +78,9 @@ public class McpScopeFilter extends OncePerRequestFilter {
 				response.setStatus(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE);
 				return;
 			}
-			String problem = scopeProblem(body, session);
+			// the credential proxy (McpProxyController) forwards third-party tool calls, which carry no sessionId: there the
+			// session is taken from this token alone and the entry's own allow-list is enforced
+			String problem = path.startsWith(PROXY_PATH) ? null : scopeProblem(body, session);
 			if (problem != null) {
 				deny(response, problem, request);
 				return;

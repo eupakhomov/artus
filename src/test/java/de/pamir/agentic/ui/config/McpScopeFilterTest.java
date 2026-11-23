@@ -59,6 +59,17 @@ class McpScopeFilterTest {
 	}
 
 	@Test
+	void theCredentialProxyTakesTheSessionFromTheTokenSoThirdPartyCallsNeedNoSessionId() throws Exception {
+		String linearCall = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"get_issue\",\"arguments\":{\"id\":\"X-1\"}}}";
+		MockFilterChain chain = new MockFilterChain();
+		assertThat(run(post("/api/mcp/proxy/linear", linearCall, token), chain).getStatus()).isEqualTo(200);
+		assertThat(chain.getRequest().getAttribute(McpScopeFilter.ATTRIBUTE)).isEqualTo(mine);
+		// a traversal out of the proxy path is judged by where it lands
+		MockFilterChain escaped = new MockFilterChain();
+		assertThat(run(post("/api/mcp/proxy/../memory", linearCall, token), escaped).getStatus()).isEqualTo(403);
+	}
+
+	@Test
 	void anotherSessionsIdIsRefused() throws Exception {
 		MockFilterChain chain = new MockFilterChain();
 		MockHttpServletResponse resp = run(post("/api/mcp/memory", call(other), token), chain);

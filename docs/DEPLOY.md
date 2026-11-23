@@ -413,6 +413,8 @@ be able to change them):
 - **Aggregate sessions must be Claude** (Codex cannot block the aggregate's own tools nor read the ecosystem); their children may be
   Codex. A Claude session in Docker needs `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`)
   in Artus's environment — a `claude login` stored on the host is not visible to a container.
+- MCP servers reached over HTTP (Linear, catalog tools) are called **through Artus** (`/api/mcp/proxy/<name>`): their API keys
+  stay on the host and the tool allow-list is enforced there. A legacy `sse` server gets no credentials in a container.
 - The image must exist locally: Artus starts containers with `--pull never`, so after `docker rmi` a session reports "No such
   image" until `scripts/build-image.sh` is run again.
 - A Codex session in Docker journals a harmless "Codex could not find bubblewrap on PATH" error at every start (the image has no

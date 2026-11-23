@@ -617,7 +617,11 @@ effect on the next use with no backend restart.
   (`DockerLauncher.clientSensitive`); `env-passthrough` = names, `env-overrides` =
   non-secret `NAME=value`; a loopback gateway URL is rewritten to `host.docker.internal`. The container's MCP file carries a
   **scoped token** (`McpSessionTokens`, `McpScopeFilter`: `/api/mcp/**` only, `tools/call` must name the token's own `sessionId`) —
-  never the dashboard token. Creation is a 400 (never a silent host fallback) for: no engine/image, no model credential, backend
+  never the dashboard token. Every other `http` MCP entry (Linear, catalog tools — their headers carry API keys) is replaced
+  in the container copy by `/api/mcp/proxy/<name>` + the scoped token: `McpProxyController` takes the session from the token,
+  reads the real URL/headers from the session's host-side MCP file and forwards the MCP exchange (SSE streamed), enforcing the
+  entry's `enabledTools` server-side and never forwarding to Artus itself — **no MCP credential enters a container**; a legacy
+  `sse` entry keeps its URL but loses its headers. Creation is a 400 (never a silent host fallback) for: no engine/image, no model credential, backend
   bound to loopback, code intelligence, a catalog stdio tool not marked `docker`. Needs `scripts/build-image.sh` and a
   non-loopback `--server.address`. Cleanup: container exit revokes the token; close removes the home (aggregates too); startup sweep
   kills by name; `POST /api/maintenance/orphans/clean` also removes homes of sessions that are no longer active. `docker run`

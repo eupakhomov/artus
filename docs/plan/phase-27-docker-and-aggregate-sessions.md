@@ -713,6 +713,17 @@ real containers, against a throwaway two-service ecosystem (local repos, no remo
       report again, the silent-child chase and the final summary re-arm, dependents not started yet wait for the new report,
       and the tool result names dependents that already started. Refused: `pushing` (try again), merged/published
       (`publishing`, `awaiting_version`, published `done` — a late change is a new task), `dropped`. `AggregateServiceTest`.
+- [x] **No MCP credential enters a container — credential proxy** (option (c), decided by the user 2026-11-23). Found: the
+      container's MCP copy carried the Linear API key (and would carry any catalog http tool's `${ENV}` secret) in plain text,
+      readable by a bypass agent and usable directly against the API, past the per-session tool allow-list. Now
+      `DockerMcpConfig` replaces every `http` entry except Artus's own with `/api/mcp/proxy/<name>` + the scoped token;
+      `McpProxyController` binds the session to the token (`McpScopeFilter` skips its `sessionId` rule on that path only), reads
+      URL and headers from the host-side MCP file, forwards the streamable-HTTP exchange both ways (SSE streamed, redirects not
+      followed, Authorization never forwarded), enforces `enabledTools` itself and refuses targets on the backend's own port. A
+      legacy `sse` entry cannot be proxied: it keeps its URL, loses its headers. Tests: `McpProxyControllerTest` (real local
+      upstream), `DockerMcpConfigTest`, `McpScopeFilterTest`. Live: Linear `list_issues` from a Docker Codex session through the
+      proxy; no copy of the key anywhere in the container; a tool outside the allow-list → 403; the scoped token against
+      Linear directly → 401. Unchanged and host-only: the DB row and the host MCP file still hold the keys, as before phase 27.
 
 **Still open — needs the user:**
 - [ ] A Claude session in Docker and an aggregate with Docker children: needs `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or
@@ -722,6 +733,3 @@ real containers, against a throwaway two-service ecosystem (local repos, no remo
 - [ ] Not live-tested, unit-tested only: approval prompt inside a Docker session, review/Linear MCP from a container, CodeGraph /
       non-`docker` catalog 400s, custom image, a stopped engine, dirty-`done` refusal, the silent-child chase, `max-children` and
       session-cap queueing, template/duplicate/quick for an aggregate.
-- [ ] Decide: a session's `mcp_config` row and its host-side MCP file hold the dashboard token and the Linear key (pre-existing,
-      host-only — containers get the scoped token, but the Linear key does reach a container's MCP copy, readable by a bypass
-      agent there).
