@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ticketWaitCopy } from '../ticketCopy';
 import { api, ApiError } from '../api/rest';
-import type { DockerStatus } from '../protocol';
+import type { BotProfile, DockerStatus } from '../protocol';
+import ReviewConfigFields from './ReviewConfigFields';
+import { configFromDraft, draftFromConfig, draftProblem, emptyReviewDraft } from '../reviewModel';
+import type { ReviewDraft } from '../reviewModel';
 import { assetStub, pickDefaultBranch, placeholdersOf, type AssetKind, type LibraryAsset, type PermissionMode, type PrInfo, type ProviderView, type ServicesResponse, type SessionSummary, type SessionType, type Settings, type SlackStatus, type Template } from '../protocol';
 import AssetPickerDialog from './AssetPickerDialog';
 import ToolsPicker, { useToolCatalog } from './ToolsPicker';
@@ -85,6 +88,9 @@ export default function CreateSessionDialog({
   const [dockerEnabled, setDockerEnabled] = useState(false);
   const [dockerImage, setDockerImage] = useState('');
   const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null);
+  /** phase 28: the review loop (development sessions); seeded from Settings → Review's defaults */
+  const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(emptyReviewDraft());
+  const [botProfiles, setBotProfiles] = useState<BotProfile[]>([]);
   /** phase 13: one flag; which tool it attaches is the global Settings selector (`settings.codeIntel`) */
   const [codeIntelEnabled, setCodeIntelEnabled] = useState(false);
   /** phase 26: catalog tools and the built-in tools to un-block */
@@ -146,6 +152,7 @@ export default function CreateSessionDialog({
     api.slackStatus().then(setSlackStatus).catch(() => setSlackStatus(null));
     api.dockerSettings().then((d) => setDockerEnabled(d.defaultEnabled)).catch(() => undefined);
     api.dockerStatus().then(setDockerStatus).catch(() => setDockerStatus(null));
+    api.reviewSettings().then((r) => { setBotProfiles(r.botProfiles); setReviewDraft(draftFromConfig(r.defaults)); }).catch(() => undefined);
     api.ticketImportEnabled().then((r) => { setTicketImportEnabled(r.enabled); setTicketImportWarm(r.warm); setTicketImportQueued(r.busy); })
       .catch(() => setTicketImportEnabled(false));
   }, []);
@@ -326,6 +333,7 @@ export default function CreateSessionDialog({
     }
     if (typeof template.config['dockerEnabled'] === 'boolean') setDockerEnabled(template.config['dockerEnabled'] as boolean);
     setDockerImage(typeof template.config['dockerImage'] === 'string' ? template.config['dockerImage'] as string : '');
+    if ('review' in template.config) setReviewDraft(draftFromConfig(template.config['review']));
     const tplTools = template.config['tools'];
     setPickedTools(Array.isArray(tplTools) ? tplTools.filter((x): x is string => typeof x === 'string') : []);
     setEnabledBuiltins(enabledFrom(template.config['disallowedTools']));
@@ -349,6 +357,12 @@ export default function CreateSessionDialog({
       if (dockerStatus?.available) {
         overrides['dockerEnabled'] = dockerEnabled;
         if (dockerEnabled && dockerImage.trim()) overrides['dockerImage'] = dockerImage.trim();
+      }
+      // explicit null when off, so it also beats a template's own loop
+      if (sessionType === 'development') {
+        const problem = draftProblem(reviewDraft);
+        if (problem) throw new Error(problem);
+        overrides['review'] = configFromDraft(reviewDraft);
       }
       overrides['codeIntelEnabled'] = codeIntelEnabled && !(dockerStatus?.available && dockerEnabled);
       if (pickedTools.length > 0) overrides['tools'] = pickedTools;
@@ -688,6 +702,11 @@ export default function CreateSessionDialog({
               <input type="checkbox" checked={reflectionEnabled} onChange={(e) => setReflectionEnabled(e.target.checked)} />
               distill this session into long-term memory when it closes (or via the widget's brain button anytime)
             </label>
+
+            {sessionType === 'development' && (
+              <ReviewConfigFields draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
+                                  botProfiles={botProfiles} developerProvider={provider} />
+            )}
 
             {slackStatus?.enabled && (
               <>

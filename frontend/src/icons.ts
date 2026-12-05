@@ -97,4 +97,8 @@ export {
   Archive as HideFromDashboard,
   ArchiveRestore as HiddenSessions,
   Activity as LiveActivity,
+
+  // phase 28 — review loops: the chip / ⋯ menu entries, and "retry" on a stalled round
+  ScanSearch as ReviewLoop,
+  RotateCw as Retry,
 } from 'lucide-react';

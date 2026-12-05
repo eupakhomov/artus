@@ -449,6 +449,48 @@ the close dialog's checkbox, default on) closes the aggregate first (so its sche
 with a clean worktree (`SessionService.closeChildren`, never commits/stashes/discards for you); a child that cannot be closed stays
 open and gets a `warning` in its own transcript (the aggregate's widget — and its dialog — are gone by then). 400 for a non-aggregate.
 
+**Review loops** (phase 28 track R, `docs/plan/phase-28-review-loops-and-ticket-board.md`, V28; create dialog → Advanced →
+"Review", quick session, template editor, Settings → Review, widget `review` chip + ⋯ menu; opt-in per session, a standalone
+`development` session only — aggregate/7.4 children and reviewers never have one): the session's `review` block (snapshot at creation,
+`session.review_config`; carried by templates, duplicate, quick session, the Slack starter; `PATCH /api/sessions/{id}` `review` while no
+round exists, `null` = off) switches on up to three stages. **A — self-review:** the agent commits and calls the in-process MCP tool
+`request_review(sessionId, notes?)` (refused while the worktree is dirty, listing the files); the backend (`ReviewLoopService`, state in
+`session.review_state` + `review_round`, restart-safe, 30 s tick, per-loop lock) creates ONE reviewer session per loop
+(`sessionType: review`, `session.review_of` = the developer, **not** `parent_session_id` — it does not count against the child cap and
+never nests as a child) as a **detached checkout of the developer's local HEAD SHA** (`GitWorktreeService.createSnapshotWorktree`: no push,
+works for Docker), on the provider/model/effort/template from `review.self` (the tool has no model parameter); the reviewer reports through
+`submit_review(sessionId, verdict, summary, findings[{severity, path, line, body}])` (ids are assigned by the backend); findings go back as
+`<<<review-findings …#nonce>>>` untrusted data (`Untrusted.wrap`); later rounds reuse the same reviewer (`git reset --hard <sha>`; after an
+amend/rebase it is told to do a FULL re-review). `approve` with no findings ends the stage, `approve` with nits is optional (no further
+round), `changes_requested` in the last round is still fixed but not re-reviewed ("Last review — not re-reviewed" in the PR body, with the
+developer's own answer from its final `request_review` notes); a `request_review` with nothing new committed = "declined everything".
+**Opening the PR** (`review.openPr`): `auto` (default) — `ReviewPrService` pushes and opens it **as the user, without a prompt** (the stored
+config is the approval — a recorded posture change, `docs/plan/phase-28` 19a; only the session's own branch, never forced, never merged;
+title/body from the `GitAssistService` draft on the background lane + the review section; every agent/reviewer/bot-written piece
+`@mention`-defanged and capped; an already-open PR for the branch is adopted); `manual` waits for a PR (`pr_url`) from the Git panel/agent.
+**B — PR bot + CI** (`review.bot`, `review.ci.fix`; needs Settings → PR checks): from `bot_waiting` the tick polls `gh` (paginated): the
+bot profile (`review.bot-profiles` setting; Settings → Review) names the logins, what starts round 1 / later rounds (`on_open|on_push|comment`
++ the fixed trigger comment, e.g. `/review`), the done signal (`review` | `check_run`), quiet period and timeout, and a **findings
+strategy** (`review/FindingsStrategies`: `all`, `inline`, `inline+sections`, `sections` + parameters) that says how *this* bot's layout
+becomes findings — a new bot is new parameters or one new strategy, not new detector code (`BotReviewDetector` is pure and tested against the
+recorded output of a real bot; the default `moss-review` profile = inline comments + the "not posted inline" section of its sticky summary,
+a round with nothing to report only edits that summary → `cleanPattern`). Bot findings (`source: bot`) and failing CI (`source: ci`: check
+names + log tails, own cap `ci.maxRounds`, never twice for one head) reach the agent as untrusted data; its next `request_review` makes
+**Artus push** (a Docker session has no git credentials), post the trigger comment if the profile needs one and start the next bot round
+(`bot.maxRounds`); no new commit = declined = done. `done` needs the bot finished and CI green (an empty check rollup counts as settled after
+15 min); a silent bot → `awaiting_user` (Retry re-triggers). `review.pauseBeforeFix` holds every round's findings in the widget's review
+panel (untick/edit → "Send n to agent" / "Skip round"; `POST …/review/rounds/{n}/release`). Plumbing worth knowing: the loop's tools are answered
+**by the backend** (`SessionService.autoApproveLoopTool` — Codex has no `allowedTools`), Claude also gets them in `allowedTools`; a session
+waiting on a review is **parked at once** (`parkIfIdle`, `TurnSettled`) so `ARTUS_MAX_SESSIONS` cannot deadlock; a reviewer that waits for a
+slot stays `self_queued`; reviewer cost counts against the developer's `costBudgetUsd`; a silent reviewer is chased once then its round fails,
+a silent developer once; a reviewer interrupted by a restart (or crashed once) is resumed and nudged; a reviewer blocked on an approval
+shows as "reviewer needs you" on the developer; the reviewer's Slack/reflection/code-intel are off and it is excluded from history and
+`lastSessionConfig`. A Claude reviewer gets a **read-only `allowedTools`** set (`ReviewLoopService.REVIEWER_READ_ONLY_TOOLS`) with deny rules
+for the write/exec flags prefix rules would let through (`git * --output*`, `--ext-diff`, `--textconv`, `--no-index`, `-O`) — anything else
+(e.g. running tests) still prompts. REST: `GET|POST /api/sessions/{id}/review[/start|continue|retry|stop|rounds/{n}/release]`,
+`GET|PATCH /api/review/settings` (defaults, bot profiles, templates, strategies). Journal events: `docs/PROTOCOL.md`. Design/as-built:
+`docs/ARCHITECTURE.md` §3n; Slack: one line per round (`docs/SLACK.md`).
+
 **Permission modes** (create dialog, or click the widget's mode chip to cycle at
 runtime): `default` (ask for edits & commands), `acceptEdits`, `plan`, and
 `bypassPermissions` — the last skips **every** approval prompt, Bash included, with

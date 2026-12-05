@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type {
-  Capabilities, ContextBreakdown, Envelope, PermissionMode, PrCheckStatus, QueuedMessage, SessionState, SessionType,
+  Capabilities, ContextBreakdown, Envelope, PermissionMode, PrCheckStatus, QueuedMessage, ReviewFinding, SessionState, SessionType,
 } from '../protocol';
 import type { WsStatus } from '../api/ws';
 import { CRASH_BACKEND_RESTART } from '../protocol';
@@ -26,7 +26,9 @@ export type TranscriptItem =
   | { kind: 'permission'; requestId: string; toolName: string; input: Record<string, unknown>; plan: string | null; decision: 'allow' | 'deny' | null }
   | { kind: 'turn_footer'; stopReason: string; costUsd: number; durationMs: number; model: string | null }
   | { kind: 'note'; level: 'info' | 'warn' | 'error'; text: string }
-  | { kind: 'context_compacted'; preTokens: number; postTokens: number; trigger: 'manual' | 'auto' };
+  | { kind: 'context_compacted'; preTokens: number; postTokens: number; trigger: 'manual' | 'auto' }
+  /** phase 28: one review round's result (a loop reviewer's, or the PR bot's), journaled as `review_completed` */
+  | { kind: 'review'; stage: string; round: number; verdict: string | null; summary: string; findings: ReviewFinding[]; reviewerId: string | null };
 
 export type BlockMark = 'important' | 'excluded';
 
@@ -112,6 +114,21 @@ export interface SessionView {
   backgroundTasks: { taskId: string; kind: string; description: string }[];
   /** phase 27 track B: an aggregate's plan and summary, folded from `aggregate_*` events; null for every other session */
   aggregate: AggregateView | null;
+  /** phase 28: set on a loop's reviewer session — the developer it reviews (the sidebar nests it under that session) */
+  reviewOf: string | null;
+  /** phase 28: the review loop on a developer session — seeded from the entity, kept current by `review_loop_changed` */
+  review: ReviewLoopSummary | null;
+}
+
+export interface ReviewLoopSummary {
+  /** null until a loop has started */
+  state: string | null;
+  round: number;
+  maxRounds: number;
+  /** a `review` block is configured (the loop may not have started yet) */
+  configured: boolean;
+  /** the reviewer session is blocked on an approval prompt (or crashed): the loop looks stuck until someone opens it */
+  reviewerBlocked: boolean;
 }
 
 export type AggregateTaskState = 'waiting' | 'running' | 'done' | 'blocked' | 'failed'
@@ -214,6 +231,8 @@ const emptyView = (): SessionView => ({
   liveTurn: null,
   backgroundTasks: [],
   aggregate: null,
+  reviewOf: null,
+  review: null,
 });
 
 function last<T>(arr: T[]): T | undefined {
@@ -512,6 +531,55 @@ function reduce(view: SessionView, e: Envelope): SessionView {
       });
       break;
     }
+    case 'review_loop_changed': {
+      const base = view.review ?? { state: null, round: 0, maxRounds: 2, configured: true, reviewerBlocked: false };
+      v.review = {
+        ...base, configured: true, reviewerBlocked: false, state: typeof p['state'] === 'string' ? p['state'] as string : base.state,
+        round: typeof p['round'] === 'number' ? p['round'] as number : base.round,
+        maxRounds: typeof p['maxRounds'] === 'number' && (p['maxRounds'] as number) > 0 ? p['maxRounds'] as number : base.maxRounds,
+      };
+      break;
+    }
+    case 'review_config_updated':
+      v.review = p['review'] ? { state: view.review?.state ?? null, round: 0, maxRounds: 2, configured: true, reviewerBlocked: false } : null;
+      t.push({ kind: 'note', level: 'info', text: p['review'] ? 'review loop configured' : 'review loop switched off' });
+      break;
+    case 'review_attention':
+      v.review = { ...(view.review ?? { state: null, round: 0, maxRounds: 2, configured: true }), reviewerBlocked: true };
+      t.push({
+        kind: 'note', level: 'warn',
+        text: p['state'] === 'WAITING_INPUT'
+          ? `the reviewer (${p['reviewerName']}) is waiting for an approval — open it (reviewer chip in its widget / sidebar) and answer, or the review will not finish`
+          : `the reviewer (${p['reviewerName']}) crashed — the loop resumes it once, or Stop the loop`,
+      });
+      break;
+    case 'review_requested':
+      t.push({ kind: 'note', level: 'info', text: `review requested (round ${p['round']}, commit ${String(p['sha'] ?? '').slice(0, 8)})` });
+      break;
+    case 'review_completed':
+      if (view.review?.reviewerBlocked) v.review = { ...view.review, reviewerBlocked: false };
+      t.push({
+        kind: 'review', stage: String(p['stage'] ?? 'A'), round: Number(p['round'] ?? 0),
+        verdict: typeof p['verdict'] === 'string' ? p['verdict'] as string : null, summary: String(p['summary'] ?? ''),
+        findings: Array.isArray(p['findings']) ? p['findings'] as ReviewFinding[] : [],
+        reviewerId: typeof p['reviewerId'] === 'string' ? p['reviewerId'] as string : null,
+      });
+      break;
+    case 'review_held':
+      t.push({ kind: 'note', level: 'warn', text: `review round ${p['round']} is held — trim or edit the findings in the review panel, then send them to the agent` });
+      break;
+    case 'review_released':
+      t.push({ kind: 'note', level: 'info', text: `review round ${p['round']} released to the agent (${p['delivered']} finding(s))` });
+      break;
+    case 'review_pr_opened':
+      t.push({ kind: 'note', level: 'info', text: p['state'] ? `pull request ${String(p['state']).toLowerCase()}` : p['opened'] === false ? `review loop continues with the pull request ${p['url']}` : `pull request opened by the review loop: ${p['url']}` });
+      break;
+    case 'bot_review_triggered':
+      t.push({ kind: 'note', level: 'info', text: `asked the PR bot for a review${p['comment'] ? ` ("${p['comment']}")` : ''}` });
+      break;
+    case 'ci_failure_delivered':
+      t.push({ kind: 'note', level: 'warn', text: `failing CI sent to the agent (${String(p['sha'] ?? '').slice(0, 8)})` });
+      break;
     case 'aggregate_summary':
       v.aggregate = { tasks: view.aggregate?.tasks ?? [], summary: typeof p['summary'] === 'string' ? p['summary'] as string : null };
       t.push({ kind: 'note', level: 'info', text: 'cross-service summary recorded' });

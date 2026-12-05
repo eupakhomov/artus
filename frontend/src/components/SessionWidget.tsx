@@ -11,6 +11,7 @@ import { registerWidget, unregisterWidget } from '../hotkeys/widgetRegistry';
 import {
   ChildOf, Close, ContinuedFrom, DownloadIcon, Duplicate, EcosystemContext, GitPanelIcon,
   BackgroundTasks, ChangesIcon, HideFromDashboard, Diagram, ExtractSkill, InfoTag, Interrupt, LinkedTicket, LiveActivity, Maximize, Memory, MinimizeToDock, MoreActions, PullRequest, Restore, Resume, SystemSession,
+  ReviewLoop,
 } from '../icons';
 import Transcript from './Transcript';
 import CloseDialog from './CloseDialog';
@@ -18,6 +19,8 @@ import DuplicateDialog from './DuplicateDialog';
 import GitPanel from './GitPanel';
 import AggregateStrip from './AggregateStrip';
 import { isAggregatePlan } from '../permissions';
+import ReviewStrip from './ReviewStrip';
+import { reviewChip, REVIEW_FINISHED } from '../reviewModel';
 import { appendToComposer } from '../changes/selection';
 const ChangesPanel = lazy(() => import('./ChangesPanel'));
 const DiagramDialog = lazy(() => import('../diagram/DiagramDialog'));
@@ -101,6 +104,9 @@ export default function SessionWidget({
   const showMenu = menuAnchor !== null;
   const [showGit, setShowGit] = useState(false);
   const [showChanges, setShowChanges] = useState(false);
+  /** phase 28: the review loop's panel */
+  const [showReview, setShowReview] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState(false);
   const [showDiagram, setShowDiagram] = useState(false);
   const [diagramStale, setDiagramStale] = useState(false);
   const [changes, setChanges] = useState<ChangeList | null>(null);
@@ -146,6 +152,10 @@ export default function SessionWidget({
         prUrl: v.prUrl ?? d.session.prUrl,
         prCheckStatus: v.prCheckStatus ?? d.session.prCheckStatus,
         parentSessionId: d.session.parentSessionId,
+        reviewOf: d.session.reviewOf ?? null,
+        review: v.review ?? (d.session.reviewConfig || d.session.reviewState
+          ? { state: d.session.reviewState ?? null, round: 0, maxRounds: d.session.reviewConfig?.self?.maxRounds ?? 2, configured: !!d.session.reviewConfig, reviewerBlocked: false }
+          : null),
       }));
     }).catch(() => setEntity(null));
     const onEvent = (e: Envelope) => {
@@ -303,6 +313,14 @@ export default function SessionWidget({
   const isSystem = entity?.kind === 'system';
   // an aggregate has no checkout — nothing to diff (the endpoint would answer 409 on every poll)
   const isAggregate = entity?.sessionType === 'aggregate';
+  // phase 28: a standalone development session can run a review loop (a child's reviews belong to its coordinator)
+  const isLoopDeveloper = entity?.sessionType === 'development' && !entity.reviewOf && !entity.parentSessionId && entity.kind !== 'system';
+  const loopChip = reviewChip(view?.review?.state, view?.review?.round ?? 0, view?.review?.maxRounds ?? 2, !!view?.review?.configured, !!view?.review?.reviewerBlocked);
+  const loopState = view?.review?.state ?? null;
+  const loopActive = loopState !== null && !REVIEW_FINISHED.has(loopState);
+  useEffect(() => {
+    if (loopState === 'awaiting_user') setShowReview(true);
+  }, [loopState]);
   const settled = state === 'IDLE' || state === 'PARKED' || state === 'WAITING_INPUT';
   useEffect(() => {
     if (isSystem || isAggregate || !entity || !settled) return;
@@ -382,8 +400,12 @@ export default function SessionWidget({
             {entity?.sessionType === 'aggregate' && (
               <span className="chip" title="aggregate session — plans and coordinates child sessions across services; it has no code or branch of its own">aggregate</span>
             )}
-            {entity?.sessionType === 'review' && (
+            {entity?.sessionType === 'review' && !entity.reviewOf && (
               <span className="chip" title="review session — commit/push disabled">review</span>
+            )}
+            {entity?.reviewOf && (
+              <span className="chip clickable" title="reviewer in a review loop — click to open the session it reviews"
+                    onMouseDown={(e) => e.stopPropagation()} onClick={() => onOpenSession(entity.reviewOf!)}><ReviewLoop />reviewer</span>
             )}
             {(view.model ?? entity?.model) && (canCycleModel ? (
               <select
@@ -459,6 +481,14 @@ export default function SessionWidget({
               onOpen={(id) => { setChildrenAnchor(null); onOpenSession(id); }}
               onClose={() => setChildrenAnchor(null)}
             />
+          )}
+          {isLoopDeveloper && loopChip && (
+            <span
+              className={`chip clickable rv-${loopChip.tone}${loopChip.tone === 'active' ? ' pulse' : ''}`}
+              title={`${loopChip.title} — click for the rounds`}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => setShowReview((v) => !v)}
+            ><ReviewLoop />{loopChip.label}</span>
           )}
           {view.prUrl && (
             <a
@@ -616,6 +646,34 @@ export default function SessionWidget({
                   },
                 },
               ] : []),
+              ...(isLoopDeveloper ? [
+                {
+                  icon: <ReviewLoop />,
+                  label: reviewBusy ? 'Starting review…' : 'Request review now',
+                  title: 'start a review round of the committed work now, even if no review loop is configured (uses the Settings → Review defaults)',
+                  disabled: reviewBusy || (loopActive && loopState !== 'self_fixing' && loopState !== 'awaiting_user'),
+                  onClick: () => {
+                    setActionError('');
+                    setReviewBusy(true);
+                    setShowReview(true);
+                    api.reviewStart(sessionId)
+                      .catch((e) => setActionError(e instanceof ApiError ? e.message : String(e)))
+                      .finally(() => setReviewBusy(false));
+                  },
+                },
+                ...(loopState === 'self_fixing' || loopState === 'awaiting_user' ? [{
+                  icon: <ReviewLoop />,
+                  label: 'Continue review loop',
+                  title: 'call request_review on the agent\'s behalf (the worktree must be committed)',
+                  onClick: () => { setActionError(''); api.reviewContinue(sessionId).catch((e) => setActionError(e instanceof ApiError ? e.message : String(e))); },
+                }] : []),
+                ...(loopActive ? [{
+                  icon: <Interrupt />,
+                  label: 'Stop review loop',
+                  title: 'stop the loop and close its reviewer session',
+                  onClick: () => { setActionError(''); api.reviewStop(sessionId).catch((e) => setActionError(e instanceof ApiError ? e.message : String(e))); },
+                }] : []),
+              ] : []),
               { icon: <DownloadIcon />, label: 'Download transcript', title: 'Markdown', onClick: () => void downloadTranscript() },
             ]}
           />
@@ -643,6 +701,12 @@ export default function SessionWidget({
             onPrCreated={(url) => seed(sessionId, (v) => ({ ...v, prUrl: url, prCheckStatus: 'PENDING' }))}
           />
         )}
+        {isLoopDeveloper && showReview && <ReviewStrip
+          sessionId={sessionId}
+          summary={view.review}
+          onOpenFile={() => setShowChanges(true)}
+          onClose={() => setShowReview(false)}
+        />}
         {entity?.sessionType === 'aggregate' && <AggregateStrip
           sessionId={sessionId}
           aggregate={view.aggregate}

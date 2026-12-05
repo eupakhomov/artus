@@ -602,6 +602,64 @@ deadline) or streamable HTTP (body read as lines and dropped at the matching `id
 open can't hang the thread). Built-in tool toggles are UI-only (`frontend/src/toolsModel.ts`): they send the
 remaining `DEFAULT_DISALLOWED_TOOLS` as `disallowedTools`, forced when a template defines its own list.
 
+## 3n. Review loops (Phase 28, track R)
+
+Full design, decisions and the live-run log: `docs/plan/phase-28-review-loops-and-ticket-board.md`. Operator view: CLAUDE.md "Review loops".
+
+**Model.** `session.review_config` (the `review` block, `ReviewConfig` normalises it), `session.review_of` (a reviewer → its developer),
+`session.review_state` (the loop on the developer) and `review_round` (V28; stage `A` reviewer rounds, `B` bot rounds — which may also carry
+CI findings —, `C` CI-only rounds; `findings`/`held_findings` jsonb, the developer's `answer`). No separate table for the loop itself: the
+state machine is `review_state` plus the latest rounds.
+
+```
+self_queued ─► self_reviewing ─► self_fixing ─┐ request_review: new SHA → self_queued … ; cap / approve / nothing new ↓
+        ▲ (waits for a slot)        │ (pauseBeforeFix → awaiting_user, released from the dashboard)
+                              opening_pr (openPr=auto) / waiting_for_pr (manual)
+                                         ▼ (PR exists)
+              bot_waiting ◄──► bot_fixing        done   (bot finished AND CI green, or the PR merged/closed)
+   any state → awaiting_user (PR step failed, bot timeout, CI cap, held round) | stopped | failed
+```
+
+**Components** (`session/`: `ReviewLoopService`, `ReviewLoopMcpTools`, `ReviewPrService`, `Untrusted`; `review/`: `ReviewConfig`,
+`ReviewSettingsService`, `ReviewRoundRepository`, `BotProfile`, `BotReviewDetector`, `FindingsStrategies`, `BotTemplate`; REST in `web/ReviewLoopController`
+and `ReviewSettingsController`). All mutation of one loop runs under that loop's lock; the slow parts (`gh`, push, draft turn) run outside it and apply
+their result only if the loop is still waiting for it. Event listeners (`TurnSettled`, `SessionClosed`) hand off to a virtual thread first — they are
+invoked under a session lock and would deadlock against the loop lock.
+
+**Why these choices.**
+- *Detached checkout of the local HEAD SHA* — reviewers see exactly what is committed (the tool refuses a dirty tree), need no push and work for
+  Docker developers; worktrees of one repo share `.git`, so a reviewer cannot disturb the branch.
+- *`review_of`, not `parent_session_id`* — keeps depth-1 orchestration and the child cap untouched; budget (`budgetOwner`/`spentUnder`), history,
+  quick-session seeding and the sidebar learn the link explicitly.
+- *Tools answered by the backend* (`autoApproveLoopTool`, exactly `mcp__memory__request_review|submit_review`, only for sessions that are part of a
+  loop) because Codex rejects `allowedTools`; Claude also lists them. Nothing else is ever auto-approved.
+- *Park on wait* (`SessionService.parkIfIdle`, no hide-on-park) — `SessionState.LIVE` includes `IDLE`, so waiting developers would otherwise hold all
+  `ARTUS_MAX_SESSIONS` slots for the idle timeout while their reviewers queue.
+- *Untrusted wrapping* (`Untrusted.wrap`, generalised from the aggregate's child reports) for everything a reviewer, bot or CI wrote; mentions
+  are defanged wherever text can reach GitHub.
+- *Strategies, not flags, for bots* — see below. The detector is pure: logins, activity after the round started (an *edited* comment counts and
+  restarts the quiet period), done signal, `cleanPattern`, timeout. Round 1 starts at the PR's `created_at` so an `on_open` bot that answers early is
+  not missed; later rounds start 5 s before the push (clock skew).
+- *Restart safety* — rounds are rows; the tick (`self_queued` → start the reviewer, `self_reviewing` → resume a crashed reviewer, `opening_pr` →
+  retry, `bot_waiting` → poll); the CI grace period is derived from the persisted rounds, not memory.
+
+**Bot output** is read by `FindingsStrategy` (`all`, `inline`, `inline+sections`, `sections`; parameters `titlePattern`, `ignoreBodyPattern`). The
+default profile was written from the recorded output of a real bot (getmoss/customer-activity#6383): reviews on open, re-runs on a `/review`
+comment; a PR review with only a marker body, one inline comment per finding, one sticky summary comment edited in place whose
+"(not posted inline)" `<details>` block holds the findings it could not anchor to a line, and — when a round has nothing to report — **no review
+at all**, only "moss-review: no open findings" in that summary (`cleanPattern`). Add another bot by looking at one of its PRs first.
+
+**Security posture.** (1) With `openPr: auto` Artus pushes, opens the PR and posts the trigger comment as the user without a prompt — the stored config
+is the approval; guard rails in CLAUDE.md. (2) A Claude reviewer's pre-approved Bash is read-only by allow-list *plus deny rules for flags that prefix
+rules accept* (`--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`; verified with the claude CLI). Residual: plain `git diff/log/show` honour a
+`diff.external`/textconv driver from the repo's git config, which a host (non-Docker) developer session could have written — Docker mounts it
+read-only; the stricter option (a backend-computed diff file instead of git access) is on the Track X list. (3) A reviewer asking for an
+approval for anything else (e.g. running tests) prompts the user; the developer's chip says "reviewer needs you".
+
+**Known gaps.** CI log text for runs whose logs `gh run view --log-failed` cannot fetch (the finding then has only the check links); budget
+exhaustion holds messages (the queue) but does not move the loop to `awaiting_user` with a budget note; `rest.demo.ts` has none of this (501);
+multi-service snapshots, aggregate/7.4 integration reviews (Track X) and the ticket board (Track T) are not built.
+
 ## 4. Backlog implementation sketches (remaining: 5.4, 5.6–5.8, 5.10–5.11)
 
 ### 5.4 Templates v2 — remaining gap

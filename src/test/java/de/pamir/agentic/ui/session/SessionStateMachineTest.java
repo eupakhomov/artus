@@ -1094,6 +1094,81 @@ class SessionStateMachineTest {
 		assertThat(sessionService.pendingPermissions().peek(s.id(), "p1").get().toolName()).isEqualTo("Bash");
 	}
 
+	// ------------------------------------------------------------------ phase 28: the review loop's own tools
+
+	private void toolRequest(SessionEntity s, String tool, String requestId) {
+		sessionService.onSidecarEvent(s.id(), mapper.readTree("{\"type\":\"permission_request\",\"requestId\":\"" + requestId
+				+ "\",\"toolName\":\"" + tool + "\",\"input\":{}}"));
+	}
+
+	private SessionEntity loopSession(boolean reviewer) {
+		SessionEntity base = session(SessionState.RUNNING);
+		SessionEntity s = reviewer ? base.toBuilder().reviewOf(UUID.randomUUID()).build()
+				: base.toBuilder().reviewConfig(mapper.readTree("{\"self\":{\"enabled\":true}}")).build();
+		sessions.seed(s);
+		sidecars.spawn(s, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		return s;
+	}
+
+	@Test
+	void theLoopsOwnToolsAreAnsweredByTheBackendForADeveloperAndItsReviewerWithNoPrompt() {
+		SessionEntity dev = loopSession(false);
+		toolRequest(dev, "mcp__memory__request_review", "r1");
+		assertThat(sessions.get(dev.id()).state()).isEqualTo(SessionState.RUNNING);
+		assertThat(sessionService.pendingPermissions().peek(dev.id(), "r1")).isEmpty();
+		assertThat(sidecars.sentTo(dev.id())).anyMatch(l -> l.contains("permission_response") && l.contains("\"allow\"") && !l.contains("source"));
+
+		SessionEntity reviewer = loopSession(true);
+		toolRequest(reviewer, "mcp__memory__submit_review", "r2");
+		assertThat(sessions.get(reviewer.id()).state()).isEqualTo(SessionState.RUNNING);
+		assertThat(sidecars.sentTo(reviewer.id())).anyMatch(l -> l.contains("permission_response") && l.contains("\"allow\""));
+	}
+
+	@Test
+	void nothingElseIsAutoApprovedAndASessionOutsideALoopStillGetsThePrompt() {
+		SessionEntity dev = loopSession(false);
+		toolRequest(dev, "mcp__memory__spawn_child_session", "r1");
+		toolRequest(dev, "Bash", "r2");
+		assertThat(sessions.get(dev.id()).state()).isEqualTo(SessionState.WAITING_INPUT);
+		assertThat(sessionService.pendingPermissions().peek(dev.id(), "r1")).isPresent();
+
+		SessionEntity plain = runningWithSidecar();
+		toolRequest(plain, "mcp__memory__request_review", "r3");
+		assertThat(sessions.get(plain.id()).state()).isEqualTo(SessionState.WAITING_INPUT);
+	}
+
+	@Test
+	void aReviewersCostCountsAgainstItsDevelopersBudget() {
+		SessionEntity dev = session(SessionState.IDLE).toBuilder().costBudgetUsd(new BigDecimal("2.00")).build();
+		sessions.seed(dev);
+		sidecars.spawn(dev, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		SessionEntity reviewer = session(SessionState.IDLE).toBuilder().reviewOf(dev.id()).build();
+		sessions.seed(reviewer);
+		journal.setCostToDate(dev.id(), new BigDecimal("0.50"));
+		journal.setCostToDate(reviewer.id(), new BigDecimal("1.75"));
+
+		assertThatThrownBy(() -> sessionService.sendUserMessage(dev.id(), "more")).hasMessageContaining("budget exhausted");
+	}
+
+	@Test
+	void aReviewerWaitingForAnApprovalTellsItsDeveloperOncePerStall() {
+		SessionEntity dev = session(SessionState.PARKED);
+		SessionEntity reviewer = session(SessionState.RUNNING).toBuilder().reviewOf(dev.id()).name("review: x").build();
+		sessions.seed(reviewer);
+		sidecars.spawn(reviewer, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+
+		permissionRequest(reviewer, "p1");
+		permissionRequest(reviewer, "p2"); // a second prompt in the same stall is not a second note
+
+		assertThat(journal.countEventType(dev.id(), "review_attention")).isEqualTo(1);
+	}
+
 	@Test
 	void theFirstDecisionWinsAndTheSecondIsToldItIsTooLate() {
 		SessionEntity s = runningWithSidecar();

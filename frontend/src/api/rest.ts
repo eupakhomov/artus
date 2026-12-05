@@ -1,4 +1,4 @@
-import type { Envelope, AssetKind, AuthStatus, ChangeList, ChangedFileView, DiagramStatus, DiagramType, ChildCloseResult, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ScanResult, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
+import type { Envelope, AssetKind, AuthStatus, ChangeList, ChangedFileView, DiagramStatus, DiagramType, ChildCloseResult, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ReviewConfigBlock, ReviewFinding, ReviewLoopView, ReviewSettings, ScanResult, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
 
 let authToken: string | null = localStorage.getItem('artus.token');
 
@@ -113,6 +113,21 @@ export const api = {
     request<{ key: string; state: string }>('POST', `/api/sessions/${sessionId}/tasks/${encodeURIComponent(key)}/versions`, { versions }),
   orchestrationSettings: () => request<{ maxChildren: number }>('GET', '/api/orchestration/settings'),
   saveOrchestrationSettings: (body: { maxChildren: number }) => request<{ maxChildren: number }>('PUT', '/api/orchestration/settings', body),
+  /** phase 28: a development session's review loop; `review: null` switches the loop off (only before its first round) */
+  setReviewConfig: (id: string, review: ReviewConfigBlock | Record<string, unknown> | null) =>
+    request<SessionEntity>('PATCH', `/api/sessions/${id}`, { review }),
+  reviewLoop: (id: string) => request<ReviewLoopView>('GET', `/api/sessions/${id}/review`),
+  reviewStart: (id: string) => request<ReviewLoopView>('POST', `/api/sessions/${id}/review/start`),
+  reviewContinue: (id: string) => request<ReviewLoopView>('POST', `/api/sessions/${id}/review/continue`),
+  reviewRetry: (id: string) => request<ReviewLoopView>('POST', `/api/sessions/${id}/review/retry`),
+  reviewStop: (id: string) => request<null>('POST', `/api/sessions/${id}/review/stop`),
+  /** releases a held round; `findings` = the trimmed/edited subset, omitted = all of them; an empty list skips the round */
+  reviewRelease: (id: string, round: number, findings?: ReviewFinding[]) =>
+    request<ReviewLoopView>('POST', `/api/sessions/${id}/review/rounds/${round}/release`, findings ? { findings } : {}),
+  reviewSettings: () => request<ReviewSettings>('GET', '/api/review/settings'),
+  /** only the fields present change */
+  saveReviewSettings: (patch: { defaults?: Partial<ReviewConfigBlock>; botProfiles?: unknown[] }) =>
+    request<ReviewSettings>('PATCH', '/api/review/settings', patch),
   dockerSettings: () => request<DockerSettings>('GET', '/api/docker/settings'),
   /** partial: only the fields present change */
   saveDockerSettings: (patch: Partial<DockerSettings>) => request<DockerSettings>('PUT', '/api/docker/settings', patch),

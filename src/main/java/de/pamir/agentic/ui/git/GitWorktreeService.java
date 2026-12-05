@@ -88,6 +88,20 @@ public class GitWorktreeService {
 		}
 	}
 
+	/**
+	 * Phase 28: a detached checkout of an exact commit that already exists in {@code repo}'s object store — a review loop's
+	 * reviewer looks at the developer's local, possibly unpushed HEAD. No fetch: worktrees of one repo share {@code .git}.
+	 */
+	public void createSnapshotWorktree(Path repo, Path worktreePath, String sha) {
+		if (sha == null || !sha.matches("[0-9a-f]{7,64}")) {
+			throw new GitException("invalid commit id: " + sha);
+		}
+		var created = git.run(repo, "worktree", "add", "--detach", "--", worktreePath.toString(), sha);
+		if (!created.ok()) {
+			throw new GitException("snapshot worktree add failed: " + created.stderr());
+		}
+	}
+
 	private static final java.util.regex.Pattern SAFE_BRANCH_NAME = java.util.regex.Pattern.compile("[A-Za-z0-9._/-]+");
 
 	/**

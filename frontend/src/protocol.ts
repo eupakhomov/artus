@@ -152,6 +152,93 @@ export interface SessionEntity {
   contextWindow: number | null;
   /** phase 26: tool-catalog names picked at creation (absent in demo fixtures) */
   tools?: string[];
+  /** phase 28: the session's `review` config block (null/absent = no review loop) */
+  reviewConfig?: ReviewConfigBlock | null;
+  /** phase 28: set on a loop's reviewer session — the developer session it reviews */
+  reviewOf?: string | null;
+  /** phase 28: the loop's state on a developer session (see {@link ReviewLoopState}) */
+  reviewState?: string | null;
+}
+
+// --- phase 28 track R: review loops (docs/plan/phase-28-review-loops-and-ticket-board.md) ---
+
+/** The `review` config block as stored on a session / template (normalised by the backend). */
+export interface ReviewConfigBlock {
+  self: { enabled: boolean; provider?: string; model?: string; effort?: string; permissionMode?: string; templateId?: string; maxRounds: number };
+  openPr: 'auto' | 'manual';
+  bot: { enabled: boolean; profile?: string; maxRounds: number };
+  ci: { fix: boolean; maxRounds: number };
+  pauseBeforeFix: boolean;
+}
+
+export type ReviewFindingSeverity = 'blocker' | 'major' | 'minor' | 'nit' | 'unknown';
+
+export interface ReviewFinding {
+  id: string;
+  severity: ReviewFindingSeverity;
+  path?: string;
+  line?: number;
+  body: string;
+  /** stage B only: who wrote it */
+  source?: 'bot' | 'ci';
+}
+
+/** One row of `GET /api/sessions/{id}/review`. */
+export interface ReviewRoundView {
+  stage: 'A' | 'B' | 'C';
+  round: number;
+  state: string;
+  sha: string | null;
+  verdict: string | null;
+  summary: string | null;
+  answer: string | null;
+  reviewerId: string | null;
+  findings: ReviewFinding[] | null;
+  heldFindings: ReviewFinding[] | null;
+}
+
+export interface ReviewLoopView {
+  state: string | null;
+  config: ReviewConfigBlock | null;
+  rounds: ReviewRoundView[];
+}
+
+export interface BotProfile {
+  name: string;
+  logins: string[];
+  firstRound: 'on_open' | 'on_push' | 'comment';
+  rerun: 'on_push' | 'comment' | 'none';
+  triggerComment: string | null;
+  doneSignal: 'review' | 'check_run';
+  checkRunName: string | null;
+  quietSeconds: number;
+  timeoutMinutes: number;
+  cleanPattern: string | null;
+  findingsStrategy: string;
+  findingsParams: Record<string, string>;
+}
+
+export interface FindingsStrategyInfo {
+  id: string;
+  label: string;
+  description: string;
+  params: { name: string; description: string; required: boolean }[];
+}
+
+export interface BotTemplate {
+  id: string;
+  label: string;
+  description: string;
+  profile: BotProfile;
+}
+
+/** `GET /api/review/settings` */
+export interface ReviewSettings {
+  /** the create dialog's seed; `{}` = everything off */
+  defaults: Partial<ReviewConfigBlock>;
+  botProfiles: BotProfile[];
+  templates: BotTemplate[];
+  strategies: FindingsStrategyInfo[];
 }
 
 /** Mirrors docs/PROTOCOL.md `context_usage.breakdown` (Claude only; absent for other providers). */

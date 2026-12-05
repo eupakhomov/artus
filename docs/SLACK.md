@@ -321,6 +321,11 @@ for some starts, use a template that sets `permissionMode` (`dev-with`, `review-
   **blocked or failed** posts a message; starts and completions stay on the dashboard's plan strip. The aggregate's
   cross-service summary is posted when it is recorded. Everything a child wrote (reports, summaries) is untrusted: it is
   masked, truncated and escaped, so it can neither mention anyone nor inject a link.
+- **Review loops** (phase 28, a session with a `review` block). The developer's thread gets one short line per step — the self-review round
+  (verdict + number of findings), the PR the loop opened, a PR-bot review received (comments sent to the agent), failing CI sent to the agent, a
+  round that is **held** (`pauseBeforeFix`) and a reviewer that is **waiting for an approval** — and never the findings themselves: they are
+  written by another model or a bot, and the dashboard is where they are read, trimmed and released (releasing a held round is dashboard-only).
+  The loop's reviewer session posts nothing of its own.
 - **Reconnects.** Slack recycles Socket Mode connections every few hours; the client reconnects on
   its own and drops duplicates. If the machine sleeps or the network drops, events sent meanwhile
   are **not replayed**; the parent message's **Status** button is the recovery path (a private reply

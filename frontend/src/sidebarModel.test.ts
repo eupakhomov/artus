@@ -26,6 +26,16 @@ describe('buildSidebarModel', () => {
     expect(m.order).toEqual(['b', 'a', 'c']);
   });
 
+  it('nests a loop reviewer under the developer it reviews (phase 28)', () => {
+    view('dev', { servicePath: '/p/api' });
+    view('rv', { servicePath: '/p/api', reviewOf: 'dev' });
+    const m = buildSidebarModel(['dev', 'rv'], views(), [], NONE);
+    expect(m.groups[0]!.rows).toEqual([{ id: 'dev', depth: 0, minimized: false }, { id: 'rv', depth: 1, minimized: false }]);
+    // a reviewer whose developer is closed stands on its own
+    const alone = buildSidebarModel(['rv'], views(), [], NONE);
+    expect(alone.groups[0]!.rows).toEqual([{ id: 'rv', depth: 0, minimized: false }]);
+  });
+
   it('nests a child under its open parent, even across services', () => {
     view('p', { servicePath: '/p/api' });
     view('c', { servicePath: '/p/web', parentSessionId: 'p' });

@@ -1,5 +1,6 @@
 package de.pamir.agentic.ui.session;
 
+import de.pamir.agentic.ui.review.ReviewRoundRepository;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -84,6 +85,14 @@ public class SessionService {
 	/** Per child: the state its parent was last told about ({@code child_attention}), until the child's turn settles (phase 25). */
 	private final Map<UUID, SessionState> childAttentionNoted = new ConcurrentHashMap<>();
 
+	/** Phase 28; setter-injected so the many test constructions of this service stay unchanged. */
+	private ReviewRoundRepository reviewRounds;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setReviewRounds(ReviewRoundRepository reviewRounds) {
+		this.reviewRounds = reviewRounds;
+	}
+
 	public SessionService(AppProperties props, SettingsService settings, SessionRepository sessions,
 						  GitWorktreeService worktrees, GitCommandRunner git,
 						  AssetProvisioningService assets, SidecarManager sidecars, EventJournal journal,
@@ -124,24 +133,24 @@ public class SessionService {
 	public record CreateOptions(String name, String branch, String baseBranch, String repoPath, UUID templateId,
 								JsonNode overrides, Map<String, String> kickoffValues, boolean syncBaseBranch,
 								UUID continuedFromId, UUID parentSessionId, String servicePath, String sessionType,
-								String prUrl) {
+								String prUrl, UUID reviewOf, String snapshotSha) {
 
 		public CreateOptions(String name, String branch, String baseBranch, String repoPath, UUID templateId,
 							  JsonNode overrides, Map<String, String> kickoffValues, boolean syncBaseBranch) {
 			this(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues, syncBaseBranch, null, null,
-					null, null, null);
+					null, null, null, null, null);
 		}
 
 		/** With an explicit continuation provenance link (7.3's "continue from" picker). */
 		public CreateOptions withContinuedFrom(UUID continuedFromId) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
 		}
 
 		/** With an explicit parent link (7.4's spawn_child_session tool). */
 		public CreateOptions withParent(UUID parentSessionId) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
 		}
 
 		/**
@@ -151,7 +160,7 @@ public class SessionService {
 		 */
 		public CreateOptions withServicePath(String servicePath) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
 		}
 
 		/**
@@ -162,7 +171,7 @@ public class SessionService {
 		 */
 		public CreateOptions withSessionType(String sessionType) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
 		}
 
 		/**
@@ -170,9 +179,14 @@ public class SessionService {
 		 * {@code baseBranch} are still derived by the caller (dialog) from the picked PR's head/base;
 		 * this is only the URL to record once the review worktree exists.
 		 */
+		public CreateOptions withReviewOf(UUID developerId, String snapshotSha) {
+			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, developerId, snapshotSha);
+		}
+
 		public CreateOptions withPrUrl(String prUrl) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
 		}
 	}
 
@@ -199,6 +213,9 @@ public class SessionService {
 				} catch (IOException e) {
 					throw new IllegalStateException("cannot create the aggregate's scratch dir " + worktree + ": " + e.getMessage(), e);
 				}
+			} else if (entity.reviewOf() != null) {
+				// phase 28: a loop reviewer — a detached checkout of the developer's exact committed HEAD (local ref, no fetch)
+				worktrees.createSnapshotWorktree(Path.of(entity.repoPath()), worktree, options.snapshotSha());
 			} else if ("review".equals(entity.sessionType())) {
 				// proposal 5: a detached checkout of the reviewed branch's tip — sidesteps "already
 				// checked out elsewhere" (the likely reviewer scenario: a live dev session owns the
@@ -294,6 +311,31 @@ public class SessionService {
 				throw new IllegalStateException("session is " + state + " and does not accept messages");
 			}
 		}
+	}
+
+	/**
+	 * Phase 28: replace a development session's {@code review} block. Only before the loop has a round — after that the
+	 * block is what the running loop was approved with. {@code null} switches the loop off.
+	 */
+	public SessionEntity updateReviewConfig(UUID id, JsonNode review) {
+		SessionEntity session = sessions.get(id);
+		if (!SessionEntity.SESSION_TYPE_DEVELOPMENT.equals(session.sessionType()) || session.reviewOf() != null) {
+			throw new IllegalArgumentException("only a development session has a review loop");
+		}
+		if (reviewRounds.anyRound(id)) {
+			throw new IllegalStateException("the review loop has already started — its configuration is fixed");
+		}
+		JsonNode normalized = configFactory.validateReviewUpdate(session, review);
+		sessions.updateReviewConfig(id, normalized);
+		record(id, "review_config_updated", mapper.createObjectNode().set("review", normalized == null ? mapper.nullNode() : normalized));
+		return sessions.get(id);
+	}
+
+	/** For the loop's own "Request review now": stores a block that was already validated by the settings service. */
+	void updateReviewConfigUnchecked(UUID id, JsonNode review) {
+		JsonNode normalized = configFactory.validateReviewUpdate(sessions.get(id), review);
+		sessions.updateReviewConfig(id, normalized);
+		record(id, "review_config_updated", mapper.createObjectNode().set("review", normalized == null ? mapper.nullNode() : normalized));
 	}
 
 	public void updateCostBudget(UUID id, BigDecimal budget) {
@@ -423,6 +465,32 @@ public class SessionService {
 		}
 	}
 
+	/** The review loop's own tools: answered by the backend (phase 28 proposal 10a) — Codex has no allowedTools to pre-approve them. */
+	static final java.util.Set<String> LOOP_TOOLS = java.util.Set.of("mcp__memory__request_review", "mcp__memory__submit_review");
+
+	/**
+	 * Allows exactly the loop's own tools for a session that is part of a loop (a developer with a {@code review} config, or
+	 * a loop reviewer); nothing else is ever auto-approved. Journaled like any decision, marked {@code source: "auto"}.
+	 *
+	 * @return true when the request was answered here
+	 */
+	private boolean autoApproveLoopTool(UUID id, JsonNode event) {
+		if (!LOOP_TOOLS.contains(event.path("toolName").asText(""))) {
+			return false;
+		}
+		SessionEntity session = sessions.find(id).orElse(null);
+		if (session == null || (session.reviewOf() == null && session.reviewConfig() == null)) {
+			return false;
+		}
+		try {
+			return respondPermissionIfPending(id, mapper.createObjectNode().put("type", "permission_response")
+					.put("requestId", event.path("requestId").asText("")).put("behavior", "allow").put("source", "auto"));
+		} catch (RuntimeException e) {
+			log.warn("session {}: could not auto-approve {}: {}", id, event.path("toolName").asText(), e.getMessage());
+			return false;
+		}
+	}
+
 	/** Journals who asked for something done from outside the dashboard (Slack): an audit trail, not a state change. */
 	public void recordExternalInput(UUID id, ObjectNode payload) {
 		record(id, "slack_input", payload);
@@ -548,6 +616,7 @@ public class SessionService {
 			transition(id, SessionState.CLOSED);
 			releaseSessionState(id);
 			publishChildEnded(session, "closed");
+			events.publishEvent(new SessionClosed(id, session.reviewOf()));
 			if (session.reflectionEnabled()) {
 				events.publishEvent(new ReflectionRequested(id));
 			}
@@ -663,7 +732,11 @@ public class SessionService {
 					}
 				}
 			}
-			case "permission_request" -> transition(id, SessionState.WAITING_INPUT);
+			case "permission_request" -> {
+				if (!autoApproveLoopTool(id, event)) {
+					transition(id, SessionState.WAITING_INPUT);
+				}
+			}
 			case "permission_mode_changed" -> sessions.updatePermissionMode(id, event.path("mode").asText());
 			case "models_available" -> ModelCatalog.updateLive(sessions.get(id).provider(),
 					java.util.stream.StreamSupport.stream(event.path("models").spliterator(), false)
@@ -781,6 +854,9 @@ public class SessionService {
 			}
 			return; // queued messages stay queued until the budget is raised
 		}
+		if (!quiet && sessions.peekQueue(id).isEmpty()) {
+			events.publishEvent(new TurnSettled(id)); // phase 28: the review loop chases / parks its sessions on this
+		}
 		if (session.parentSessionId() != null && !quiet && sessions.peekQueue(id).isEmpty()) {
 			// phase 27 track B: a child whose turn ended with nothing queued — did it report? (Not after a Stop or a
 			// compaction: the user stopped it on purpose, and a compaction is not the child's work ending.)
@@ -867,6 +943,10 @@ public class SessionService {
 	 * children carry no budget of their own and are stopped by their aggregate's. Everyone else owns their budget.
 	 */
 	private SessionEntity budgetOwner(SessionEntity session) {
+		if (session.reviewOf() != null) {
+			// phase 28 decision 15: a loop's reviewer is paid from its developer's budget
+			return sessions.find(session.reviewOf()).orElse(session);
+		}
 		if (session.parentSessionId() == null) {
 			return session;
 		}
@@ -879,6 +959,9 @@ public class SessionService {
 			for (SessionEntity child : sessions.findByParent(owner.id())) {
 				spent = spent.add(journal.costToDate(child.id()));
 			}
+		}
+		for (SessionEntity reviewer : sessions.findReviewersOf(owner.id())) {
+			spent = spent.add(journal.costToDate(reviewer.id()));
 		}
 		return spent;
 	}
@@ -977,6 +1060,15 @@ public class SessionService {
 	 */
 	private void noteChildAttention(UUID childId, SessionState state) {
 		SessionEntity child = sessions.find(childId).orElse(null);
+		if (child != null && child.reviewOf() != null) {
+			// phase 28 (found live): a loop reviewer asking for an approval (e.g. to run the tests) stalls the whole loop and
+			// looks like "reviewing" forever — tell its developer, once per stall
+			if (childAttentionNoted.put(childId, state) != state) {
+				record(child.reviewOf(), "review_attention", mapper.createObjectNode()
+						.put("reviewerId", childId.toString()).put("reviewerName", child.name()).put("state", state.name()));
+			}
+			return;
+		}
 		if (child == null || child.parentSessionId() == null
 				// once reported, the parent no longer waits on it — the human is now driving the child
 				|| journal.hasEventType(childId, "child_reported")
@@ -1062,7 +1154,7 @@ public class SessionService {
 	 */
 	public JsonNode lastSessionConfig() {
 		return sessions.findAll().stream()
-				.filter(s -> !"system".equals(s.kind()))
+				.filter(s -> !"system".equals(s.kind()) && s.reviewOf() == null) // a loop's reviewer never seeds a quick session
 				.findFirst()
 				.<JsonNode>map(configFactory::configOverridesFrom)
 				.orElseGet(mapper::createObjectNode);
@@ -1176,6 +1268,23 @@ public class SessionService {
 	// ------------------------------------------------------------------ parking
 
 	/** Package-private: also called by {@link SystemSessionService#getOrCreateSystemSession}. */
+	/**
+	 * Phase 28 decision 13: a session waiting on a review gives its slot back at once instead of idling for the park timeout.
+	 * No-op unless it is IDLE with a live sidecar, nothing queued and no background work.
+	 */
+	void parkIfIdle(UUID id) {
+		synchronized (lock(id)) {
+			SessionEntity session = sessions.find(id).orElse(null);
+			if (session == null || session.state() != SessionState.IDLE || !sidecars.hasLiveHandle(id)
+					|| hasBackgroundTasks(id) || !sessions.queued(id).isEmpty()) {
+				return;
+			}
+			log.info("parking session {} while it waits for a review", id);
+			transition(id, SessionState.PARKED);
+			sidecars.terminate(id); // no onParked(): the loop's own parking must not hide the session (the user's hide-on-park is for idleness)
+		}
+	}
+
 	void wake(SessionEntity session) {
 		log.info("waking parked session {}", session.id());
 		transition(session.id(), SessionState.STARTING);

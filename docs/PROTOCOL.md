@@ -324,6 +324,18 @@ approval round-trip. Full mapping tables and rationale:
   replacement's key or null — and the publish-chain states; the only waiting→running trigger is the backend scheduler) and `aggregate_summary {summary, tasks[]}`
   from `record_summary` (latest wins). The aggregate is woken with a `user_message` only when a task is blocked/failed or
   every task is done — never for a routine `done`.
+  Phase 28 track R (review loops; `docs/plan/phase-28-review-loops-and-ticket-board.md`), journaled on the **developer** session
+  (`review_completed` also on its reviewer): `review_config_updated {review}` (`null` = loop off),
+  `review_loop_changed {state, stage, round, maxRounds}` (`state` ∈ `self_queued|self_reviewing|self_fixing|opening_pr|waiting_for_pr|bot_waiting|bot_fixing|awaiting_user|done|stopped|failed`; a `maxRounds` of 0 means "unchanged"),
+  `review_requested {stage, round, sha, notes}`, `review_completed {stage, round, verdict?, summary, findings[{id, severity, path?, line?, body, source?, head?}], reviewerId?}`
+  (`stage` `A` = the reviewer session — `verdict` `approve|changes_requested`; `B` = the PR bot, no verdict, `source: bot|ci`; a CI-only round
+  is stored as stage `C` and announced by `ci_failure_delivered`), `review_held {stage, round}` / `review_released {stage, round, delivered}`
+  (`review.pauseBeforeFix`), `review_pr_opened {url, opened}` (`opened:false` = an existing PR was adopted; `state` = `MERGED|CLOSED` when the
+  loop ended because of it), `bot_review_triggered {comment?}`, `ci_failure_delivered {round, sha}` and `review_attention {reviewerId,
+  reviewerName, state}` (the reviewer is `WAITING_INPUT`/`CRASHED`). Review rounds are `review_round` rows (V28), read through
+  `GET /api/sessions/{id}/review` → `{state, config, rounds[{stage, round, state, sha, verdict, summary, answer, reviewerId, findings, heldFindings}]}`.
+  Finding ids: `R<round>-<n>` (reviewer), `gh-<comment id>` / `review-<id>` / `comment-<id>` / `summary-<comment id>-<n>` (bot), `ci-<n>` (CI).
+  The messages the agent receives wrap everything a reviewer/bot/CI wrote in `<<<review-findings|bot-review|ci-failure … #nonce>>>` markers.
   `child_spawned {childId, childName, service}` — journaled on the parent when
   `spawn_child_session` creates a child (phase 25); `child_attention {childId, childName,
   state}` — journaled on the parent when a child that has not reported yet enters `WAITING_INPUT`

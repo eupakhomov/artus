@@ -102,7 +102,13 @@ public record SessionEntity(
 		String dockerImage,
 		/** Phase 27 track B: an aggregate's defaults for its child sessions (provider/model/effort/permissionMode/
 		 * template/tools/dockerEnabled/dockerImage); null for every other session. */
-		JsonNode childConfig
+		JsonNode childConfig,
+		/** Phase 28 track R: this session's snapshot of the {@code review} config block; null = no review loop. */
+		JsonNode reviewConfig,
+		/** Phase 28: for a reviewer session, the developer session it reviews; null for every other session. */
+		UUID reviewOf,
+		/** Phase 28: the review loop's state on a developer session ({@code ReviewLoopService}); null until a loop starts. */
+		String reviewState
 ) {
 
 	/**
@@ -147,6 +153,7 @@ public record SessionEntity(
 	}
 
 	public static final String SESSION_TYPE_AGGREGATE = "aggregate";
+	public static final String SESSION_TYPE_DEVELOPMENT = "development";
 
 	public static Builder builder() {
 		return new Builder();
@@ -169,7 +176,8 @@ public record SessionEntity(
 				.slackEnabled(slackEnabled).slackChannel(slackChannel).slackThreadTs(slackThreadTs)
 				.createdAt(createdAt).updatedAt(updatedAt).closedAt(closedAt).hidden(hidden)
 				.tools(tools).pluginDirs(pluginDirs).crashReason(crashReason)
-				.dockerEnabled(dockerEnabled).dockerImage(dockerImage).childConfig(childConfig);
+				.dockerEnabled(dockerEnabled).dockerImage(dockerImage).childConfig(childConfig)
+				.reviewConfig(reviewConfig).reviewOf(reviewOf).reviewState(reviewState);
 	}
 
 	/**
@@ -240,6 +248,9 @@ public record SessionEntity(
 		private boolean dockerEnabled;
 		private String dockerImage;
 		private JsonNode childConfig;
+		private JsonNode reviewConfig;
+		private UUID reviewOf;
+		private String reviewState;
 
 		private Builder() {
 		}
@@ -300,6 +311,9 @@ public record SessionEntity(
 		public Builder dockerEnabled(boolean v) { this.dockerEnabled = v; return this; }
 		public Builder dockerImage(String v) { this.dockerImage = v; return this; }
 		public Builder childConfig(JsonNode v) { this.childConfig = v; return this; }
+		public Builder reviewConfig(JsonNode v) { this.reviewConfig = v; return this; }
+		public Builder reviewOf(UUID v) { this.reviewOf = v; return this; }
+		public Builder reviewState(String v) { this.reviewState = v; return this; }
 
 		public SessionEntity build() {
 			return new SessionEntity(id, name, provider, providerConfig, repoPath, servicePath, ecosystemPath, contextDirs,
@@ -308,7 +322,7 @@ public record SessionEntity(
 					thinking, effort, maxTurns, fallbackModel, costBudgetUsd, kickoffPrompt, state, kind, sessionType,
 					ticketRef, continuedFromId, parentSessionId, prUrl, prHeadSha, prCheckStatus, prCheckedAt,
 					reflectionEnabled, reflectedSeq, codeIntel, contextTokens, contextWindow, slackEnabled, slackChannel, slackThreadTs, createdAt, updatedAt, closedAt, hidden, tools, pluginDirs, crashReason,
-					dockerEnabled, dockerImage, childConfig);
+					dockerEnabled, dockerImage, childConfig, reviewConfig, reviewOf, reviewState);
 		}
 	}
 }

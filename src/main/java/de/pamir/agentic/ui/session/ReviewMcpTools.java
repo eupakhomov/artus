@@ -60,6 +60,9 @@ public class ReviewMcpTools {
 		if (!"review".equals(session.sessionType())) {
 			throw new IllegalStateException("submit_pr_review is only usable from a review session");
 		}
+		if (session.reviewOf() != null) {
+			throw new IllegalStateException("this is a review-loop reviewer: report with submit_review, not submit_pr_review");
+		}
 		String resolvedEvent = event == null || event.isBlank() ? "COMMENT" : event.toUpperCase(java.util.Locale.ROOT);
 		if (!java.util.Set.of("COMMENT", "REQUEST_CHANGES", "APPROVE").contains(resolvedEvent)) {
 			throw new IllegalArgumentException("event must be one of COMMENT, REQUEST_CHANGES, APPROVE: " + event);

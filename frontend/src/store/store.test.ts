@@ -664,3 +664,51 @@ describe('aggregate publish chain (phase 27 decision 5a)', () => {
     expect(useStore.getState().views[SID]?.aggregate?.tasks[0]).toMatchObject({ artifacts: ['x'], versions: { x: '1' }, prUrl: 'u', needsYou: true });
   });
 });
+
+describe('review loop events (phase 28)', () => {
+  it('tracks the loop state from review_loop_changed and starts with nothing', () => {
+    useStore.getState().apply(SID, env('state_changed', { state: 'IDLE' }, 1));
+    expect(useStore.getState().views[SID]?.review).toBeNull();
+    useStore.getState().apply(SID, env('review_loop_changed', { state: 'self_reviewing', stage: 'A', round: 1, maxRounds: 3 }, 2));
+    expect(useStore.getState().views[SID]?.review).toEqual({ state: 'self_reviewing', round: 1, maxRounds: 3, configured: true, reviewerBlocked: false });
+    useStore.getState().apply(SID, env('review_loop_changed', { state: 'bot_waiting', stage: 'A', round: 0, maxRounds: 0 }, 3));
+    expect(useStore.getState().views[SID]?.review).toMatchObject({ state: 'bot_waiting', round: 0, maxRounds: 3 }); // a 0 does not wipe the cap
+  });
+
+  it('turns review_completed into a findings card and the other events into notes', () => {
+    useStore.getState().apply(SID, env('review_requested', { stage: 'A', round: 1, sha: 'abcdef1234567890' }, 1));
+    useStore.getState().apply(SID, env('review_completed', {
+      stage: 'A', round: 1, verdict: 'changes_requested', summary: 'two issues', reviewerId: 'r1',
+      findings: [{ id: 'R1-1', severity: 'major', path: 'A.java', line: 4, body: 'npe' }],
+    }, 2));
+    useStore.getState().apply(SID, env('review_held', { stage: 'A', round: 1 }, 3));
+    useStore.getState().apply(SID, env('review_released', { stage: 'A', round: 1, delivered: 1 }, 4));
+    useStore.getState().apply(SID, env('review_pr_opened', { url: 'https://github.com/o/r/pull/1', opened: true }, 5));
+    useStore.getState().apply(SID, env('bot_review_triggered', { comment: '/review' }, 6));
+    useStore.getState().apply(SID, env('ci_failure_delivered', { round: 1, sha: 'abcdef1234' }, 7));
+
+    const t = useStore.getState().views[SID]!.transcript;
+    expect(t.map((i) => i.kind)).toEqual(['note', 'review', 'note', 'note', 'note', 'note', 'note']);
+    expect(t[1]).toMatchObject({ kind: 'review', stage: 'A', round: 1, verdict: 'changes_requested', findings: [{ id: 'R1-1' }] });
+    expect(JSON.stringify(t[0])).toContain('abcdef12');
+    expect(JSON.stringify(t[4])).toContain('pull request opened by the review loop');
+  });
+
+  it('a bot round has no verdict and review_config_updated switches the loop flag', () => {
+    useStore.getState().apply(SID, env('review_completed', { stage: 'B', round: 1, summary: 'x', findings: [] }, 1));
+    expect(useStore.getState().views[SID]!.transcript[0]).toMatchObject({ kind: 'review', verdict: null, reviewerId: null });
+    useStore.getState().apply(SID, env('review_config_updated', { review: { self: { enabled: true } } }, 2));
+    expect(useStore.getState().views[SID]?.review?.configured).toBe(true);
+    useStore.getState().apply(SID, env('review_config_updated', { review: null }, 3));
+    expect(useStore.getState().views[SID]?.review).toBeNull();
+  });
+
+  it('flags a blocked reviewer until its round completes or the loop moves', () => {
+    useStore.getState().apply(SID, env('review_loop_changed', { state: 'self_reviewing', stage: 'A', round: 1, maxRounds: 2 }, 1));
+    useStore.getState().apply(SID, env('review_attention', { reviewerId: 'r', reviewerName: 'review: x', state: 'WAITING_INPUT' }, 2));
+    expect(useStore.getState().views[SID]?.review?.reviewerBlocked).toBe(true);
+    expect(JSON.stringify(useStore.getState().views[SID]!.transcript.at(-1))).toContain('waiting for an approval');
+    useStore.getState().apply(SID, env('review_completed', { stage: 'A', round: 1, verdict: 'approve', summary: '', findings: [] }, 3));
+    expect(useStore.getState().views[SID]?.review?.reviewerBlocked).toBe(false);
+  });
+});

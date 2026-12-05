@@ -55,7 +55,8 @@ export function buildSidebarModel(
   const minimized = new Set(minimizedIds);
   const childrenOf = new Map<string, string[]>();
   for (const id of ids) {
-    const parent = views[id]?.parentSessionId;
+    // a loop's reviewer nests under the developer it reviews, like a spawned child under its parent (phase 28)
+    const parent = views[id]?.parentSessionId ?? views[id]?.reviewOf;
     if (parent && parent !== id && open.has(parent)) {
       childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), id]);
     }
