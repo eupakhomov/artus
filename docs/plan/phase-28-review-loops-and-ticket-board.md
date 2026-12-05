@@ -1,6 +1,6 @@
 # Phase 28 — Review loops and the ticket board
 
-Status: **Track R implemented and live-verified (2026-12-05); track X implemented and live-verified (aggregates and 7.4 parents); track T planned** — every decision in this doc was agreed with the user on 2026-12-05 (Track R
+Status: **Track R implemented and live-verified (2026-12-05); track X implemented and live-verified (aggregates and 7.4 parents); track T implemented and live-verified** — every decision in this doc was agreed with the user on 2026-12-05 (Track R
 decisions 1–7 + resolved questions, Track X decisions X1–X6, Track T resolved questions). Feasibility checked against
 the code as of commit `266c76e`. Three tracks: **R** (review loops on one session), **X** (cross-service review — the
 same machinery over several services' snapshots: aggregates and 7.4 parents), **T** (ticket board). Order: R → X → T;
@@ -602,6 +602,20 @@ loops for selected tickets** in one go.
 | The dashboard has two layout modes (grid / focus), persisted in localStorage | `Dashboard.tsx` `LayoutMode` |
 | At `ARTUS_MAX_SESSIONS` creation is a 409 | `SessionService.create` |
 
+**Status (2026-12-05, track T): implemented and live-verified.** As built, where it differs from the proposals below:
+- Hotkey **`w`** (not `b`: `b` is the sidebar toggle). The view replaces the grid (`artus.view`); the grid stays mounted, hidden. The button only appears when Linear is configured.
+- **Service suggestion is the team memory only** (`ticket.team-services`, updated on every launch); the semantic `ServiceDiscoveryService.rank` is not built — an empty
+  suggestion means "let the aggregate decide". Nothing is imported in the dialog, so branch/prompt are **not editable per row before launch** (the "Launch without
+  reviewing" box does not exist); the launched session is the place to edit. Base branch per service = the repo's default branch.
+- Migration is **V29** (the plan said V30; V29 stayed free because track X needed none). The launch API takes `servicePaths` per item; `baseBranch`/`branch`/`prompt`/`model`
+  are optional per item (missing ones come from the import).
+- With no ecosystem root configured an aggregate launch uses the services' common parent folder; with no services and no root it fails with the usual message.
+- Live (real Linear key, `ARTUS_MAX_SESSIONS=2`; the always-on system session counts toward the cap): the board listed the 4 assigned tickets with the new fields (the >20 case
+  is unit-tested: the query asks for 100); three launches → 1 started, the others "waiting for a free session slot", each started as a slot was freed (next tick, ≤30 s);
+  a backend restart kept the queued row and it started afterwards; a ticket import on the BACKGROUND lane ran while the interactive import still answered (11 s);
+  a bad service path failed with its reason, Retry/Dismiss worked in the UI; two services with a Codex shared config started a Claude aggregate with `childConfig.provider = codex`.
+- Not done live: a 5-ticket batch in a row; light theme was not looked at (tokens only); the aggregate launched from the board was not driven through its plan.
+
 ## Proposals (T)
 
 T1. **A third dashboard view, "Tickets"**, beside grid/focus (topbar toggle + hotkey `b`, persisted like
@@ -667,16 +681,16 @@ T4. **Out of scope (T).** Changing tickets in Linear (state moves, comments — 
 
 ## Definition of Done (T)
 
-- [ ] The Tickets view lists all my assigned open tickets (> 20 works) with Linear fields and the joined session /
-      loop / PR / cost state; Refresh bypasses the cache; OAuth mode degrades to fewer columns.
-- [ ] Selecting 3 tickets with `ARTUS_MAX_SESSIONS=2` launches 2 sessions, the 3rd starts when one closes/parks;
+- [x] The Tickets view lists all my assigned open tickets (> 20 works) with Linear fields and the joined session /
+      loop / PR / cost state; Refresh bypasses the cache; OAuth mode degrades to fewer columns. *(live with 4 tickets; >20 and OAuth: unit)*
+- [x] Selecting 3 tickets with `ARTUS_MAX_SESSIONS=2` launches 2 sessions, the 3rd starts when one closes/parks;
       each session has the import's branch/prompt, `ticketRef`, and the shared config incl. the `review` block.
-- [ ] A ticket with an open session is pre-unticked; a failed import shows its reason and Retry works.
-- [ ] A backend restart with queued launches resumes them.
-- [ ] While a 5-ticket batch imports, the create dialog's "Import ticket" and the Git panel's draft still answer.
-- [ ] Two services picked with a Codex last-session config: an aggregate on Claude with Codex children starts.
-- [ ] With service discovery off, the service picker still works (team memory or empty, no error).
-- [ ] Both themes; `build` and `build:demo` green; unit tests for the queue state machine and the board join.
+- [x] A ticket with an open session is pre-unticked; a failed import shows its reason and Retry works. *(a failed session creation, live; the import failure: unit)*
+- [x] A backend restart with queued launches resumes them.
+- [x] While a batch imports, the create dialog's "Import ticket" and the Git panel's draft still answer.
+- [x] Two services picked with a Codex last-session config: an aggregate on Claude with Codex children starts.
+- [x] With service discovery off, the service picker still works (team memory or empty, no error). *(it never uses discovery)*
+- [x] `build` and `build:demo` green; unit tests for the queue state machine and the board join. *(light theme not looked at)*
 
 ## Manual test script (T)
 

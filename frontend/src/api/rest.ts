@@ -1,4 +1,4 @@
-import type { Envelope, AssetKind, AuthStatus, ChangeList, ChangedFileView, DiagramStatus, DiagramType, ChildCloseResult, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ReviewConfigBlock, ReviewFinding, ReviewLoopView, ReviewSettings, ScanResult, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
+import type { Envelope, AssetKind, AuthStatus, ChangeList, ChangedFileView, DiagramStatus, DiagramType, ChildCloseResult, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ReviewConfigBlock, ReviewFinding, ReviewLoopView, ReviewSettings, ScanResult, TicketBoard, TicketLaunch, TicketLaunchItem, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
 
 let authToken: string | null = localStorage.getItem('artus.token');
 
@@ -107,6 +107,11 @@ export const api = {
       'POST', '/api/tickets/import', { ticketRef }, signal),
   listRecentTickets: (refresh: boolean, signal?: AbortSignal) =>
     request<TicketList>('POST', `/api/tickets/recent?refresh=${refresh}`, undefined, signal),
+  ticketBoard: (refresh: boolean, signal?: AbortSignal) => request<TicketBoard>('GET', `/api/tickets/board?refresh=${refresh}`, undefined, signal),
+  launchTickets: (items: TicketLaunchItem[], overrides: Record<string, unknown>, templateId: string | null) =>
+    request<TicketLaunch[]>('POST', '/api/tickets/launch', { items, overrides, templateId }),
+  retryTicketLaunch: (id: string) => request<TicketLaunch>('POST', `/api/tickets/launches/${id}/retry`),
+  dismissTicketLaunch: (id: string) => request<null>('DELETE', `/api/tickets/launches/${id}`),
   getSettings: () => request<Settings>('GET', '/api/settings'),
   /** "which version was published?" — one entry per artifact; accepted from the moment the PR exists */
   setTaskVersions: (sessionId: string, key: string, versions: Record<string, string>) =>

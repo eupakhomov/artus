@@ -1119,7 +1119,7 @@ public class SessionService {
 	 * of regular sessions open — i.e. during completely normal use.
 	 */
 	/** True when no further user session may start right now (phase 27: the aggregate scheduler queues instead of failing). */
-	boolean atSessionLimit() {
+	public boolean atSessionLimit() {
 		return sessions.countByStates(List.copyOf(SessionState.LIVE)) >= props.maxSessions();
 	}
 

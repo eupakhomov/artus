@@ -654,6 +654,57 @@ export interface TicketSummary {
   ref: string;
   title: string;
   status: string;
+  /** board detail — null/empty in OAuth mode (the list then comes from a system turn) */
+  url?: string | null;
+  priority?: string | null;
+  team?: string | null;
+  project?: string | null;
+  labels?: string[];
+  updatedAt?: string | null;
+}
+
+/** One session started for a ticket (phase 28 track T). */
+export interface TicketSessionCell {
+  id: string;
+  name: string;
+  sessionType: string;
+  state: string;
+  reviewState: string | null;
+  prUrl: string | null;
+  prCheckStatus: string | null;
+  costUsd: number;
+  closedAt: string | null;
+  hidden: boolean;
+}
+
+export type TicketLaunchState = 'queued' | 'importing' | 'starting' | 'started' | 'failed';
+
+export interface TicketLaunch {
+  id: string;
+  ticketRef: string;
+  title: string | null;
+  team: string | null;
+  servicePaths: string[];
+  state: TicketLaunchState;
+  note: string | null;
+  sessionId: string | null;
+  error: string | null;
+}
+
+export interface TicketBoard {
+  tickets: TicketSummary[];
+  fetchedAt: string;
+  cached: boolean;
+  sessions: Record<string, TicketSessionCell[]>;
+  launches: TicketLaunch[];
+  teamServices: Record<string, string[]>;
+}
+
+export interface TicketLaunchItem {
+  ticketRef: string;
+  title: string;
+  team: string | null;
+  servicePaths: string[];
 }
 
 export interface TicketList {

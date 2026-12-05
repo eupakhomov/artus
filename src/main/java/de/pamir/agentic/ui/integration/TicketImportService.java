@@ -47,7 +47,13 @@ public class TicketImportService {
 	public record TicketImportResult(String branchName, String prompt, String recommendedModel, String ticketRef) {
 	}
 
-	public record TicketSummary(String ref, String title, String status) {
+	/** Everything after {@code status} is board detail: null/empty when the list came from the OAuth system-turn path. */
+	public record TicketSummary(String ref, String title, String status, String url, String priority, String team, String project,
+								List<String> labels, String updatedAt) {
+
+		public TicketSummary(String ref, String title, String status) {
+			this(ref, title, status, null, null, null, null, List.of(), null);
+		}
 	}
 
 	/** {@code cached}: true when served from {@link TicketCache} without a system turn. */
@@ -91,6 +97,11 @@ public class TicketImportService {
 	}
 
 	public TicketImportResult importTicket(String ticketRef) {
+		return importTicket(ticketRef, SystemTurnLane.INTERACTIVE);
+	}
+
+	/** @param lane the system lane the turn runs on — a batch (the ticket board's launch queue) uses BACKGROUND so the quick dialogs stay free */
+	public TicketImportResult importTicket(String ticketRef, SystemTurnLane lane) {
 		if (!enabled()) {
 			throw new IllegalStateException(
 					"Linear integration is not configured (set ARTUS_LINEAR_API_KEY, or enable OAuth in Settings)");
@@ -103,7 +114,7 @@ public class TicketImportService {
 		if (cached != null) {
 			return cached;
 		}
-		TicketImportResult result = fetchTicketImport(ticketRef);
+		TicketImportResult result = fetchTicketImport(ticketRef, lane);
 		cache.cacheImport(key, result);
 		String canonicalKey = result.ticketRef();
 		if (canonicalKey != null && !canonicalKey.equals(key)) {
@@ -114,7 +125,7 @@ public class TicketImportService {
 		return result;
 	}
 
-	private TicketImportResult fetchTicketImport(String ticketRef) {
+	private TicketImportResult fetchTicketImport(String ticketRef, SystemTurnLane lane) {
 		String spec = settings.current().ticketImportSpec();
 		String guidance = spec.isBlank() ? "" : "Follow these additional guidelines when choosing the branch name "
 				+ "and/or writing the prompt: " + spec.strip() + " ";
@@ -139,7 +150,7 @@ public class TicketImportService {
 					+ "\"eng-123-fix-login-bug\".%s")
 					.formatted(issue.identifier(), issue.render(MAX_INLINED_CHARS), guidance,
 							recommendedModelField(models), recommendedModelGuidance(models));
-			TicketImportResult parsed = parse(systemTurnClient.json(inlined, SystemTurnLane.INTERACTIVE, TIMEOUT), validModels);
+			TicketImportResult parsed = parse(systemTurnClient.json(inlined, lane, TIMEOUT), validModels);
 			return new TicketImportResult(parsed.branchName(), parsed.prompt(), parsed.recommendedModel(),
 					issue.identifier().toUpperCase(Locale.ROOT));
 		}
@@ -156,7 +167,7 @@ public class TicketImportService {
 				+ "kebab-case, git-ref-safe, and include the ticket identifier, e.g. \"ENG-123-fix-login-bug\" OR "
 				+ "\"eng-123-fix-login-bug\".%s")
 				.formatted(ticketRef.strip(), guidance, recommendedModelField(models), recommendedModelGuidance(models));
-		return parse(systemTurnClient.json(prompt, SystemTurnLane.INTERACTIVE, TIMEOUT), validModels);
+		return parse(systemTurnClient.json(prompt, lane, TIMEOUT), validModels);
 	}
 
 	/** The issue via the direct Linear API, or null (OAuth mode / no client / API failure → system-turn path). */
@@ -218,7 +229,7 @@ public class TicketImportService {
 		if (linearApi != null && linearApi.configured()) {
 			try {
 				return linearApi.listAssigned().stream()
-						.map(i -> new TicketSummary(i.identifier(), i.title(), i.state())).toList();
+						.map(i -> new TicketSummary(i.identifier(), i.title(), i.state(), i.url(), i.priority(), i.team(), i.project(), i.labels(), i.updatedAt())).toList();
 			} catch (LinearApiClient.LinearApiException e) {
 				log.warn("direct Linear API ticket list failed, falling back to the system-turn path: {}", e.getMessage());
 			}

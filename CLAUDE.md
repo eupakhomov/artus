@@ -719,6 +719,21 @@ effect on the next use with no backend restart.
   the `slackEnabled` override. Server switch, tokens, channel ID, `ALLOWED_USERS` (empty = nobody can act) and
   masking are env-only (see the env table). A child session follows its parent's choice; the system session
   never posts. Decisions are first-wins between the dashboard and Slack (`PendingPermissions`).
+- **Ticket board** (phase 28 track T, `docs/plan/phase-28-review-loops-and-ticket-board.md`; needs Linear configured, same switch as "Import ticket"; V29
+  `ticket_launch`) — a "Tickets" view in place of the session grid (topbar button or `w`, persisted as `artus.view`; the grid stays mounted underneath):
+  every open ticket assigned to me (`GET /api/tickets/board?refresh=` — `LinearApiClient.listAssigned`, now `first: 100` with url/priority/team/project/labels/updatedAt,
+  15-minute cache, Refresh bypasses it; OAuth mode gets the old three fields) left-joined by `session.ticket_ref` with the ticket's sessions (state dot, review-loop chip,
+  PR + CI status, cost) and its pending launches; filters on text/state/team/has-session. Selecting tickets → "Start sessions…" (`TicketLaunchDialog`: the shared config
+  seeded exactly like a quick session — last session or a template — plus the Review block; per ticket a service picker pre-ticked from `ticket.team-services`, the team's
+  last launch; tickets with an open session start unticked) → `POST /api/tickets/launch` stores `ticket_launch` rows; **`TicketLaunchService`** (30 s tick + an immediate
+  kick, single-flight) works them off one at a time: wait while `SessionService.atSessionLimit()` ("queued — waiting for a free session slot"), import the ticket on
+  the **`BACKGROUND` system lane** (`TicketImportService.importTicket(ref, lane)` — the dialogs on the interactive lane stay free; skipped when branch+prompt are given),
+  then create the session with `ticketRef`, the import's branch/prompt and `recommendedModel` (unless the shared config pins a model). **One service = a development
+  session** (Track R loop from the shared `review` block); **none ("let the aggregate decide") or several = an aggregate** (Track X): the aggregate always runs on
+  Claude's default model, the shared provider/model/effort/permissions/tools move into its `childConfig` (a Codex last-session config → Codex children), the ecosystem
+  is the setting, else the services' common parent; its plan approval stays manual. Failures end the row `failed` with the reason (Retry / Dismiss —
+  `POST /api/tickets/launches/{id}/retry`, `DELETE …`); a restart redoes an `importing` row and marks a `starting` one failed rather than guess (it may have created
+  the session). No writes to Linear; no standalone review sessions from the board.
 - **OAuth toggle** (Settings dialog → "Linear integration") — alternative to
   `ARTUS_LINEAR_API_KEY` for SSO-gated Linear accounts (e.g. Google identity): omits
   the Authorization header, relying on the ambient `claude` CLI's own cached OAuth

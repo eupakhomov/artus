@@ -31,6 +31,8 @@ export {
   // grid glyph: one would sit next to Expose (LayoutGrid) and read the same at 16px
   PanelLeft as SidebarToggle,
   RectangleHorizontal as FocusMode,
+  // the ticket board (phase 28 track T): a checklist, distinct from the single-ticket glyph in a session header
+  ListChecks as Tickets,
   BellDot as NeedsYou,
 
   // session widget header

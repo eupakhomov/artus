@@ -81,6 +81,15 @@ public class SessionRepository {
 		return jdbc.sql("SELECT * FROM session ORDER BY created_at DESC").query(rowMapper).list();
 	}
 
+	/** Every session (any state, newest first) that was started for one of these tickets; {@code refs} are upper-case identifiers. */
+	public List<SessionEntity> findByTicketRefs(java.util.Collection<String> refs) {
+		if (refs.isEmpty()) {
+			return List.of();
+		}
+		return jdbc.sql("SELECT * FROM session WHERE upper(ticket_ref) = ANY(?::text[]) AND kind <> 'system' AND review_of IS NULL ORDER BY created_at DESC")
+				.params((Object) refs.toArray(String[]::new)).query(rowMapper).list();
+	}
+
 	public List<SessionEntity> findByStates(List<SessionState> states) {
 		return jdbc.sql("SELECT * FROM session WHERE state = ANY(?::text[]) ORDER BY created_at")
 				.params((Object) states.stream().map(Enum::name).toArray(String[]::new))
