@@ -359,7 +359,7 @@ export default function CreateSessionDialog({
         if (dockerEnabled && dockerImage.trim()) overrides['dockerImage'] = dockerImage.trim();
       }
       // explicit null when off, so it also beats a template's own loop
-      if (sessionType === 'development') {
+      if (sessionType === 'development' || sessionType === 'aggregate') {
         const problem = draftProblem(reviewDraft);
         if (problem) throw new Error(problem);
         overrides['review'] = configFromDraft(reviewDraft);
@@ -703,8 +703,8 @@ export default function CreateSessionDialog({
               distill this session into long-term memory when it closes (or via the widget's brain button anytime)
             </label>
 
-            {sessionType === 'development' && (
-              <ReviewConfigFields draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
+            {(sessionType === 'development' || sessionType === 'aggregate') && (
+              <ReviewConfigFields aggregate={sessionType === 'aggregate'} draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
                                   botProfiles={botProfiles} developerProvider={provider} />
             )}
 

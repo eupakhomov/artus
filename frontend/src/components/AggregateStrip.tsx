@@ -3,7 +3,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, ApiError } from '../api/rest';
 import { useStore } from '../store/store';
-import type { AggregateTaskState, AggregateTaskView, AggregateView } from '../store/store';
+import type { AggregateTaskState, AggregateTaskView, AggregateView, ReviewLoopSummary } from '../store/store';
+import { reviewChip } from '../reviewModel';
 
 /** Colour = state, never decoration (CLAUDE.md "Visual style"): the dot is the row's only saturated element. */
 const STATE_COLOR: Record<AggregateTaskState, string> = {
@@ -12,6 +13,7 @@ const STATE_COLOR: Record<AggregateTaskState, string> = {
   done: 'var(--green)',
   blocked: 'var(--amber)',
   failed: 'var(--red)',
+  in_review: 'var(--accent)',
   pushing: 'var(--accent)',
   awaiting_merge: 'var(--amber)',
   publishing: 'var(--accent)',
@@ -21,7 +23,7 @@ const STATE_COLOR: Record<AggregateTaskState, string> = {
 
 const STATE_LABEL: Record<AggregateTaskState, string> = {
   waiting: 'waiting', running: 'running', done: 'done', blocked: 'blocked', failed: 'failed',
-  pushing: 'pushing the PR', awaiting_merge: 'waiting for the merge', publishing: 'publishing', awaiting_version: 'needs the version',
+  in_review: 'in review', pushing: 'pushing the PR', awaiting_merge: 'waiting for the merge', publishing: 'publishing', awaiting_version: 'needs the version',
   dropped: 'dropped',
 };
 
@@ -100,8 +102,11 @@ function TaskRow({ sessionId, task, all, onOpen }: { sessionId: string; task: Ag
 }
 
 /** The aggregate's plan (one row per task, click opens the child) and, once recorded, its cross-service summary. */
-export default function AggregateStrip({ sessionId, aggregate, onOpen, awaitingApproval = false }: {
+export default function AggregateStrip({ sessionId, aggregate, onOpen, awaitingApproval = false, review = null, onOpenReview }: {
   sessionId: string; aggregate: AggregateView | null; onOpen: (id: string) => void;
+  /** phase 28 track X: the aggregate's own cross-service review (integration / contract), null when none is configured */
+  review?: ReviewLoopSummary | null;
+  onOpenReview?: () => void;
   /** a `plan_children` prompt is open: the plan exists, it just is not stored yet */
   awaitingApproval?: boolean;
 }) {
@@ -123,6 +128,17 @@ export default function AggregateStrip({ sessionId, aggregate, onOpen, awaitingA
         <span>Plan</span>
         <span className="agg-progress">{done}/{live} done</span>
       </div>
+      {review?.configured && (() => {
+        const chip = reviewChip(review.state, review.round, review.maxRounds, true, review.reviewerBlocked);
+        return (
+          <div className="agg-row clickable" onClick={onOpenReview} title={chip?.title}>
+            <span className="agg-dot" style={{ background: chip?.tone === 'attention' ? 'var(--amber)' : chip?.tone === 'error' ? 'var(--red)' : chip?.tone === 'ok' ? 'var(--green)' : chip?.tone === 'active' ? 'var(--accent)' : 'var(--muted)' }} aria-hidden />
+            <span className="agg-key">cross-service review</span>
+            <span className="agg-meta">integration review of the finished services; contract review of a publisher before its PR</span>
+            <span className="agg-state">{chip?.label ?? 'not started'}</span>
+          </div>
+        );
+      })()}
       {aggregate.tasks.map((t) => <TaskRow key={t.key} sessionId={sessionId} task={t} all={aggregate.tasks} onOpen={onOpen} />)}
       {aggregate.summary && (
         <div className="agg-summary">

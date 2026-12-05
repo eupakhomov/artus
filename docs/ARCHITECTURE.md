@@ -656,6 +656,22 @@ rules accept* (`--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`; verif
 read-only; the stricter option (a backend-computed diff file instead of git access) is on the Track X list. (3) A reviewer asking for an
 approval for anything else (e.g. running tests) prompts the user; the developer's chip says "reviewer needs you".
 
+### Cross-service review (track X)
+
+`GroupReviews` (a helper `ReviewLoopService` owns, not a bean) generalises the loop from "one developer session" to "a coordinator and a *set* of
+services": rounds are keyed by `stage` (`A`, `I` integration, `K:<task>` contract — `stage` is plain text, so each review has its own numbering and cap with no
+migration), the subject of `review_state` is the coordinator, and the end of a review is a `GroupReviewFinished` event published off the loop lock (the listener,
+`AggregateService`, takes its own). What the reviewer sees is a `SnapshotSet` of **exports** (`SnapshotExporter`: `git archive | tar -x`, diffs/logs computed with
+`--no-ext-diff --no-textconv`) laid out by `SnapshotMaterializer` in a scratch dir — decision X6 **revised**: instead of mounting several repositories' `.git` into
+a container (per-spawn layout validation, `GitGuard` registration, the git-config exec residual of track R) a snapshot-set reviewer is scratch-only
+(`SessionEntity.scratchOnly()` → `DockerLauncher` mounts just that dir, `SessionService.close` removes it like an aggregate's). `GroupSnapshots` picks the content
+(contract: the publisher + its consumers' fetched default branches + their prompts; integration: every unmerged child, published services as context).
+`AggregateService` adds the `in_review` state, the two triggers (publisher done / every task done), the "forwarded nothing" rule, automatic PRs
+(`AggregatePrService.openPrs(…, outstanding)`) and the wait for children's loops (`ReviewLoopEnded`); children carry the bot/CI part of the block
+(`childReviewBlock`) and start their stage B when their PR opens (`ReviewLoopService.startStageB`). Parking the coordinator and its idle children while the
+reviewer waits (X11) is what keeps `ARTUS_MAX_SESSIONS` from deadlocking a group — found live. Known gaps: 7.4 parents (X4), multi-round bot loops across
+children were only exercised in unit tests, the reviewer's `export-ignore`d files are not part of its snapshot.
+
 **Known gaps.** CI log text for runs whose logs `gh run view --log-failed` cannot fetch (the finding then has only the check links); budget
 exhaustion holds messages (the queue) but does not move the loop to `awaiting_user` with a budget note; `rest.demo.ts` has none of this (501);
 multi-service snapshots, aggregate/7.4 integration reviews (Track X) and the ticket board (Track T) are not built.

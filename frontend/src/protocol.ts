@@ -181,6 +181,8 @@ export interface ReviewFinding {
   body: string;
   /** stage B only: who wrote it */
   source?: 'bot' | 'ci';
+  /** a cross-service review (phase 28 track X): the service it is about, or `cross-service` */
+  service?: string;
 }
 
 /** One row of `GET /api/sessions/{id}/review`. */

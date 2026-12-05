@@ -48,6 +48,8 @@ class ReviewLoopServiceTest {
 	private SessionService sessionService;
 	private ReviewLoopService loop;
 	private ReviewPrService prs;
+	private SnapshotMaterializer materializer;
+	private org.springframework.context.ApplicationEventPublisher events;
 	private GitOpsService gitOps;
 	private ReviewSettingsService reviewSettings;
 	private SettingsService settingsService;
@@ -98,6 +100,7 @@ class ReviewLoopServiceTest {
 		@Override public void restart(UUID id, Instant at) { replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), WAITING, r.headSha(), r.reviewerSessionId(), r.verdict(), r.summary(), r.findings(), r.heldFindings(), r.snapshots(), r.notes(), r.answer(), at, null)); }
 		@Override public Round get(UUID id) { return rows.stream().filter(r -> r.id().equals(id)).findFirst().orElseThrow(); }
 		@Override public List<Round> list(UUID s) { return List.copyOf(rows); }
+		@Override public Optional<Round> latestAny(UUID s) { return rows.stream().reduce((a, b) -> b); }
 		@Override public Optional<Round> latest(UUID s, String stage) { return rows.stream().filter(r -> r.stage().equals(stage)).reduce((a, b) -> b); }
 		@Override public Optional<Round> find(UUID s, String stage, int n) { return rows.stream().filter(r -> r.stage().equals(stage) && r.round() == n).findFirst(); }
 		@Override public Optional<Round> findReviewing(UUID rv) { return rows.stream().filter(r -> rv.equals(r.reviewerSessionId()) && REVIEWING.equals(r.state())).findFirst(); }
@@ -160,12 +163,14 @@ class ReviewLoopServiceTest {
 			dev = dev.toBuilder().prUrl(i.getArgument(1)).prHeadSha(i.getArgument(2)).prCheckStatus("PENDING").build();
 			return null;
 		}).when(sessions).attachPr(any(), any(), any());
+		materializer = mock(SnapshotMaterializer.class);
+		events = mock(org.springframework.context.ApplicationEventPublisher.class);
 		prs = mock(ReviewPrService.class);
 		when(prs.openOrPush(any())).thenReturn(new ReviewPrService.Outcome("https://github.com/o/r/pull/5", true));
 		loop = new ReviewLoopService(sessions, rounds, sessionService, worktrees, git, mock(JournalPublisher.class), mapper,
 				ProviderCatalog.fixedForTest(java.util.Map.of("claude", new ProviderCapabilities(List.of("default", "plan"), true, true, true, true,
 						true, true, true, true, true, true, true, List.of(), true, true, true, "claude-code"))),
-				reviewSettings, prs, gitOps, settingsService);
+				reviewSettings, prs, gitOps, settingsService, materializer, events);
 		loop.runAsyncWith(Runnable::run);
 		loop.runPrWith(Runnable::run);
 	}
@@ -794,5 +799,53 @@ class ReviewLoopServiceTest {
 		loop.pollStageB(dev.id()); // bot round 2 is clean; CI still pending
 
 		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING);
+	}
+
+	// ---- phase 28 track X: a child answers its own PR's findings, and its loop's end is announced
+
+	@Test
+	void aChildMayCallRequestReviewOnlyToAnswerItsOwnPrBotAndNeverToAskForASelfReview() {
+		SessionEntity parent = base("agg").sessionType("aggregate").build();
+		dev = dev.toBuilder().parentSessionId(parent.id()).reviewConfig(config(BOT_CFG)).build();
+		assertThatThrownBy(() -> loop.requestReview(dev.id(), null)).hasMessageContaining("report_result");
+
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		dev = dev.toBuilder().parentSessionId(parent.id()).build();
+		when(gitOps.botActivity(any(), any())).thenReturn(botSaid("bug"));
+		loop.pollStageB(dev.id());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_FIXING);
+		head = HEAD2;
+		loop.requestReview(dev.id(), null); // allowed: answering the bot
+		verify(gitOps).push(any(), eq("feat/x"));
+	}
+
+	@Test
+	void startStageBBeginsTheLoopOfASessionWhosePrWasOpenedByTheAggregateAndIsANoOpWithoutBotOrCi() {
+		dev = dev.toBuilder().reviewConfig(config(BOT_CFG)).prUrl(PR).build();
+		loop.startStageB(dev.id());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING);
+
+		dev = dev.toBuilder().reviewState(null).reviewConfig(config("{\"self\":{\"enabled\":true}}")).build();
+		loop.startStageB(dev.id());
+		assertThat(dev.reviewState()).isNull(); // nothing of stage B configured
+
+		dev = dev.toBuilder().reviewConfig(config(BOT_CFG)).prUrl(null).build();
+		assertThatThrownBy(() -> loop.startStageB(dev.id())).hasMessageContaining("no pull request");
+	}
+
+	@Test
+	void aLoopThatEndsIsAnnouncedWithItsParentSoTheAggregateCanWaitForItsChildren() {
+		UUID parentId = UUID.randomUUID();
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		dev = dev.toBuilder().parentSessionId(parentId).build();
+		when(gitOps.prLive(any(), any())).thenReturn(new GitOpsService.PrLive("MERGED", CREATED, "pr-head"));
+
+		loop.pollStageB(dev.id());
+
+		var ended = ArgumentCaptor.forClass(ReviewLoopEnded.class);
+		verify(events).publishEvent(ended.capture());
+		assertThat(ended.getValue().sessionId()).isEqualTo(dev.id());
+		assertThat(ended.getValue().parentId()).isEqualTo(parentId);
+		assertThat(ended.getValue().state()).isEqualTo("done");
 	}
 }

@@ -32,6 +32,13 @@ public class AggregatePrService {
 	private final AggregateTaskRepository tasks;
 	private final SessionRepository sessions;
 	private final GitOpsService gitOps;
+	/** Phase 28 track X: starts a child's PR-bot / CI loop once its PR exists. Null in unit tests built without it. */
+	private ReviewLoopService review;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setReview(ReviewLoopService review) {
+		this.review = review;
+	}
 
 	public AggregatePrService(AggregateTaskRepository tasks, SessionRepository sessions, GitOpsService gitOps) {
 		this.tasks = tasks;
@@ -40,6 +47,14 @@ public class AggregatePrService {
 	}
 
 	public List<PrResult> openPrs(UUID aggregateId, String title) {
+		return openPrs(aggregateId, title, null);
+	}
+
+	/**
+	 * @param outstanding the last integration round's findings that were not re-reviewed (a capped review): each PR description lists the
+	 *                    ones about its own service and the cross-service ones, labelled as not re-reviewed
+	 */
+	public List<PrResult> openPrs(UUID aggregateId, String title, JsonNode outstanding) {
 		SessionEntity aggregate = sessions.get(aggregateId);
 		if (!aggregate.isAggregate()) {
 			throw new IllegalStateException("this session is not an aggregate session");
@@ -51,20 +66,20 @@ public class AggregatePrService {
 		List<PrResult> results = new ArrayList<>();
 		Map<String, String> urls = new LinkedHashMap<>();   // task key -> PR url, in merge order below
 		for (AggregateTask task : inMergeOrder(all)) {
-			results.add(openOne(aggregate, task, title, urls));
+			results.add(openOne(aggregate, task, title, urls, outstanding));
 		}
 		if (urls.size() >= 2) {
-			refreshBodies(aggregate, all, urls, results);
+			refreshBodies(aggregate, all, urls, results, outstanding);
 		}
 		return inTaskOrder(results, all);
 	}
 
 	/** Publish chain (decision 5a): the PR of one {@code publishes} task, titled after the aggregate. Same rules as {@link #openPrs}. */
 	public PrResult openForTask(SessionEntity aggregate, AggregateTask task) {
-		return openOne(aggregate, task, aggregate.name(), new LinkedHashMap<>());
+		return openOne(aggregate, task, aggregate.name(), new LinkedHashMap<>(), null);
 	}
 
-	private PrResult openOne(SessionEntity aggregate, AggregateTask task, String title, Map<String, String> urls) {
+	private PrResult openOne(SessionEntity aggregate, AggregateTask task, String title, Map<String, String> urls, JsonNode outstanding) {
 		if (!AggregateTask.DONE.equals(task.state()) && !task.inPublishChain()) {
 			return new PrResult(task.key(), "skipped", null, "the task is " + task.state() + ", not done");
 		}
@@ -83,8 +98,9 @@ public class AggregatePrService {
 			}
 			String serviceName = Path.of(task.servicePath()).getFileName().toString();
 			String url = gitOps.createPullRequest(worktree, child.branch(), title + " (" + serviceName + ")",
-					body(aggregate, task, null, null));
+					body(aggregate, task, null, null, outstanding));
 			sessions.attachPr(child.id(), url, gitOps.headSha(worktree)); // the CI poller tracks it from here on
+			startChildLoop(child);
 			urls.put(task.key(), url);
 			return new PrResult(task.key(), "opened", url, null);
 		} catch (RuntimeException e) {
@@ -98,6 +114,18 @@ public class AggregatePrService {
 	 * (its container never sees the user's auth), so the backend pushes for it, then re-arms the CI poller on the new head
 	 * (handover H1). A no-op push ("Everything up-to-date") is harmless when the child pushed by itself.
 	 */
+	/** The PR exists: its PR-bot / CI loop (the child's review block) starts. A failure here never fails the PR. */
+	private void startChildLoop(SessionEntity child) {
+		if (review == null) {
+			return;
+		}
+		try {
+			review.startStageB(child.id());
+		} catch (RuntimeException e) {
+			log.warn("child {}: could not start its PR-bot loop: {}", child.id(), e.getMessage());
+		}
+	}
+
 	private PrResult pushNewCommits(SessionEntity aggregate, AggregateTask task, SessionEntity child, Path worktree) {
 		try {
 			String head = gitOps.headSha(worktree);
@@ -114,7 +142,7 @@ public class AggregatePrService {
 	}
 
 	/** Second pass: every PR body lists all the PRs and the order to merge them in. */
-	private void refreshBodies(SessionEntity aggregate, List<AggregateTask> all, Map<String, String> urls, List<PrResult> results) {
+	private void refreshBodies(SessionEntity aggregate, List<AggregateTask> all, Map<String, String> urls, List<PrResult> results, JsonNode outstanding) {
 		List<AggregateTask> ordered = inMergeOrder(all).stream().filter(t -> urls.containsKey(t.key())).toList();
 		for (AggregateTask task : ordered) {
 			SessionEntity child = sessions.find(task.childId()).orElse(null);
@@ -122,7 +150,7 @@ public class AggregatePrService {
 				continue;
 			}
 			try {
-				gitOps.editPullRequestBody(Path.of(child.worktreePath()), urls.get(task.key()), body(aggregate, task, ordered, urls));
+				gitOps.editPullRequestBody(Path.of(child.worktreePath()), urls.get(task.key()), body(aggregate, task, ordered, urls, outstanding));
 			} catch (RuntimeException e) {
 				log.warn("aggregate {}: could not update the body of {}: {}", aggregate.id(), urls.get(task.key()), e.getMessage());
 				results.replaceAll(r -> r.key().equals(task.key())
@@ -166,12 +194,17 @@ public class AggregatePrService {
 
 	/** The PR description: the child's own report (defanged), then the cross-links. */
 	static String body(SessionEntity aggregate, AggregateTask task, List<AggregateTask> ordered, Map<String, String> urls) {
+		return body(aggregate, task, ordered, urls, null);
+	}
+
+	static String body(SessionEntity aggregate, AggregateTask task, List<AggregateTask> ordered, Map<String, String> urls, JsonNode outstanding) {
 		StringBuilder sb = new StringBuilder();
 		JsonNode h = task.handover();
 		sb.append(field(h, "summary", null));
 		sb.append(field(h, "contractChanges", "Contract changes"));
 		sb.append(field(h, "openIssues", "Open issues"));
 		sb.append(field(h, "testStatus", "Tests"));
+		sb.append(reviewSection(task, outstanding != null && !outstanding.isEmpty() ? outstanding : task.handover() == null ? null : task.handover().get("reviewOutstanding")));
 		sb.append("\n---\nPart of the cross-service change **").append(defang(aggregate.name())).append("** (an Artus aggregate session).\n");
 		if (ordered != null && urls != null) {
 			sb.append("\n### Related pull requests — merge in this order\n");
@@ -183,6 +216,30 @@ public class AggregatePrService {
 			}
 		}
 		return sb.toString();
+	}
+
+	/**
+	 * Findings of a cross-service review that nobody re-reviewed (the round cap was reached): the ones about this service and the
+	 * cross-service ones, as the reviewer wrote them (defanged) — never a claim that they are resolved.
+	 */
+	static String reviewSection(AggregateTask task, JsonNode outstanding) {
+		if (outstanding == null || !outstanding.isArray() || outstanding.isEmpty()) {
+			return "";
+		}
+		String service = java.nio.file.Path.of(task.servicePath()).getFileName().toString();
+		StringBuilder sb = new StringBuilder();
+		for (JsonNode f : outstanding) {
+			String s = f.path("service").asText("cross-service");
+			if (!(s.equals(service) || s.startsWith(service + "(") || s.equals("cross-service"))) {
+				continue;
+			}
+			sb.append("- **").append(f.path("id").asText()).append("** (").append(f.path("severity").asText()).append(", ").append(defang(s)).append(')');
+			if (f.hasNonNull("path") && !f.path("path").asText().isBlank()) {
+				sb.append(" `").append(f.path("path").asText()).append(f.hasNonNull("line") ? ":" + f.path("line").asInt() : "").append('`');
+			}
+			sb.append(" — ").append(defang(f.path("body").asText().replaceAll("\\s+", " "))).append('\n');
+		}
+		return sb.length() == 0 ? "" : "\n### Cross-service review — not re-reviewed\nThe fixes for these findings were not looked at again.\n" + sb;
 	}
 
 	private static String field(JsonNode handover, String name, String heading) {

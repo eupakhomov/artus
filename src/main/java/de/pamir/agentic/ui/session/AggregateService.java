@@ -2,6 +2,7 @@ package de.pamir.agentic.ui.session;
 
 import de.pamir.agentic.ui.config.SettingsService;
 import de.pamir.agentic.ui.git.GitOpsService;
+import de.pamir.agentic.ui.review.ReviewConfig;
 import de.pamir.agentic.ui.git.GitWorktreeService;
 import de.pamir.agentic.ui.journal.JournalPublisher;
 import org.slf4j.Logger;
@@ -97,6 +98,18 @@ public class AggregateService {
 	private java.util.function.Consumer<Runnable> async = task -> de.pamir.agentic.ui.concurrent.FireAndForget.run(
 			"aggregate-handover", log, "automatic handover failed", task);
 	private final Map<UUID, Object> locks = new ConcurrentHashMap<>();
+	/** Phase 28 track X: group reviews (contract / integration) and the children's PR-bot loops. Null in unit tests built without them. */
+	private ReviewLoopService review;
+	private GroupSnapshots groupSnapshots;
+	/** Aggregates whose summary waits for their children's PR-bot / CI loops to end. */
+	private final Set<UUID> loopsAwaited = ConcurrentHashMap.newKeySet();
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setReviews(ReviewLoopService review, GroupSnapshots groupSnapshots) {
+		this.review = review;
+		this.groupSnapshots = groupSnapshots;
+	}
+
 	/** Aggregates already woken for "everything is done" — cleared when the plan changes. */
 	private final Set<UUID> summaryRequested = ConcurrentHashMap.newKeySet();
 
@@ -460,8 +473,30 @@ public class AggregateService {
 			overrides.put("ecosystemPath", aggregate.ecosystemPath());
 		}
 		overrides.put("slackEnabled", aggregate.slackEnabled());
+		ObjectNode childReview = childReviewBlock(aggregate, task);
+		if (childReview != null) {
+			overrides.set("review", childReview);
+		}
 		overrides.put("kickoffPrompt", kickoffPrompt(aggregate, task, upstream));
 		return overrides;
+	}
+
+	/**
+	 * What each child carries of the aggregate's review block: the PR bot and CI fixing (its own PR is opened by Artus once its code was
+	 * reviewed with the others'); self-review is the aggregate's group review. A publisher's CI stays with the publish chain, which already
+	 * asks it to fix and re-report — one mechanism.
+	 */
+	static ObjectNode childReviewBlock(SessionEntity aggregate, AggregateTask task) {
+		JsonNode cfg = aggregate.reviewConfig();
+		if (cfg == null || !(cfg instanceof ObjectNode obj) || !(ReviewConfig.botEnabled(cfg) || ReviewConfig.ciFix(cfg))) {
+			return null;
+		}
+		ObjectNode copy = obj.deepCopy();
+		((ObjectNode) copy.get("self")).put("enabled", false);
+		if (task.publishes()) {
+			((ObjectNode) copy.get("ci")).put("fix", false);
+		}
+		return ReviewConfig.botEnabled(copy) || ReviewConfig.ciFix(copy) ? copy : null;
 	}
 
 	private UUID templateIdOf(SessionEntity aggregate) {
@@ -541,6 +576,7 @@ public class AggregateService {
 			log.warn("aggregate scheduler tick failed: {}", e.getMessage());
 		}
 		publishTick();
+		reviewTick();
 	}
 
 	// ------------------------------------------------------------------ publish chain (decision 5a)
@@ -599,6 +635,9 @@ public class AggregateService {
 		if (old != null && old.has("versions")) {
 			handover.set("versions", old.get("versions")); // typed in before a CI-fix re-report: still the user's answer
 		}
+		if (old != null && old.has("reviewOutstanding")) {
+			handover.set("reviewOutstanding", old.get("reviewOutstanding")); // for the PR description (not re-reviewed)
+		}
 		tasks.finish(task.aggregateId(), task.key(), AggregateTask.PUSHING, handover);
 		settles.remove(task.childId());
 		publishTask(task.aggregateId(), task.key(), AggregateTask.PUSHING, sessions.find(task.childId()).orElse(null),
@@ -640,6 +679,12 @@ public class AggregateService {
 		}
 	}
 
+	private boolean childLoopSettled(AggregateTask task) {
+		SessionEntity child = task.childId() == null ? null : sessions.find(task.childId()).orElse(null);
+		return child == null || child.reviewState() == null || !Set.of(ReviewLoopService.BOT_WAITING, ReviewLoopService.BOT_FIXING,
+				ReviewLoopService.AWAITING_USER).contains(child.reviewState());
+	}
+
 	private void checkAwaitingMerge(AggregateTask task) {
 		String prUrl = task.handover() == null ? null : task.handover().path("prUrl").asText(null);
 		if (prUrl == null) {
@@ -650,7 +695,8 @@ public class AggregateService {
 		// call — a version the user typed in meanwhile must survive
 		switch (res.status()) {
 			case SUCCESS -> {
-				if (!task.handover().path("readyNotified").asBoolean(false)) {
+				// phase 28 track X (decision X7.4): "ready to merge" waits for the child's own PR-bot loop
+				if (!task.handover().path("readyNotified").asBoolean(false) && childLoopSettled(task)) {
 					tasks.mergeHandover(task.aggregateId(), task.key(), mapper.createObjectNode().put("readyNotified", true));
 					long waiting = tasks.findByAggregate(task.aggregateId()).stream().filter(t -> t.dependsOn().contains(task.key())).count();
 					publishTask(task.aggregateId(), task.key(), AggregateTask.AWAITING_MERGE, null,
@@ -849,6 +895,8 @@ public class AggregateService {
 		return switch (task.state()) {
 			case AggregateTask.DONE -> "your task \"" + task.key() + "\" is already done — there is nothing left to report";
 			case AggregateTask.DROPPED -> "your task \"" + task.key() + "\" was dropped from the plan — stop working on it";
+			case AggregateTask.IN_REVIEW -> "your task \"" + task.key() + "\" is in review — a reviewer checks its contract against its consumers; "
+					+ "if changes are needed the aggregate will ask you";
 			default -> "your task \"" + task.key() + "\" is " + task.state().replace('_', ' ') + " (Artus is publishing it) — wait; "
 					+ "if CI fails you will be asked to fix it";
 		};
@@ -873,6 +921,10 @@ public class AggregateService {
 			}
 		}
 		if ("done".equals(h.status()) && task.publishes() && !onlyIfRunning && prs != null && gitOps != null) {
+			SessionEntity aggregate = sessions.find(task.aggregateId()).orElse(null);
+			if (aggregate != null && groupReviewOn(aggregate)) {
+				return beginContractReview(aggregate, task, h); // phase 28 track X: reviewed against its consumers before its PR exists
+			}
 			return beginPublishing(task, h); // not done until its artifact is out: push, PR, merge, CI, version
 		}
 		String state = switch (h.status()) {
@@ -980,15 +1032,281 @@ public class AggregateService {
 		// dropped tasks (S4) left the plan: "every task is done" means every remaining one, and at least one
 		List<AggregateTask> live = all.stream().filter(t -> !AggregateTask.DROPPED.equals(t.state())).toList();
 		if (!live.isEmpty() && live.stream().allMatch(t -> AggregateTask.DONE.equals(t.state())) && summaryRequested.add(aggregateId)) {
-			StringBuilder sb = new StringBuilder("[aggregate] every task is done. Handovers:");
-			for (AggregateTask t : live) {
-				sb.append("\n\n### ").append(t.key()).append(" (").append(Path.of(t.servicePath()).getFileName()).append(", branch ")
-						.append(t.branch()).append(")\n").append(untrusted(t.key(), describe(t.handover())));
+			SessionEntity aggregate = sessions.find(aggregateId).orElse(null);
+			if (aggregate != null && groupReviewOn(aggregate)) {
+				async.accept(() -> startIntegrationReview(aggregateId)); // every task done: the services are reviewed together first
+			} else if (aggregate != null && autoPrOn(aggregate)) {
+				async.accept(() -> finishPlan(aggregateId, null, null));
+			} else {
+				requestSummary(aggregateId, null);
 			}
-			sb.append("\n\nWrite the cross-service summary now (what changed per service, contract changes, the order to merge/"
-					+ "release, open issues), then call record_summary with it. Use read_child_changes if you need to verify "
-					+ "a handover against the real diff.");
-			wake(aggregateId, sb.toString());
+		}
+	}
+
+	/** Asks the aggregate for its cross-service summary (every task is done). {@code preface} = what happened since (reviews, PRs). */
+	private void requestSummary(UUID aggregateId, String preface) {
+		List<AggregateTask> live = tasks.findByAggregate(aggregateId).stream().filter(t -> !AggregateTask.DROPPED.equals(t.state())).toList();
+		StringBuilder sb = new StringBuilder("[aggregate] every task is done.");
+		if (preface != null && !preface.isBlank()) {
+			sb.append(' ').append(preface);
+		}
+		sb.append(" Handovers:");
+		for (AggregateTask t : live) {
+			sb.append("\n\n### ").append(t.key()).append(" (").append(Path.of(t.servicePath()).getFileName()).append(", branch ")
+					.append(t.branch()).append(")\n").append(untrusted(t.key(), describe(t.handover())));
+		}
+		sb.append("\n\nWrite the cross-service summary now (what changed per service, contract changes, the order to merge/"
+				+ "release, open issues), then call record_summary with it. Use read_child_changes if you need to verify "
+				+ "a handover against the real diff.");
+		wake(aggregateId, sb.toString());
+	}
+
+	// ------------------------------------------------------------------ phase 28 track X: cross-service review
+
+	private boolean groupReviewOn(SessionEntity aggregate) {
+		return review != null && groupSnapshots != null && ReviewConfig.selfEnabled(aggregate.reviewConfig());
+	}
+
+	/** Artus opens the PRs itself (the stored review config is the approval) — {@code openPr} defaults to auto whenever a block exists. */
+	private boolean autoPrOn(SessionEntity aggregate) {
+		JsonNode cfg = aggregate.reviewConfig();
+		return prs != null && cfg != null && !cfg.isNull() && !"manual".equals(cfg.path("openPr").asText("auto"));
+	}
+
+	/** A publisher reported done: it waits for its contract review ({@code in_review}) instead of going straight to its PR. */
+	private boolean beginContractReview(SessionEntity aggregate, AggregateTask task, Handover h) {
+		ObjectNode handover = mapper.valueToTree(h);
+		JsonNode old = task.handover();
+		if (old != null && old.has("versions")) {
+			handover.set("versions", old.get("versions"));
+		}
+		tasks.finish(task.aggregateId(), task.key(), AggregateTask.IN_REVIEW, handover);
+		settles.remove(task.childId());
+		publishTask(task.aggregateId(), task.key(), AggregateTask.IN_REVIEW, sessions.find(task.childId()).orElse(null),
+				"contract review — a reviewer checks it against its consumers before its pull request opens", false);
+		async.accept(() -> startContractReview(task.aggregateId(), task.key()));
+		return true;
+	}
+
+	/** Starts (or, after a fix, continues) the contract review of an {@code in_review} task. A busy reviewer slot is retried by the tick. */
+	void startContractReview(UUID aggregateId, String key) {
+		AggregateTask task = taskOrNull(aggregateId, key);
+		if (task == null || !AggregateTask.IN_REVIEW.equals(task.state()) || review == null) {
+			return;
+		}
+		SnapshotSet set;
+		try {
+			set = groupSnapshots.forContract(task, tasks.findByAggregate(aggregateId));
+		} catch (RuntimeException e) {
+			log.warn("aggregate {}: no snapshots for the contract review of {}: {}", aggregateId, key, e.getMessage());
+			continueAfterContract(aggregateId, key, false, "no review: the snapshots could not be made (" + e.getMessage() + ")", null);
+			return;
+		}
+		if (set.changes().isEmpty()) {
+			continueAfterContract(aggregateId, key, false, "no review: the publisher has no commits to review", null);
+			return;
+		}
+		try {
+			review.startGroupReview(aggregateId, GroupReviews.contractStage(key), set,
+					"The reviewed service publishes an artifact other services consume. Its task was: " + task.prompt());
+		} catch (RuntimeException e) {
+			log.warn("aggregate {}: contract review of {} could not start: {}", aggregateId, key, e.getMessage());
+			continueAfterContract(aggregateId, key, false, "no review: " + e.getMessage(), null);
+		}
+	}
+
+	/** Every {@code in_review} task whose aggregate has no review running: the reviewer slot was busy when it reported. */
+	private void reviewTick() {
+		if (review == null) {
+			return;
+		}
+		for (AggregateTask task : tasks.findInStates(List.of(AggregateTask.IN_REVIEW))) {
+			SessionEntity aggregate = sessions.find(task.aggregateId()).orElse(null);
+			if (aggregate == null || aggregate.state() == SessionState.CLOSED || aggregate.state() == SessionState.CLOSING) {
+				continue;
+			}
+			String state = aggregate.reviewState();
+			if (state == null || ReviewLoopService.IDLE.equals(state)) {
+				startContractReview(task.aggregateId(), task.key());
+			}
+		}
+	}
+
+	/** The contract review of {@code key} is over (or never happened): the publish chain goes on. */
+	private void continueAfterContract(UUID aggregateId, String key, boolean approved, String reason, JsonNode outstanding) {
+		synchronized (lock(aggregateId)) {
+			AggregateTask task = taskOrNull(aggregateId, key);
+			if (task == null || !AggregateTask.IN_REVIEW.equals(task.state())) {
+				return; // reopened meanwhile (its child reports again) or dropped
+			}
+			if (!approved && outstanding != null && !outstanding.isEmpty()) {
+				tasks.mergeHandover(aggregateId, key, mapper.createObjectNode().set("reviewOutstanding", outstanding));
+			}
+			journal.record(aggregateId, "review_note", mapper.createObjectNode()
+					.put("message", "contract review of \"" + key + "\": " + reason));
+			AggregateTask fresh = taskOrNull(aggregateId, key);
+			beginPublishing(fresh, handoverOf(fresh.handover()));
+		}
+	}
+
+	private static String clipLine(String text, int max) {
+		String one = text == null ? "" : text.strip().replaceAll("\\s+", " ");
+		return one.length() <= max ? one : one.substring(0, max) + "…";
+	}
+
+	private static Handover handoverOf(JsonNode h) {
+		List<String> artifacts = new ArrayList<>();
+		if (h != null && h.path("artifacts").isArray()) {
+			h.get("artifacts").forEach(a -> artifacts.add(a.asText()));
+		}
+		String contract = h != null && h.hasNonNull("contractChanges") ? h.get("contractChanges").asText() : null;
+		String issues = h != null && h.hasNonNull("openIssues") ? h.get("openIssues").asText() : null;
+		String tests = h != null && h.hasNonNull("testStatus") ? h.get("testStatus").asText() : null;
+		return new Handover(h == null ? "done" : h.path("status").asText("done"), h == null ? "" : h.path("summary").asText(""), artifacts, contract, issues, tests);
+	}
+
+	/**
+	 * The user's "Review now" on an aggregate: the integration review of the finished tasks, whatever the automatic trigger did.
+	 *
+	 * @throws IllegalStateException when review is not enabled for the aggregate or some task is not done yet
+	 */
+	public void requestIntegrationReview(UUID aggregateId) {
+		SessionEntity aggregate = requireAggregate(aggregateId);
+		if (!groupReviewOn(aggregate)) {
+			throw new IllegalStateException("cross-service review is not enabled for this aggregate (Review → Self-review)");
+		}
+		List<AggregateTask> live = tasks.findByAggregate(aggregateId).stream().filter(t -> !AggregateTask.DROPPED.equals(t.state())).toList();
+		if (live.isEmpty() || !live.stream().allMatch(t -> AggregateTask.DONE.equals(t.state()))) {
+			throw new IllegalStateException("every task has to be done first — the integration review looks at the finished services together");
+		}
+		startIntegrationReview(aggregateId);
+	}
+
+	/** Every task is done: the reviewer checks the services together (next round after fixes: the same call again). */
+	void startIntegrationReview(UUID aggregateId) {
+		SessionEntity aggregate = sessions.find(aggregateId).orElse(null);
+		if (aggregate == null || review == null || !groupReviewOn(aggregate)) {
+			return;
+		}
+		List<AggregateTask> all = tasks.findByAggregate(aggregateId).stream().filter(t -> !AggregateTask.DROPPED.equals(t.state())).toList();
+		if (!all.stream().allMatch(t -> AggregateTask.DONE.equals(t.state()))) {
+			return; // something was reopened meanwhile
+		}
+		SnapshotSet set;
+		try {
+			set = groupSnapshots.forIntegration(all);
+		} catch (RuntimeException e) {
+			log.warn("aggregate {}: no snapshots for the integration review: {}", aggregateId, e.getMessage());
+			finishPlan(aggregateId, null, "no integration review: the snapshots could not be made (" + e.getMessage() + ")");
+			return;
+		}
+		if (set.changes().isEmpty()) {
+			finishPlan(aggregateId, null, "no integration review: no service has commits to review");
+			return;
+		}
+		StringBuilder notes = new StringBuilder("The plan the services were built from:");
+		for (AggregateTask t : all) {
+			notes.append("\n- ").append(t.key()).append(" (").append(Path.of(t.servicePath()).getFileName()).append(")")
+					.append(t.dependsOn().isEmpty() ? "" : ", after " + String.join(", ", t.dependsOn())).append(": ").append(clipLine(t.prompt(), 400));
+		}
+		try {
+			review.startGroupReview(aggregateId, GroupReviews.STAGE_INTEGRATION, set, notes.toString());
+		} catch (RuntimeException e) {
+			log.warn("aggregate {}: integration review could not start: {}", aggregateId, e.getMessage());
+			finishPlan(aggregateId, null, "no integration review: " + e.getMessage());
+		}
+	}
+
+	/** A group review ended: a contract review lets the publish chain go on, the integration review lets the PRs open. */
+	@EventListener
+	public void onGroupReviewFinished(GroupReviewFinished event) {
+		if (event.stage().startsWith(GroupReviews.CONTRACT_PREFIX)) {
+			continueAfterContract(event.coordinatorId(), event.stage().substring(GroupReviews.CONTRACT_PREFIX.length()), event.approved(),
+					event.reason(), event.outstanding());
+		} else if (GroupReviews.STAGE_INTEGRATION.equals(event.stage())) {
+			finishPlan(event.coordinatorId(), event.approved() ? null : event.outstanding(), "integration review: " + event.reason());
+		}
+	}
+
+	/**
+	 * The review work is done (or not configured): with {@code openPr: auto} Artus opens every child's PR now and starts the children's
+	 * PR-bot / CI loops; the aggregate is asked for its summary once those have ended (or at once when there are none).
+	 */
+	void finishPlan(UUID aggregateId, JsonNode outstanding, String reviewNote) {
+		SessionEntity aggregate = sessions.find(aggregateId).orElse(null);
+		if (aggregate == null || aggregate.state() == SessionState.CLOSED || aggregate.state() == SessionState.CLOSING) {
+			return;
+		}
+		StringBuilder preface = new StringBuilder();
+		if (reviewNote != null) {
+			preface.append(reviewNote).append('.');
+		}
+		boolean waitForLoops = false;
+		if (autoPrOn(aggregate)) {
+			try {
+				List<AggregatePrService.PrResult> results = prs.openPrs(aggregateId, aggregate.name(), outstanding);
+				List<String> lines = new ArrayList<>();
+				for (var r : results) {
+					lines.add(r.key() + ": " + r.status() + (r.url() == null ? "" : " " + r.url()) + (r.reason() == null ? "" : " (" + r.reason() + ")"));
+				}
+				preface.append(" Artus opened the pull requests (cross-linked in merge order): ").append(String.join("; ", lines)).append('.');
+				waitForLoops = activeChildLoops(aggregateId) > 0;
+			} catch (RuntimeException e) {
+				log.warn("aggregate {}: opening the pull requests failed: {}", aggregateId, e.getMessage());
+				preface.append(" Artus could not open the pull requests (").append(e.getMessage()).append(") — use open_child_prs or the Git panels.");
+			}
+		}
+		if (waitForLoops) {
+			loopsAwaited.add(aggregateId);
+			journal.record(aggregateId, "review_note", mapper.createObjectNode().put("message", "waiting for the children's PR bot / CI loops before the summary"));
+			summaryPreface.put(aggregateId, preface.toString());
+			return;
+		}
+		requestSummary(aggregateId, preface.toString());
+	}
+
+	private final Map<UUID, String> summaryPreface = new ConcurrentHashMap<>();
+
+	private long activeChildLoops(UUID aggregateId) {
+		return tasks.findByAggregate(aggregateId).stream().filter(t -> t.childId() != null)
+				.map(t -> sessions.find(t.childId()).orElse(null))
+				.filter(c -> c != null && c.reviewState() != null && Set.of(ReviewLoopService.BOT_WAITING, ReviewLoopService.BOT_FIXING,
+						ReviewLoopService.AWAITING_USER).contains(c.reviewState())).count();
+	}
+
+	/** A child's PR-bot / CI loop ended: the last one releases the aggregate's summary. */
+	@EventListener
+	public void onReviewLoopEnded(ReviewLoopEnded event) {
+		UUID aggregateId = event.parentId();
+		if (aggregateId == null || !loopsAwaited.contains(aggregateId) || activeChildLoops(aggregateId) > 0) {
+			return;
+		}
+		if (loopsAwaited.remove(aggregateId)) {
+			requestSummary(aggregateId, summaryPreface.remove(aggregateId) + " Every child's PR-bot / CI loop has ended.");
+		}
+	}
+
+	/**
+	 * The aggregate's turn ended while review findings were with it and it reopened nothing: it chose to forward none — the same as a
+	 * developer calling request_review with nothing new. The review ends there ({@code unchanged} → finished), the plan goes on.
+	 */
+	@EventListener
+	public void onTurnSettled(TurnSettled event) {
+		if (review == null) {
+			return;
+		}
+		SessionEntity aggregate = sessions.find(event.sessionId()).orElse(null);
+		if (aggregate == null || !aggregate.isAggregate() || !ReviewLoopService.SELF_FIXING.equals(aggregate.reviewState())) {
+			return;
+		}
+		String stage = review.latestStage(aggregate.id());
+		if (stage == null) {
+			return;
+		}
+		if (stage.startsWith(GroupReviews.CONTRACT_PREFIX)) {
+			async.accept(() -> startContractReview(aggregate.id(), stage.substring(GroupReviews.CONTRACT_PREFIX.length())));
+		} else if (GroupReviews.STAGE_INTEGRATION.equals(stage)) {
+			async.accept(() -> startIntegrationReview(aggregate.id()));
 		}
 	}
 
@@ -1033,7 +1351,8 @@ public class AggregateService {
 		synchronized (lock(aggregateId)) {
 			AggregateTask task = task(aggregateId, key);
 			String state = task.state();
-			boolean reopenable = (AggregateTask.DONE.equals(state) && !task.publishes()) || AggregateTask.AWAITING_MERGE.equals(state);
+			boolean reopenable = (AggregateTask.DONE.equals(state) && !task.publishes()) || AggregateTask.AWAITING_MERGE.equals(state)
+					|| AggregateTask.IN_REVIEW.equals(state); // the contract review's findings go back to the publisher this way
 			if (!reopenable) {
 				return switch (state) {
 					case AggregateTask.DROPPED -> throw new IllegalStateException("task '" + key + "' was dropped from the plan — "

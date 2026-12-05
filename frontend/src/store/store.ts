@@ -4,6 +4,7 @@ import type {
 } from '../protocol';
 import type { WsStatus } from '../api/ws';
 import { CRASH_BACKEND_RESTART } from '../protocol';
+import { stageName } from '../reviewModel';
 
 /** what SessionHousekeeping's startup sweep journals — recognises a restart in journals that predate `cause` */
 const LEGACY_RESTART_MESSAGE = 'backend restarted while session was live';
@@ -133,7 +134,7 @@ export interface ReviewLoopSummary {
 
 export type AggregateTaskState = 'waiting' | 'running' | 'done' | 'blocked' | 'failed'
   // publish chain (a `publishes` task): the child is done, its artifact is not out yet
-  | 'pushing' | 'awaiting_merge' | 'publishing' | 'awaiting_version'
+  | 'in_review' | 'pushing' | 'awaiting_merge' | 'publishing' | 'awaiting_version'
   // a failed/blocked task the aggregate took out of the plan (phase 27 S4) — kept for the record
   | 'dropped';
 
@@ -543,6 +544,12 @@ function reduce(view: SessionView, e: Envelope): SessionView {
     case 'review_config_updated':
       v.review = p['review'] ? { state: view.review?.state ?? null, round: 0, maxRounds: 2, configured: true, reviewerBlocked: false } : null;
       t.push({ kind: 'note', level: 'info', text: p['review'] ? 'review loop configured' : 'review loop switched off' });
+      break;
+    case 'review_note':
+      t.push({ kind: 'note', level: 'info', text: String(p['message'] ?? '') });
+      break;
+    case 'review_group_finished':
+      t.push({ kind: 'note', level: p['approved'] === true ? 'info' : 'warn', text: `${stageName(String(p['stage'] ?? ''))} review over: ${p['reason']}` });
       break;
     case 'review_attention':
       v.review = { ...(view.review ?? { state: null, round: 0, maxRounds: 2, configured: true }), reviewerBlocked: true };

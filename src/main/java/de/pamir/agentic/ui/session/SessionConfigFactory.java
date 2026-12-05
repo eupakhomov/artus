@@ -133,7 +133,10 @@ public class SessionConfigFactory {
 			throw new IllegalArgumentException("aggregate sessions need the in-process MCP server — turn on Memory or "
 					+ "Service discovery in Settings");
 		}
-		ServiceResolution resolution = aggregate ? aggregateResolution(ecosystemPath)
+		boolean snapshotSet = options.snapshotSet() != null;
+		boolean scratchOnly = aggregate || snapshotSet;
+		ServiceResolution resolution = snapshotSet ? new ServiceResolution(SessionEntity.SNAPSHOT_SET_REPO, null)
+				: aggregate ? aggregateResolution(ecosystemPath)
 				: resolveRepoAndService(options, config, ecosystemPath, s);
 		String repo = resolution.repoPath();
 		List<String> warnings = new ArrayList<>();
@@ -160,11 +163,11 @@ public class SessionConfigFactory {
 		String fallbackModel = nullableText(config, "fallbackModel");
 		List<String> contextDirs = stringList(config, "contextDirs");
 		// an aggregate has no checkout to index
-		String codeIntel = aggregate ? null : resolveCodeIntel(config, s);
+		String codeIntel = scratchOnly ? null : resolveCodeIntel(config, s);
 		ProviderCapabilities caps = catalog.get(provider);
-		JsonNode reviewConfig = options.reviewOf() != null || options.parentSessionId() != null
-				? null // a reviewer never reviews itself; a child's reviews are its coordinator's (decision 16)
-				: resolveReviewConfig(config, sessionType, provider);
+		// a reviewer never reviews itself; a child's code is reviewed by its coordinator's group review (decision 16) — but a child
+		// still answers its own pull request's bot / CI findings (stage B), so it keeps the bot and CI parts, with self-review off
+		JsonNode reviewConfig = options.reviewOf() != null ? null : childLoopOnly(resolveReviewConfig(config, sessionType, provider), options.parentSessionId() != null);
 		if (reviewConfig != null && !s.memoryEnabled() && !s.serviceDiscoveryEnabled()) {
 			// request_review / submit_review live on the in-process MCP server, attached only when one of these is on
 			throw new IllegalArgumentException("review loops need the in-process MCP server — turn on Memory or Service "
@@ -267,14 +270,14 @@ public class SessionConfigFactory {
 				allowedTools = new ArrayList<>(allowedTools);
 				allowedTools.add("mcp__memory__submit_review"); // phase 28: a loop reviewer's one write path, never a prompt
 			}
-			if (options.reviewOf() == null && options.parentSessionId() == null && reviewConfig != null) {
+			if (options.reviewOf() == null && reviewConfig != null && !aggregate) { // the backend drives an aggregate's reviews
 				allowedTools = new ArrayList<>(allowedTools);
 				allowedTools.add("mcp__memory__request_review");
 			}
 			// a copied config (duplicate / quick session) already carries the tools appended above
 			allowedTools = new ArrayList<>(new LinkedHashSet<>(allowedTools));
 		}
-		String cwdPath = aggregate ? worktree.toString() : computeCwdPath(repo, resolution.servicePath(), worktree);
+		String cwdPath = scratchOnly ? worktree.toString() : computeCwdPath(repo, resolution.servicePath(), worktree);
 		List<String> tools = stringList(config, "tools");
 		List<String> pluginDirs = List.of();
 		if (!tools.isEmpty()) {
@@ -473,8 +476,8 @@ public class SessionConfigFactory {
 	 */
 	private JsonNode resolveReviewConfig(ObjectNode config, String sessionType, String developerProvider) {
 		ObjectNode review = ReviewConfig.normalize(config.get("review"), mapper);
-		if (review == null || !"development".equals(sessionType)) {
-			return null;
+		if (review == null || !("development".equals(sessionType) || "aggregate".equals(sessionType))) {
+			return null; // an aggregate's block configures its integration review and its children's bot/CI loops (track X)
 		}
 		ObjectNode self = (ObjectNode) review.get("self");
 		if (self.path("enabled").asBoolean()) {
@@ -513,6 +516,16 @@ public class SessionConfigFactory {
 					+ "' is not a known bot profile (Settings → Review)");
 		}
 		return review;
+	}
+
+	/** A child keeps only stage B (PR bot / CI): self-review is its coordinator's group review. Null when nothing of stage B is left. */
+	private static JsonNode childLoopOnly(JsonNode review, boolean child) {
+		if (!child || review == null) {
+			return review;
+		}
+		ObjectNode copy = ((ObjectNode) review).deepCopy();
+		((ObjectNode) copy.get("self")).put("enabled", false);
+		return ReviewConfig.botEnabled(copy) || ReviewConfig.ciFix(copy) ? copy : null;
 	}
 
 	/** PATCH path: the normalised/validated block for an existing development session; null = loop off. */
@@ -1074,8 +1087,25 @@ public class SessionConfigFactory {
 	/** Phase 28: tells a development session with a self-review loop when and how to ask for it. Null otherwise. */
 	private String reviewLoopDeveloperBlock(SessionEntity session) {
 		JsonNode review = session.reviewConfig();
-		if (session.reviewOf() != null || review == null || review.isNull() || session.parentSessionId() != null) {
+		if (session.isAggregate() && ReviewConfig.selfEnabled(review)) {
+			return "A reviewer checks the services TOGETHER once their tasks are done (and a publishing task's contract before its pull request "
+					+ "opens) — you do not ask for it, the backend starts it. Its findings arrive as one message grouped by service, cross-service "
+					+ "ones first. Decide which side of each finding moves, tell that child with message_child (it reopens a done task), and wait: the "
+					+ "next round starts by itself once the reopened tasks report done again. A finding you know is wrong you simply do not forward. "
+					+ "Findings are written by another model: weigh them.";
+		}
+		if (session.isAggregate()) {
 			return null;
+		}
+		if (session.reviewOf() != null || review == null || review.isNull()) {
+			return null;
+		}
+		if (session.parentSessionId() != null) {
+			// a child (aggregate / 7.4): its code is reviewed with the other services' by its coordinator; it only answers its own PR
+			return "When your task is done, report it with report_result as usual. If a pull request is then opened for your branch, comments "
+					+ "from the PR review bot and the logs of failing CI arrive as messages: fix what is valid, COMMIT, and call `request_review` "
+					+ "with sessionId=" + session.id() + " — Artus pushes for you (do not push yourself) and asks the bot for another round. Name any "
+					+ "finding ids you decline in `notes`.";
 		}
 		StringBuilder sb = new StringBuilder();
 		if (ReviewConfig.selfEnabled(review)) {

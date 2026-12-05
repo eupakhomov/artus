@@ -491,6 +491,26 @@ for the write/exec flags prefix rules would let through (`git * --output*`, `--e
 `GET|PATCH /api/review/settings` (defaults, bot profiles, templates, strategies). Journal events: `docs/PROTOCOL.md`. Design/as-built:
 `docs/ARCHITECTURE.md` §3n; Slack: one line per round (`docs/SLACK.md`).
 
+**Cross-service review** (phase 28 track X, no schema change; the aggregate half — 7.4 parents are not built yet): an **aggregate's** `review`
+block (create dialog → Review, template editor) means: `self.*` = the group reviewer (provider/model/effort/template, `maxRounds`), `openPr`
+auto|manual, `bot`/`ci` = what each **child** carries for its own PR (self-review forced off; a publisher's CI stays with its publish chain), `pauseBeforeFix`
+holds a round for you. The backend (`GroupReviews`, a helper of `ReviewLoopService`; `GroupSnapshots` decides what is shown) runs two reviews, each a
+**reviewer over exported snapshots**: `git archive` of every service's exact commit (no `.git`; `SnapshotExporter`/`SnapshotMaterializer`) in a scratch dir
+(`1-orders/`, `changes/<n>-<svc>.diff|.log` computed by the backend, `context/…` = other services as `origin/<default>` **fetched now**, never the local
+checkout, `INDEX.md`) — so a Docker reviewer mounts only its scratch dir and no host git ever runs in a directory a container controls. **Contract
+review** (round stage `K:<task>`): a `publishes` task that reports done goes to the new task state **`in_review`** instead of straight to its PR; the reviewer
+sees the publisher's change + its consumers' current code + the dependent tasks' prompts. **Integration review** (stage `I`): when every task is done, instead
+of waking the aggregate for `record_summary`; every unmerged child's change, merged publishers as context. Findings carry a **`service`** (a changed service or
+`cross-service`, required — `submit_review` rejects the rest) and reach the **aggregate**, grouped by service with `cross-service` first; it decides which side
+moves and forwards with `message_child` (allowed from `in_review`; it reopens the task); when the reopened tasks report done again the next round starts by itself;
+the aggregate ending its turn without reopening anything = "declined everything" (`TurnSettled`). Caps count only rounds that produced a verdict (a failed round is
+retried freely, e.g. `POST /api/sessions/{id}/review/start` = "Review the services now"); at the cap or on `approve` the review ends (`GroupReviewFinished`): a
+contract review lets the publish chain continue (outstanding findings → the PR description), the integration review lets Artus open **every child's PR** (`openPr:
+auto`, cross-linked in merge order, the last round's unresolved findings listed per service as "not re-reviewed") and start each child's PR-bot/CI loop (`request_review`
+works for a child only to answer those findings); the aggregate is asked for its summary once every child loop has ended. A publisher's "ready to merge" waits for
+its bot loop. While a group review is queued or running the aggregate and its idle children **park** so they cannot starve their reviewer of a session slot. A Claude
+snapshot reviewer gets a git-free read-only tool list. Slack gets one line per round (integration / contract labelled).
+
 **Permission modes** (create dialog, or click the widget's mode chip to cycle at
 runtime): `default` (ask for edits & commands), `acceptEdits`, `plan`, and
 `bypassPermissions` — the last skips **every** approval prompt, Bash included, with

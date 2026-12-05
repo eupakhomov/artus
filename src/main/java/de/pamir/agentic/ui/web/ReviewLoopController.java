@@ -1,6 +1,8 @@
 package de.pamir.agentic.ui.web;
 
+import de.pamir.agentic.ui.session.AggregateService;
 import de.pamir.agentic.ui.session.ReviewLoopService;
+import de.pamir.agentic.ui.session.SessionRepository;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,9 +24,13 @@ public class ReviewLoopController {
 	}
 
 	private final ReviewLoopService loop;
+	private final AggregateService aggregates;
+	private final SessionRepository sessions;
 
-	public ReviewLoopController(ReviewLoopService loop) {
+	public ReviewLoopController(ReviewLoopService loop, AggregateService aggregates, SessionRepository sessions) {
 		this.loop = loop;
+		this.aggregates = aggregates;
+		this.sessions = sessions;
 	}
 
 	@GetMapping
@@ -35,7 +41,11 @@ public class ReviewLoopController {
 	/** "Request review now" — also with the loop off (stored block, else the Settings defaults). */
 	@PostMapping("/start")
 	public ObjectNode start(@PathVariable UUID id) {
-		loop.start(id);
+		if (sessions.get(id).isAggregate()) {
+			aggregates.requestIntegrationReview(id); // an aggregate's review is the cross-service one, over its finished tasks
+		} else {
+			loop.start(id);
+		}
 		return loop.view(id);
 	}
 

@@ -9,7 +9,7 @@ const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 6
  * Renders label/content pairs for the dialogs' two-column grid. Nothing here sends anything: the parent turns the draft
  * into the `review` override with {@link configFromDraft}.
  */
-export default function ReviewConfigFields({ draft, onChange, providers, templates, botProfiles, developerProvider }: {
+export default function ReviewConfigFields({ draft, onChange, providers, templates, botProfiles, developerProvider, aggregate = false }: {
   draft: ReviewDraft;
   onChange: (next: ReviewDraft) => void;
   providers: ProviderView[];
@@ -18,6 +18,8 @@ export default function ReviewConfigFields({ draft, onChange, providers, templat
   botProfiles: BotProfile[];
   /** the developer's own provider — the reviewer uses it unless one is picked */
   developerProvider: string;
+  /** an aggregate session: the self-review is the cross-service review of its finished tasks, bot and CI apply to its children's PRs */
+  aggregate?: boolean;
 }) {
   const set = (patch: Partial<ReviewDraft>) => onChange({ ...draft, ...patch });
   const reviewerProvider = draft.provider || developerProvider;
@@ -30,7 +32,7 @@ export default function ReviewConfigFields({ draft, onChange, providers, templat
       <div className="rv-config">
         <label style={row}>
           <input type="checkbox" checked={draft.selfEnabled} onChange={(e) => set({ selfEnabled: e.target.checked })} />
-          Self-review — a reviewer session checks the committed work before the pull request
+          {aggregate ? 'Cross-service review — a reviewer checks the finished services together (and a publisher\'s contract before its PR opens)' : 'Self-review — a reviewer session checks the committed work before the pull request'}
         </label>
         {draft.selfEnabled && (
           <div className="rv-sub">
@@ -55,7 +57,7 @@ export default function ReviewConfigFields({ draft, onChange, providers, templat
         )}
         {anything && (
           <label style={row} title="Artus pushes the branch and opens the PR as you, without a prompt — the stored config is the approval. It never merges.">
-            Open the PR when done
+            {aggregate ? 'Open every child\'s PR when done' : 'Open the PR when done'}
             <select value={draft.openPr} onChange={(e) => set({ openPr: e.target.value as 'auto' | 'manual' })}>
               <option value="auto">auto — Artus pushes and opens it as you</option>
               <option value="manual">manual — I open it</option>
@@ -64,7 +66,7 @@ export default function ReviewConfigFields({ draft, onChange, providers, templat
         )}
         <label style={row}>
           <input type="checkbox" checked={draft.botEnabled} onChange={(e) => set({ botEnabled: e.target.checked })} />
-          Wait for the PR bot — its comments go to the agent, Artus pushes the fixes and asks for another round
+          {aggregate ? 'Wait for the PR bot on each child\'s PR — its comments go to that child, Artus pushes the fixes' : 'Wait for the PR bot — its comments go to the agent, Artus pushes the fixes and asks for another round'}
         </label>
         {draft.botEnabled && (
           <div className="rv-sub">
@@ -79,7 +81,7 @@ export default function ReviewConfigFields({ draft, onChange, providers, templat
         )}
         <label style={row} title="needs Settings → PR checks on">
           <input type="checkbox" checked={draft.ciFix} onChange={(e) => set({ ciFix: e.target.checked })} />
-          Fix failing CI — the failed checks and their log tails go back to the agent
+          {aggregate ? 'Fix failing CI on each child\'s PR (a publisher\'s CI stays with its publish chain)' : 'Fix failing CI — the failed checks and their log tails go back to the agent'}
         </label>
         {draft.ciFix && (
           <div className="rv-sub">

@@ -711,4 +711,19 @@ describe('review loop events (phase 28)', () => {
     useStore.getState().apply(SID, env('review_completed', { stage: 'A', round: 1, verdict: 'approve', summary: '', findings: [] }, 3));
     expect(useStore.getState().views[SID]?.review?.reviewerBlocked).toBe(false);
   });
+
+  it('a group review round arrives as a card with the service on each finding, and its end as a note', () => {
+    useStore.getState().apply(SID, env('review_completed', {
+      stage: 'I', round: 1, verdict: 'changes_requested', summary: 'the seam is broken', reviewerId: 'r',
+      findings: [{ id: 'R1-1', service: 'cross-service', severity: 'blocker', body: 'cents vs euros' }],
+    }, 1));
+    useStore.getState().apply(SID, env('review_group_finished', { stage: 'K:lib', approved: false, reason: 'round cap reached (2)' }, 2));
+    useStore.getState().apply(SID, env('review_note', { message: 'contract review of "lib": approved' }, 3));
+
+    const t = useStore.getState().views[SID]!.transcript;
+    expect(t[0]).toMatchObject({ kind: 'review', stage: 'I', findings: [{ service: 'cross-service' }] });
+    expect(t[1]).toMatchObject({ kind: 'note', level: 'warn' });
+    expect(JSON.stringify(t[1])).toContain('contract review (lib) review over');
+    expect(JSON.stringify(t[2])).toContain('contract review of');
+  });
 });

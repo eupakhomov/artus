@@ -58,6 +58,8 @@ public class ReviewLoopService {
 	public static final String STOPPED = "stopped";
 	public static final String FAILED = "failed";
 	public static final String DONE = "done";
+	/** A coordinator between group reviews (phase 28 track X). */
+	public static final String IDLE = "idle";
 
 	static final Set<String> SEVERITIES = Set.of("blocker", "major", "minor", "nit");
 	/**
@@ -73,6 +75,9 @@ public class ReviewLoopService {
 	 * Denied even though the prefix above matches (deny wins): flags that write a file or run a configured program. Checked live
 	 * with the claude CLI — {@code git diff --output=x} wrote the file under the allow rule alone and was blocked with this one.
 	 */
+	/** A snapshot-set reviewer has no repository: files, the precomputed diffs and nothing that runs git. */
+	static final List<String> REVIEWER_SNAPSHOT_TOOLS = List.of("Read", "Glob", "Grep",
+			"Bash(ls:*)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)");
 	static final List<String> REVIEWER_DENIED_TOOLS = List.of("Bash(git * --output*)", "Bash(git * --ext-diff*)",
 			"Bash(git * --textconv*)", "Bash(git * --no-index*)", "Bash(git * -O*)");
 	static final int MAX_FINDINGS = 50;
@@ -101,6 +106,9 @@ public class ReviewLoopService {
 	static final int MAX_MESSAGE = 30000;
 	static final int CI_LOG_PER_CHECK = 3000;
 	static final int CI_LOG_TOTAL = 12000;
+	/** Phase 28 track X: reviews of a group (aggregate / 7.4 parent) over exported snapshots; a helper of this service, not a bean. */
+	final GroupReviews groups;
+	private final org.springframework.context.ApplicationEventPublisher events;
 	private final Set<UUID> opening = ConcurrentHashMap.newKeySet();
 	private java.util.function.Consumer<Runnable> prKick = r -> Thread.startVirtualThread(r);
 
@@ -116,7 +124,8 @@ public class ReviewLoopService {
 
 	public ReviewLoopService(SessionRepository sessions, ReviewRoundRepository rounds, SessionService sessionService,
 							 GitWorktreeService worktrees, GitCommandRunner git, JournalPublisher journal, ObjectMapper mapper,
-							 ProviderCatalog catalog, ReviewSettingsService reviewSettings, ReviewPrService prs, GitOpsService gitOps, SettingsService settings) {
+							 ProviderCatalog catalog, ReviewSettingsService reviewSettings, ReviewPrService prs, GitOpsService gitOps, SettingsService settings,
+							 SnapshotMaterializer materializer, org.springframework.context.ApplicationEventPublisher events) {
 		this.sessions = sessions;
 		this.rounds = rounds;
 		this.sessionService = sessionService;
@@ -129,6 +138,27 @@ public class ReviewLoopService {
 		this.prs = prs;
 		this.gitOps = gitOps;
 		this.settings = settings;
+		this.events = events;
+		this.groups = new GroupReviews(this, sessions, rounds, sessionService, journal, mapper, materializer, events);
+	}
+
+	/** Starts a group review (the aggregate's entry point; a thin delegate so callers can be tested against a mock). */
+	GroupReviews.Start startGroupReview(UUID coordinatorId, String stage, SnapshotSet set, String notes) {
+		return groups.start(coordinatorId, stage, set, notes);
+	}
+
+	/** The stage of the newest round of this coordinator ({@code I}, {@code K:<task>}, {@code A}…), or null. */
+	String latestStage(UUID coordinatorId) {
+		return rounds.latestAny(coordinatorId).map(Round::stage).orElse(null);
+	}
+
+	/** Runs {@code r} the way the listeners' hand-off does (a virtual thread; inline in tests). */
+	void async(Runnable r) {
+		async.accept(r);
+	}
+
+	void forgetReviewerSettles(UUID reviewerId) {
+		reviewerSettles.remove(reviewerId);
 	}
 
 	/** Test hook: run the listeners' hand-off inline. */
@@ -141,7 +171,7 @@ public class ReviewLoopService {
 		this.prKick = executor;
 	}
 
-	private Object lock(UUID devId) {
+	Object lock(UUID devId) {
 		return locks.computeIfAbsent(devId, k -> new Object());
 	}
 
@@ -215,6 +245,28 @@ public class ReviewLoopService {
 		}
 	}
 
+	/**
+	 * A PR was opened for this session by someone else (the aggregate's PR step, phase 28 track X): from here the loop is stage B —
+	 * the PR bot and/or CI, answered through {@code request_review}. No-op for a session without those configured.
+	 */
+	public void startStageB(UUID devId) {
+		synchronized (lock(devId)) {
+			SessionEntity dev = sessions.get(devId);
+			if (dev.reviewConfig() == null || !(ReviewConfig.botEnabled(dev.reviewConfig()) || ReviewConfig.ciFix(dev.reviewConfig()))) {
+				return;
+			}
+			if (dev.prUrl() == null || dev.prUrl().isBlank()) {
+				throw new IllegalStateException("session has no pull request yet");
+			}
+			if (dev.reviewState() != null && !Set.of(DONE, STOPPED, FAILED).contains(dev.reviewState())) {
+				return; // already running
+			}
+			setState(dev, BOT_WAITING, 0, maxRounds(dev));
+			pushedAt.put(devId, java.time.Instant.now());
+			parkWhenIdle(devId);
+		}
+	}
+
 	/** The user's "Request review now" (works with the loop off: the stored block, else the Settings defaults). */
 	public String start(UUID devId) {
 		synchronized (lock(devId)) {
@@ -282,7 +334,7 @@ public class ReviewLoopService {
 			if (dev.reviewState() == null || Set.of(STOPPED, DONE, FAILED).contains(dev.reviewState())) {
 				throw new IllegalStateException("there is no running review loop");
 			}
-			rounds.latest(devId, STAGE).filter(r -> Set.of(ReviewRoundRepository.QUEUED, ReviewRoundRepository.REVIEWING,
+			rounds.latestAny(devId).filter(r -> Set.of(ReviewRoundRepository.QUEUED, ReviewRoundRepository.REVIEWING,
 					ReviewRoundRepository.HELD).contains(r.state())).ifPresent(r -> rounds.finish(r.id(), ReviewRoundRepository.STOPPED));
 			rounds.listStage(devId, ReviewRoundRepository.STAGE_BOT).stream().filter(r -> ReviewRoundRepository.WAITING.equals(r.state()))
 					.forEach(r -> rounds.finish(r.id(), ReviewRoundRepository.STOPPED));
@@ -293,7 +345,10 @@ public class ReviewLoopService {
 
 	// ------------------------------------------------------------------ reviewer side
 
-	public record FindingInput(String severity, String path, Integer line, String body) {
+	public record FindingInput(String severity, String path, Integer line, String body, String service) {
+		public FindingInput(String severity, String path, Integer line, String body) {
+			this(severity, path, line, body, null);
+		}
 	}
 
 	/** {@code submit_review}: the reviewer's one write path. */
@@ -325,10 +380,14 @@ public class ReviewLoopService {
 					throw new IllegalArgumentException("every finding needs a body");
 				}
 				n++;
+				String service = groups.checkedService(round, f);
 				ObjectNode node = findings.addObject().put("id", "R" + round.round() + "-" + n).put("severity", severity)
 						.put("path", clip(f.path() == null ? "" : f.path().strip(), 500)).put("body", clip(f.body().strip(), MAX_TEXT));
 				if (f.line() != null && f.line() > 0) {
 					node.put("line", f.line());
+				}
+				if (service != null) {
+					node.put("service", service);
 				}
 			}
 			if ("approve".equals(v) && java.util.stream.StreamSupport.stream(findings.spliterator(), false).anyMatch(f -> Set.of("blocker", "major").contains(f.path("severity").asText()))) {
@@ -336,7 +395,7 @@ public class ReviewLoopService {
 			}
 			String text = clip(summary == null ? "" : summary.strip(), MAX_SUMMARY);
 			rounds.complete(round.id(), v, text, findings);
-			ObjectNode payload = mapper.createObjectNode().put("stage", STAGE).put("round", round.round()).put("verdict", v)
+			ObjectNode payload = mapper.createObjectNode().put("stage", round.stage()).put("round", round.round()).put("verdict", v)
 					.put("summary", text).put("reviewerId", reviewerId.toString());
 			payload.set("findings", findings);
 			journal.record(devId, "review_completed", payload);
@@ -350,6 +409,10 @@ public class ReviewLoopService {
 
 	/** What a round's verdict does (docs/plan/phase-28 proposal 12a). Caller holds the loop lock. */
 	private void settleRound(SessionEntity dev, Round round) {
+		if (GroupReviews.isGroupStage(round.stage())) {
+			groups.settle(dev, round);
+			return;
+		}
 		int maxRounds = maxRounds(dev);
 		boolean approve = "approve".equals(round.verdict());
 		boolean noFindings = round.findings().isEmpty();
@@ -432,6 +495,14 @@ public class ReviewLoopService {
 			journal.record(devId, "review_released", mapper.createObjectNode().put("stage", round.stage()).put("round", roundNumber)
 					.put("delivered", clean.size()));
 			boolean stageA = STAGE.equals(round.stage());
+			if (GroupReviews.isGroupStage(round.stage())) {
+				if (clean.isEmpty()) {
+					groups.finish(dev, round.stage(), "the user skipped round " + roundNumber, false, null);
+				} else {
+					groups.deliver(dev, rounds.get(round.id()), clean);
+				}
+				return;
+			}
 			if (clean.isEmpty()) {
 				if (stageA) {
 					moveOn(dev, "the user skipped round " + roundNumber);
@@ -461,11 +532,15 @@ public class ReviewLoopService {
 				if (dev == null || !SELF_QUEUED.equals(dev.reviewState())) {
 					return;
 				}
-				Round round = rounds.latest(devId, STAGE).filter(r -> ReviewRoundRepository.QUEUED.equals(r.state())).orElse(null);
+				Round round = rounds.latestAny(devId).filter(r -> ReviewRoundRepository.QUEUED.equals(r.state())).orElse(null);
 				if (round == null) {
 					return;
 				}
-				startReviewer(dev, round);
+				if (GroupReviews.isGroupStage(round.stage())) {
+					groups.startReviewer(dev, round);
+				} else {
+					startReviewer(dev, round);
+				}
 			}
 		} finally {
 			advancing.remove(devId);
@@ -503,45 +578,8 @@ public class ReviewLoopService {
 	}
 
 	private SessionEntity createReviewer(SessionEntity dev, Round round, String mergeBase) {
+		ObjectNode overrides = reviewerOverrides(dev, false, firstPrompt(dev, round, mergeBase));
 		JsonNode self = dev.reviewConfig().path("self");
-		String provider = self.hasNonNull("provider") ? self.get("provider").asText() : dev.provider();
-		ObjectNode overrides = mapper.createObjectNode().put("provider", provider);
-		if (self.hasNonNull("model")) {
-			overrides.put("model", self.get("model").asText());
-		}
-		if (self.hasNonNull("effort")) {
-			overrides.put("effort", self.get("effort").asText());
-		}
-		String mode = self.hasNonNull("permissionMode") ? self.get("permissionMode").asText() : dev.permissionMode();
-		overrides.put("permissionMode", catalog.get(provider).permissionModes().contains(mode) ? mode : "default");
-		if (dev.ecosystemPath() != null) {
-			overrides.put("ecosystemPath", dev.ecosystemPath());
-		} else {
-			overrides.putNull("ecosystemPath");
-		}
-		if (!dev.contextDirs().isEmpty()) {
-			overrides.set("contextDirs", mapper.valueToTree(dev.contextDirs()));
-		}
-		if (dev.envVars() != null && !dev.envVars().isNull()) {
-			overrides.set("envVars", dev.envVars());
-		}
-		overrides.put("dockerEnabled", dev.dockerEnabled());
-		if (dev.dockerEnabled() && dev.dockerImage() != null) {
-			overrides.put("dockerImage", dev.dockerImage());
-		}
-		if (catalog.get(provider).supports("allowedTools")) {
-			// found in the first live run: a reviewer in acceptEdits asked for approval of `cat`/`git diff`, and nobody is there
-			// to answer in an unattended loop. Pre-approve the read-only inspection set (anything else still prompts).
-			overrides.set("allowedTools", mapper.valueToTree(REVIEWER_READ_ONLY_TOOLS));
-			// an explicit list replaces the default block list, so the defaults (web, notebook) are repeated here
-			List<String> denied = new ArrayList<>(SessionConfigFactory.DEFAULT_DISALLOWED_TOOLS);
-			denied.addAll(REVIEWER_DENIED_TOOLS);
-			overrides.set("disallowedTools", mapper.valueToTree(denied));
-		}
-		overrides.put("slackEnabled", false); // the reviewer posts nothing of its own (decision 21)
-		overrides.put("reflectionEnabled", false);
-		overrides.put("codeIntelEnabled", false);
-		overrides.put("kickoffPrompt", firstPrompt(dev, round, mergeBase));
 		UUID templateId = self.hasNonNull("templateId") ? UUID.fromString(self.get("templateId").asText()) : null;
 		SessionService.CreateOptions options = new SessionService.CreateOptions("review: " + dev.name(), dev.branch(), dev.baseBranch(),
 				dev.repoPath(), templateId, overrides, null, false)
@@ -550,6 +588,64 @@ public class ReviewLoopService {
 			options = options.withServicePath(dev.rawServicePath());
 		}
 		return sessionService.create(options);
+	}
+
+	/**
+	 * What a reviewer of {@code subject} is created with (provider/model/effort/permission from {@code review.self}, the subject's
+	 * ecosystem/Docker/env, no Slack/reflection/code intelligence, an unattended read-only toolset).
+	 *
+	 * @param snapshotSet true for a reviewer over exported snapshots: no repository, so no git in its allow-list at all
+	 */
+	ObjectNode reviewerOverrides(SessionEntity subject, boolean snapshotSet, String kickoffPrompt) {
+		JsonNode self = subject.reviewConfig().path("self");
+		String provider = self.hasNonNull("provider") ? self.get("provider").asText() : subject.provider();
+		ObjectNode overrides = mapper.createObjectNode().put("provider", provider);
+		if (self.hasNonNull("model")) {
+			overrides.put("model", self.get("model").asText());
+		}
+		if (self.hasNonNull("effort")) {
+			overrides.put("effort", self.get("effort").asText());
+		}
+		String mode = self.hasNonNull("permissionMode") ? self.get("permissionMode").asText() : subject.permissionMode();
+		overrides.put("permissionMode", catalog.get(provider).permissionModes().contains(mode) ? mode : "default");
+		if (subject.ecosystemPath() != null) {
+			overrides.put("ecosystemPath", subject.ecosystemPath());
+		} else {
+			overrides.putNull("ecosystemPath");
+		}
+		if (!subject.contextDirs().isEmpty()) {
+			overrides.set("contextDirs", mapper.valueToTree(subject.contextDirs()));
+		}
+		if (subject.envVars() != null && !subject.envVars().isNull()) {
+			overrides.set("envVars", subject.envVars());
+		}
+		Boolean docker = subject.dockerEnabled();
+		String image = subject.dockerImage();
+		if (subject.isAggregate() && subject.childConfig() != null) {
+			// an aggregate itself runs on the host; its Docker choice lives in childConfig and is what its reviewer follows
+			docker = subject.childConfig().path("dockerEnabled").asBoolean(false);
+			image = subject.childConfig().hasNonNull("dockerImage") ? subject.childConfig().get("dockerImage").asText() : null;
+		}
+		overrides.put("dockerEnabled", docker);
+		if (docker && image != null) {
+			overrides.put("dockerImage", image);
+		}
+		if (catalog.get(provider).supports("allowedTools")) {
+			// found in the first live run: a reviewer in acceptEdits asked for approval of `cat`/`git diff`, and nobody is there
+			// to answer in an unattended loop. Pre-approve the read-only inspection set (anything else still prompts).
+			overrides.set("allowedTools", mapper.valueToTree(snapshotSet ? REVIEWER_SNAPSHOT_TOOLS : REVIEWER_READ_ONLY_TOOLS));
+			// an explicit list replaces the default block list, so the defaults (web, notebook) are repeated here
+			List<String> denied = new ArrayList<>(SessionConfigFactory.DEFAULT_DISALLOWED_TOOLS);
+			if (!snapshotSet) {
+				denied.addAll(REVIEWER_DENIED_TOOLS);
+			}
+			overrides.set("disallowedTools", mapper.valueToTree(denied));
+		}
+		overrides.put("slackEnabled", false); // the reviewer posts nothing of its own (decision 21)
+		overrides.put("reflectionEnabled", false);
+		overrides.put("codeIntelEnabled", false);
+		overrides.put("kickoffPrompt", kickoffPrompt);
+		return overrides;
 	}
 
 	private String firstPrompt(SessionEntity dev, Round round, String mergeBase) {
@@ -584,7 +680,7 @@ public class ReviewLoopService {
 				"the developer agent", round.notes());
 	}
 
-	private SessionEntity reusableReviewer(SessionEntity dev) {
+	SessionEntity reusableReviewer(SessionEntity dev) {
 		List<SessionEntity> all = sessions.findReviewersOf(dev.id());
 		for (int i = all.size() - 1; i >= 0; i--) {
 			SessionState s = all.get(i).state();
@@ -596,7 +692,11 @@ public class ReviewLoopService {
 	}
 
 	/** The reviewer could not do its round: tell the developer and move on as if the cap were reached. Caller holds the lock. */
-	private void failRound(SessionEntity dev, Round round, String why) {
+	void failRound(SessionEntity dev, Round round, String why) {
+		if (GroupReviews.isGroupStage(round.stage())) {
+			groups.roundFailed(dev, round, why);
+			return;
+		}
 		rounds.finish(round.id(), ReviewRoundRepository.FAILED);
 		journal.record(dev.id(), "warning", mapper.createObjectNode().put("message", "review round " + round.round() + " failed: " + why));
 		String result = moveOn(dev, "round " + round.round() + " failed (" + why + ")");
@@ -669,7 +769,7 @@ public class ReviewLoopService {
 		}
 	}
 
-	private void closeReviewers(UUID devId) {
+	void closeReviewers(UUID devId) {
 		for (SessionEntity reviewer : sessions.findReviewersOf(devId)) {
 			if (reviewer.state() == SessionState.CLOSED || reviewer.state() == SessionState.CLOSING) {
 				continue;
@@ -737,7 +837,7 @@ public class ReviewLoopService {
 		String state = dev.reviewState();
 		if (SELF_QUEUED.equals(state) || SELF_REVIEWING.equals(state) || BOT_WAITING.equals(state)) {
 			sessionService.parkIfIdle(dev.id()); // decision 13: a session waiting for a review gives its slot back
-		} else if (SELF_FIXING.equals(state) || BOT_FIXING.equals(state)) {
+		} else if ((SELF_FIXING.equals(state) && !dev.isAggregate()) || BOT_FIXING.equals(state)) { // an aggregate routes findings itself
 			synchronized (lock(dev.id())) {
 				if (developerReminders.merge(dev.id(), 1, Integer::sum) == 1) {
 					try {
@@ -754,7 +854,7 @@ public class ReviewLoopService {
 		}
 	}
 
-	private void parkWhenIdle(UUID devId) {
+	void parkWhenIdle(UUID devId) {
 		async.accept(() -> sessionService.parkIfIdle(devId));
 	}
 
@@ -773,7 +873,7 @@ public class ReviewLoopService {
 		if (event.reviewOf() != null) {
 			synchronized (lock(event.reviewOf())) {
 				SessionEntity dev = sessions.find(event.reviewOf()).orElse(null);
-				Round round = rounds.latest(event.reviewOf(), STAGE).orElse(null);
+				Round round = rounds.latestAny(event.reviewOf()).orElse(null);
 				if (dev != null && round != null && ReviewRoundRepository.REVIEWING.equals(round.state())
 						&& event.sessionId().equals(round.reviewerSessionId()) && SELF_REVIEWING.equals(dev.reviewState())) {
 					failRound(dev, round, "the reviewer session was closed");
@@ -831,7 +931,7 @@ public class ReviewLoopService {
 	private void checkReviewer(SessionEntity dev) {
 		synchronized (lock(dev.id())) {
 			SessionEntity fresh = sessions.get(dev.id());
-			Round round = rounds.latest(dev.id(), STAGE).filter(r -> ReviewRoundRepository.REVIEWING.equals(r.state())).orElse(null);
+			Round round = rounds.latestAny(dev.id()).filter(r -> ReviewRoundRepository.REVIEWING.equals(r.state())).orElse(null);
 			if (!SELF_REVIEWING.equals(fresh.reviewState()) || round == null || round.reviewerSessionId() == null) {
 				return;
 			}
@@ -1243,21 +1343,26 @@ public class ReviewLoopService {
 		if (dev.reviewOf() != null) {
 			throw new IllegalStateException("request_review is for the developer session, not a reviewer");
 		}
-		if (dev.parentSessionId() != null) {
-			throw new IllegalStateException("child sessions are not reviewed on their own — their coordinator's review covers them");
+		if (dev.parentSessionId() != null && !BOT_FIXING.equals(dev.reviewState())) {
+			throw new IllegalStateException("child sessions are not reviewed on their own — their coordinator's review covers them; "
+					+ "report your result with report_result (request_review is only for answering the PR bot's or CI's findings)");
 		}
 		if (dev.reviewConfig() == null || dev.reviewConfig().isNull()) {
 			throw new IllegalStateException("no review loop is configured for this session");
 		}
 	}
 
-	private void setState(SessionEntity dev, String state, int round, int maxRounds) {
+	void setState(SessionEntity dev, String state, int round, int maxRounds) {
 		sessions.updateReviewState(dev.id(), state);
+		if (DONE.equals(state) || STOPPED.equals(state) || FAILED.equals(state)) {
+			ReviewLoopEnded ended = new ReviewLoopEnded(dev.id(), dev.parentSessionId(), state);
+			async.accept(() -> events.publishEvent(ended)); // off this lock: an aggregate's listener takes its own
+		}
 		journal.record(dev.id(), "review_loop_changed", mapper.createObjectNode().put("state", state).put("stage", STAGE)
 				.put("round", round).put("maxRounds", maxRounds));
 	}
 
-	private static int maxRounds(SessionEntity dev) {
+	static int maxRounds(SessionEntity dev) {
 		return dev.reviewConfig().path("self").path("maxRounds").asInt(ReviewConfig.DEFAULT_SELF_ROUNDS);
 	}
 
@@ -1275,7 +1380,7 @@ public class ReviewLoopService {
 		return Long.parseLong(git.runOrThrow(worktree, "rev-list", "--count", range).stdout().strip());
 	}
 
-	private static String clip(String text, int max) {
+	static String clip(String text, int max) {
 		return text == null ? null : text.length() <= max ? text : text.substring(0, max) + "…";
 	}
 

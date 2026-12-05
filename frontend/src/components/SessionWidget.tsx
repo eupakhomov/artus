@@ -216,8 +216,8 @@ export default function SessionWidget({
     registerWidget(sessionId, {
       focusComposer: () => composerRef.current?.focus(),
       // an aggregate has no checkout: no Git or Changes panel (the endpoints would answer 409)
-      toggleGit: () => { if (entity?.sessionType !== 'aggregate') setShowGit((v) => !v); },
-      toggleChanges: () => { if (entity?.sessionType !== 'aggregate') setShowChanges((v) => !v); },
+      toggleGit: () => { if (entity?.sessionType !== 'aggregate' && entity?.repoPath !== '(snapshots)') setShowGit((v) => !v); },
+      toggleChanges: () => { if (entity?.sessionType !== 'aggregate' && entity?.repoPath !== '(snapshots)') setShowChanges((v) => !v); },
       respondPermission: (requestId, response) => send({ type: 'permission_response', requestId, ...response }),
     });
     return () => unregisterWidget(sessionId);
@@ -313,8 +313,12 @@ export default function SessionWidget({
   const isSystem = entity?.kind === 'system';
   // an aggregate has no checkout — nothing to diff (the endpoint would answer 409 on every poll)
   const isAggregate = entity?.sessionType === 'aggregate';
+  // no checkout to diff or commit in: an aggregate, or a cross-service reviewer (a scratch dir of exports, phase 28 track X)
+  const isScratch = isAggregate || entity?.repoPath === '(snapshots)';
   // phase 28: a standalone development session can run a review loop (a child's reviews belong to its coordinator)
   const isLoopDeveloper = entity?.sessionType === 'development' && !entity.reviewOf && !entity.parentSessionId && entity.kind !== 'system';
+  // an aggregate with a `review` block shows the same chip/panel for its cross-service review
+  const hasLoop = isLoopDeveloper || (isAggregate && !!view?.review?.configured);
   const loopChip = reviewChip(view?.review?.state, view?.review?.round ?? 0, view?.review?.maxRounds ?? 2, !!view?.review?.configured, !!view?.review?.reviewerBlocked);
   const loopState = view?.review?.state ?? null;
   const loopActive = loopState !== null && !REVIEW_FINISHED.has(loopState);
@@ -323,9 +327,9 @@ export default function SessionWidget({
   }, [loopState]);
   const settled = state === 'IDLE' || state === 'PARKED' || state === 'WAITING_INPUT';
   useEffect(() => {
-    if (isSystem || isAggregate || !entity || !settled) return;
+    if (isSystem || isScratch || !entity || !settled) return;
     void refreshChanges();
-  }, [isSystem, isAggregate, entity, settled, refreshChanges]);
+  }, [isSystem, isScratch, entity, settled, refreshChanges]);
   // Visualize (phase 22): the button's outdated dot, only for a session that already has a diagram
   // and only once its turn is over (the diff is in flux while it runs)
   const diagramSeq = view?.diagram?.seq ?? null;
@@ -396,7 +400,7 @@ export default function SessionWidget({
                 {entity.servicePath.split('/').pop()}
               </span>
             )}
-            {entity?.kind !== 'system' && entity?.sessionType !== 'aggregate' && <span className="chip" title="branch">{entity?.branch}</span>}
+            {entity?.kind !== 'system' && !isScratch && <span className="chip" title="branch">{entity?.branch}</span>}
             {entity?.sessionType === 'aggregate' && (
               <span className="chip" title="aggregate session — plans and coordinates child sessions across services; it has no code or branch of its own">aggregate</span>
             )}
@@ -482,7 +486,7 @@ export default function SessionWidget({
               onClose={() => setChildrenAnchor(null)}
             />
           )}
-          {isLoopDeveloper && loopChip && (
+          {hasLoop && loopChip && (
             <span
               className={`chip clickable rv-${loopChip.tone}${loopChip.tone === 'active' ? ' pulse' : ''}`}
               title={`${loopChip.title} — click for the rounds`}
@@ -558,7 +562,7 @@ export default function SessionWidget({
           onClick={onToggleMinimize}
           title="minimize (x)"
         ><MinimizeToDock /></button>
-        {entity?.kind !== 'system' && entity?.sessionType !== 'aggregate' && (
+        {entity?.kind !== 'system' && !isScratch && (
           <button
             className={`icon-btn${showGit ? ' active' : ''}`}
             onMouseDown={(e) => e.stopPropagation()}
@@ -566,7 +570,7 @@ export default function SessionWidget({
             title="git panel (g)"
           ><GitPanelIcon /></button>
         )}
-        {entity?.kind !== 'system' && entity?.sessionType !== 'aggregate' && (
+        {entity?.kind !== 'system' && !isScratch && (
           <button
             className={`icon-btn with-badge${showChanges ? ' active' : ''}`}
             onMouseDown={(e) => e.stopPropagation()}
@@ -577,7 +581,7 @@ export default function SessionWidget({
             {changes && changes.files.length > 0 && <span className="count-badge">{changes.files.length}</span>}
           </button>
         )}
-        {entity?.kind !== 'system' && entity?.sessionType !== 'aggregate' && (
+        {entity?.kind !== 'system' && !isScratch && (
           <button
             className="icon-btn with-badge"
             disabled={running}
@@ -646,10 +650,10 @@ export default function SessionWidget({
                   },
                 },
               ] : []),
-              ...(isLoopDeveloper ? [
+              ...(hasLoop ? [
                 {
                   icon: <ReviewLoop />,
-                  label: reviewBusy ? 'Starting review…' : 'Request review now',
+                  label: reviewBusy ? 'Starting review…' : isAggregate ? 'Review the services now' : 'Request review now',
                   title: 'start a review round of the committed work now, even if no review loop is configured (uses the Settings → Review defaults)',
                   disabled: reviewBusy || (loopActive && loopState !== 'self_fixing' && loopState !== 'awaiting_user'),
                   onClick: () => {
@@ -701,7 +705,7 @@ export default function SessionWidget({
             onPrCreated={(url) => seed(sessionId, (v) => ({ ...v, prUrl: url, prCheckStatus: 'PENDING' }))}
           />
         )}
-        {isLoopDeveloper && showReview && <ReviewStrip
+        {hasLoop && showReview && <ReviewStrip
           sessionId={sessionId}
           summary={view.review}
           onOpenFile={() => setShowChanges(true)}
@@ -712,6 +716,8 @@ export default function SessionWidget({
           aggregate={view.aggregate}
           onOpen={onOpenSession}
           awaitingApproval={!!view.pendingPermission && isAggregatePlan(view.pendingPermission.toolName)}
+          review={view.review}
+          onOpenReview={() => setShowReview(true)}
         />}
         {view.backgroundTasks.length > 0 && (
           <div className="bg-tasks" title="the agent started these and they are still running — it picks their results up when they finish">

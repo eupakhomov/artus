@@ -4,7 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { BlockMark, TranscriptItem } from '../store/store';
 import { FindingLine } from './ReviewStrip';
-import { sortFindings } from '../reviewModel';
+import { groupByService, sortFindings, stageName } from '../reviewModel';
 import PermissionCard, { type PermissionResponse } from './PermissionCard';
 import { AgentAsset, ExcludeFromMemory, MarkImportant, PopOut, RememberBlock, ToolFailed, ToolOk, ToolRunning } from '../icons';
 import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
@@ -198,13 +198,18 @@ function markClass(seq: number | undefined, ctx: MarkContext | undefined): strin
 
 /** A review round's result in the transcript (phase 28): verdict + findings, collapsed once there are many. */
 function ReviewCard({ item }: { item: Extract<TranscriptItem, { kind: 'review' }> }) {
-  const stage = item.stage === 'A' ? 'self-review' : item.stage === 'C' ? 'CI' : 'PR bot';
+  const stage = stageName(item.stage);
   const verdict = item.verdict ? item.verdict.replace('_', ' ') : `${item.findings.length} finding(s)`;
   return (
     <details className="t-review" open={item.findings.length <= 3}>
       <summary>{stage} · round {item.round} · {verdict}{item.verdict ? ` · ${item.findings.length} finding(s)` : ''}</summary>
       {item.summary && <div className="rv-summary">{item.summary}</div>}
-      {sortFindings(item.findings).map((f) => <FindingLine key={f.id} f={f} />)}
+      {groupByService(sortFindings(item.findings)).map((g) => (
+        <div key={g.service}>
+          {g.findings.some((f) => f.service) && <div className="rv-service">{g.service}</div>}
+          {g.findings.map((f) => <FindingLine key={f.id} f={f} />)}
+        </div>
+      ))}
     </details>
   );
 }

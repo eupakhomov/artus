@@ -135,8 +135,8 @@ public record SessionEntity(
 	 */
 	@JsonProperty("cwdPath")
 	public String cwdPath() {
-		if (isAggregate()) {
-			return worktreePath; // an aggregate has no checkout: its cwd is its own scratch dir
+		if (scratchOnly()) {
+			return worktreePath; // an aggregate / a snapshot-set reviewer has no checkout: its cwd is its own scratch dir
 		}
 		String service = servicePath();
 		if (service.equals(repoPath)) {
@@ -150,6 +150,19 @@ public record SessionEntity(
 	@JsonProperty("aggregate")
 	public boolean isAggregate() {
 		return SESSION_TYPE_AGGREGATE.equals(sessionType);
+	}
+
+	/** {@code repoPath} of a cross-service reviewer (phase 28 track X): its scratch dir holds exports of several repositories. */
+	public static final String SNAPSHOT_SET_REPO = "(snapshots)";
+
+	/** A reviewer over a {@link SnapshotSet}: scratch dir only, no repository of its own. (Not a bean getter on purpose.) */
+	public boolean snapshotSet() {
+		return SNAPSHOT_SET_REPO.equals(repoPath);
+	}
+
+	/** No checkout at all — an aggregate or a snapshot-set reviewer: scratch dir only, no git plumbing, nothing to index. */
+	public boolean scratchOnly() {
+		return isAggregate() || snapshotSet();
 	}
 
 	public static final String SESSION_TYPE_AGGREGATE = "aggregate";

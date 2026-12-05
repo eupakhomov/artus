@@ -291,8 +291,8 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
             )}
           </div>
 
-          {!aggregateTemplate && (
-            <ReviewConfigFields draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
+          {(
+            <ReviewConfigFields aggregate={aggregateTemplate} draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
                                 botProfiles={botProfiles} developerProvider={provider || 'claude'} />
           )}
 

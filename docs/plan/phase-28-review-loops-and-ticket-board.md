@@ -1,6 +1,6 @@
 # Phase 28 — Review loops and the ticket board
 
-Status: **Track R implemented and live-verified (2026-12-05); tracks X and T planned** — every decision in this doc was agreed with the user on 2026-12-05 (Track R
+Status: **Track R implemented and live-verified (2026-12-05); track X aggregate half implemented and live-verified, 7.4 parents (X4) open; track T planned** — every decision in this doc was agreed with the user on 2026-12-05 (Track R
 decisions 1–7 + resolved questions, Track X decisions X1–X6, Track T resolved questions). Feasibility checked against
 the code as of commit `266c76e`. Three tracks: **R** (review loops on one session), **X** (cross-service review — the
 same machinery over several services' snapshots: aggregates and 7.4 parents), **T** (ticket board). Order: R → X → T;
@@ -409,6 +409,29 @@ Track R reviewer review **all of a group's snapshots at once**.
 | A 7.4 parent is a development session with its own worktree; its children report a free-text summary that wakes it; it **cannot message a child or read its diff**; no plan, no contract | `OrchestrationMcpTools` |
 | Docker mounts exactly one repo's `.git` (+ ro overlays) and validates that one layout on every spawn; `GitGuard` guards per session worktree | `DockerLauncher`, phase 27 H0 |
 
+**Status (2026-12-05, track X, aggregate half): implemented and live-verified; 7.4 parents (X4) not built.** As built, where it differs from the text below:
+- **X6 revised (decided with the user):** a cross-service reviewer gets **exported snapshots**, not worktrees — `git archive` of each exact commit in a scratch dir
+  (no `.git`) plus backend-computed diffs/logs (`SnapshotExporter`, `SnapshotMaterializer`, `SnapshotSet`). A Docker reviewer mounts only its scratch dir: no multi-repo
+  mounts, no per-spawn layout validation, no `GitGuard` registration (so step X0 is moot), and the track-R git-config residual does not exist for group reviews.
+  The reviewer has no git history (it gets `changes/<svc>.log`).
+- **No V29.** `review_round.stage` is text: `A` self-review, `I` integration, `K:<task>` contract, `B`/`C` bot/CI. Each stage has its own numbering and cap. `snapshots`
+  holds the `SnapshotSet` entries; `aggregate_task.state` just gains the value `in_review`.
+- The group machinery is `GroupReviews` (a helper owned by `ReviewLoopService`), `GroupSnapshots` (what is shown), `AggregateService` (triggers, `in_review`, routing, PRs,
+  child loops). Findings need a `service`. An aggregate cannot be asked to "call request_review": the next round starts when the reopened tasks report done again, and the
+  aggregate ending its turn without reopening anything means "declined everything".
+- Caps count only rounds that produced a verdict; a failed round is retried freely (`POST …/review/start` on an aggregate = "Review the services now").
+- Children carry the PR-bot / CI part of the aggregate's block (self-review off, a publisher's CI stays with its publish chain); `request_review` works for a child only to
+  answer those findings. The aggregate's summary waits for every child loop (`ReviewLoopEnded`); a publisher's "ready to merge" waits for its bot loop.
+- UI: `in review` task state, a "cross-service review" row in the plan strip, findings grouped by service (cross-service first), the review chip/panel on an aggregate,
+  aggregate wording in the Review group (create dialog, template editor). Slack labels integration/contract rounds.
+- **Live run (aggregate over two scratch services, prompts deliberately disagreeing on cents vs euros):** the integration reviewer found the planted break as a
+  `cross-service` blocker, the aggregate routed the fix to billing, round 3 approved, the aggregate wrote its summary. It also found three bugs, all fixed:
+  (1) the `submit_review` MCP tool's finding record had no `service` — every cross-service submit was rejected (unit tests had skipped the tool layer; `ReviewLoopMcpToolsTest`
+  now covers it); (2) with `ARTUS_MAX_SESSIONS` reached the aggregate and its idle children kept the slots their reviewer was waiting for — decision X11 (park them) was not
+  implemented; (3) a failed round with unchanged commits was treated as "nothing changed" and counted toward the cap.
+- Not exercised live: contract review of a publisher, automatic PR opening of an aggregate (`openPr: manual` was used), the children's bot loops, a Docker aggregate (no
+  `ANTHROPIC_*` credential for Claude in Docker here) — unit-tested only.
+
 ## Decisions (X) — 2026-12-05
 
 X1. **Every cross-service group gets a final integration review.** When a plan has a publishing task it also gets
@@ -520,25 +543,28 @@ X12. **UI.** The aggregate's plan strip gets an **integration review** row (roun
 
 ## Definition of Done (X)
 
-- [ ] Aggregate over two services (no publisher): when both tasks are done, one reviewer reviews both snapshots; a
-      planted contract mismatch is reported as `cross-service`; the aggregate forwards a decision to the right child;
-      after the fix round the PRs open automatically, cross-linked; each PR's bot findings reach its own child.
-- [ ] Aggregate with a publisher: its `done` enters `in_review`; the contract review sees the consumer's current code
-      and the dependent task's prompt; the publish chain continues only after approve/cap; the publisher's
-      ready-to-merge notice waits for its bot loop.
-- [ ] The `record_summary` wake happens after the last bot loop.
-- [ ] 7.4 parent: `request_review` refused until its child has reported with a clean worktree; the round covers
-      both; `message_child` works from the parent; both PRs open and are cross-linked.
-- [ ] Docker aggregate: the integration reviewer runs with both repos mounted; git works in both snapshots.
-- [ ] Round caps respected; at the cap the last round's findings are in the PR bodies, labelled not re-reviewed.
-- [ ] Two children on two packages of one monorepo, and two services with the same folder name: distinct snapshot
-      folders, correct diffs, the reviewer widget shows no Git/Changes controls.
-- [ ] A stale local checkout of a merged publisher does not leak into the final review (context = fetched default).
-- [ ] With `ARTUS_MAX_SESSIONS` = number of children, the integration reviewer still starts (children park).
-- [ ] A child PR with red CI is fixed through 17a; closing the aggregate leaves no reviewer worktrees behind.
-- [ ] A backend restart mid-integration-review resumes it.
-- [ ] Unit tests: aggregate state transitions incl. `in_review`, the parent gate, the snapshot-set prompt, finding
-      grouping; CI green.
+Ticked 2026-12-05 for the aggregate half; "unit" = covered by tests only.
+
+- [x] Aggregate over two services (no publisher): when both tasks are done, one reviewer reviews both snapshots; a planted contract mismatch is reported as
+      `cross-service`; the aggregate forwards a decision to the right child; after the fix round it approves. *(live; the automatic cross-linked PRs and each PR's bot findings
+      reaching its child are unit)*
+- [x] Aggregate with a publisher: its `done` enters `in_review`; the contract review sees the consumers' current code and the dependent task's prompt; the publish chain
+      continues only after approve/cap; "ready to merge" waits for its bot loop. *(unit)*
+- [x] The `record_summary` wake happens after the last bot loop. *(unit)*
+- [ ] 7.4 parent: `request_review` refused until its child has reported with a clean worktree; the round covers both; `message_child` works from the parent; both PRs open and
+      are cross-linked. **Not built.**
+- [x] Docker aggregate: the integration reviewer runs with only its scratch dir mounted; git works in neither (there is none to run). *(unit: `DockerLauncherTest`; not live —
+      Claude in Docker needs an `ANTHROPIC_*` credential)*
+- [x] Round caps respected; at the cap the last round's findings are in the PR bodies, labelled not re-reviewed. *(unit)*
+- [x] Two services with the same folder name / two packages of one monorepo: distinct snapshot folders and service names, correct subpaths. *(unit; the reviewer widget shows no
+      Git/Changes controls: in the UI, not looked at live)*
+- [x] A stale local checkout of a merged publisher does not leak into the final review (context = a freshly fetched default-branch tip). *(unit)*
+- [x] With `ARTUS_MAX_SESSIONS` reached by the group itself, the integration reviewer still starts (the aggregate and its idle children park). *(live)*
+- [x] A child PR with red CI is fixed through 17a; closing the aggregate leaves no reviewer scratch dirs behind. *(CI fixing: unit; reviewer scratch removal on close: unit-level via
+      the scratch-only close branch, observed live — worktrees dir clean afterwards)*
+- [x] A backend restart mid-integration-review resumes it (a crashed reviewer is resumed and nudged). *(live, twice)*
+- [x] Unit tests: aggregate state transitions incl. `in_review`, the snapshot-set prompt, finding grouping, the MCP tool layer; frontend tests and both builds green.
+      **CI green: not checked** (nothing pushed).
 
 ## Manual test script (X)
 

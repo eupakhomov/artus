@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { configFromDraft, draftFromConfig, draftProblem, emptyReviewDraft, findingLocation, reviewChip, sortFindings, summarizeReview } from './reviewModel';
+import { configFromDraft, draftFromConfig, draftProblem, emptyReviewDraft, findingLocation, groupByService, reviewChip, sortFindings, stageName, summarizeReview } from './reviewModel';
 
 describe('review draft <-> config', () => {
   it('round-trips a full block', () => {
@@ -59,5 +59,25 @@ describe('findings helpers', () => {
       { id: 'a', severity: 'nit' }, { id: 'b', severity: 'major' }, { id: 'c', severity: 'unknown' }, { id: 'd', severity: 'major' }, { id: 'e', severity: 'blocker' },
     ]);
     expect(sorted.map((f) => f.id)).toEqual(['e', 'b', 'd', 'a', 'c']);
+  });
+});
+
+describe('cross-service review helpers (phase 28 track X)', () => {
+  it('names every stage', () => {
+    expect(['A', 'I', 'K:lib', 'B', 'C'].map(stageName)).toEqual(['self-review', 'integration review', 'contract review (lib)', 'PR bot', 'CI']);
+  });
+
+  it('groups findings by service with cross-service first and keeps order of appearance', () => {
+    const groups = groupByService([
+      { id: '1', service: 'billing' }, { id: '2', service: 'cross-service' }, { id: '3', service: 'orders' }, { id: '4', service: 'billing' }, { id: '5' },
+    ]);
+    expect(groups.map((g) => g.service)).toEqual(['cross-service', 'billing', 'orders']);
+    expect(groups[0]!.findings.map((f) => f.id)).toEqual(['2', '5']); // no service = cross-service
+    expect(groups[1]!.findings.map((f) => f.id)).toEqual(['1', '4']);
+    expect(groupByService([])).toEqual([]);
+  });
+
+  it('shows an idle coordinator as a quiet chip', () => {
+    expect(reviewChip('idle', 0, 2, true)).toMatchObject({ label: 'review · idle', tone: 'neutral' });
   });
 });

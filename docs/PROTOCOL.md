@@ -336,6 +336,12 @@ approval round-trip. Full mapping tables and rationale:
   `GET /api/sessions/{id}/review` → `{state, config, rounds[{stage, round, state, sha, verdict, summary, answer, reviewerId, findings, heldFindings}]}`.
   Finding ids: `R<round>-<n>` (reviewer), `gh-<comment id>` / `review-<id>` / `comment-<id>` / `summary-<comment id>-<n>` (bot), `ci-<n>` (CI).
   The messages the agent receives wrap everything a reviewer/bot/CI wrote in `<<<review-findings|bot-review|ci-failure … #nonce>>>` markers.
+  Phase 28 track X (cross-service review): a group review's rounds use stage `I` (integration) or `K:<task key>` (contract) in `review_requested` /
+  `review_completed` / `review_held` / `review_released`; their findings carry `service` (a changed service, or `cross-service`) and `review_requested` lists `services`.
+  `review_group_finished {stage, approved, reason}` (a group review ended — approved, capped, nothing new, skipped or failed), `review_note {message}` (an informational
+  line, e.g. a contract review's outcome). A coordinator's `review_loop_changed.state` also takes `idle` (between group reviews). `aggregate_task_changed.state` gains
+  `in_review` (a publisher waiting for its contract review; it may be reopened to `running` by `message_child`). A group reviewer's session has `repoPath: "(snapshots)"`
+  and no checkout (like an aggregate: no Git/Changes/Visualize).
   `child_spawned {childId, childName, service}` — journaled on the parent when
   `spawn_child_session` creates a child (phase 25); `child_attention {childId, childName,
   state}` — journaled on the parent when a child that has not reported yet enters `WAITING_INPUT`

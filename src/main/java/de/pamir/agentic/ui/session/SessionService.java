@@ -87,6 +87,13 @@ public class SessionService {
 
 	/** Phase 28; setter-injected so the many test constructions of this service stay unchanged. */
 	private ReviewRoundRepository reviewRounds;
+	/** Phase 28 track X: exports a group reviewer's snapshots; setter-injected like {@link #reviewRounds}. */
+	private SnapshotMaterializer snapshots;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setSnapshotMaterializer(SnapshotMaterializer snapshots) {
+		this.snapshots = snapshots;
+	}
 
 	@org.springframework.beans.factory.annotation.Autowired
 	void setReviewRounds(ReviewRoundRepository reviewRounds) {
@@ -133,24 +140,24 @@ public class SessionService {
 	public record CreateOptions(String name, String branch, String baseBranch, String repoPath, UUID templateId,
 								JsonNode overrides, Map<String, String> kickoffValues, boolean syncBaseBranch,
 								UUID continuedFromId, UUID parentSessionId, String servicePath, String sessionType,
-								String prUrl, UUID reviewOf, String snapshotSha) {
+								String prUrl, UUID reviewOf, String snapshotSha, SnapshotSet snapshotSet) {
 
 		public CreateOptions(String name, String branch, String baseBranch, String repoPath, UUID templateId,
 							  JsonNode overrides, Map<String, String> kickoffValues, boolean syncBaseBranch) {
 			this(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues, syncBaseBranch, null, null,
-					null, null, null, null, null);
+					null, null, null, null, null, null);
 		}
 
 		/** With an explicit continuation provenance link (7.3's "continue from" picker). */
 		public CreateOptions withContinuedFrom(UUID continuedFromId) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
 		}
 
 		/** With an explicit parent link (7.4's spawn_child_session tool). */
 		public CreateOptions withParent(UUID parentSessionId) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
 		}
 
 		/**
@@ -160,7 +167,7 @@ public class SessionService {
 		 */
 		public CreateOptions withServicePath(String servicePath) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
 		}
 
 		/**
@@ -171,7 +178,7 @@ public class SessionService {
 		 */
 		public CreateOptions withSessionType(String sessionType) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
 		}
 
 		/**
@@ -181,12 +188,18 @@ public class SessionService {
 		 */
 		public CreateOptions withReviewOf(UUID developerId, String snapshotSha) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, developerId, snapshotSha);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, developerId, snapshotSha, null);
+		}
+
+		/** Phase 28 track X: a reviewer of a group (aggregate / 7.4 parent) — scratch dir with exports of {@code set}, no worktree. */
+		public CreateOptions withSnapshotSet(UUID coordinatorId, SnapshotSet set) {
+			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, coordinatorId, null, set);
 		}
 
 		public CreateOptions withPrUrl(String prUrl) {
 			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha);
+					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
 		}
 	}
 
@@ -203,15 +216,19 @@ public class SessionService {
 
 		try {
 			transition(id, SessionState.PROVISIONING);
-			if (options.syncBaseBranch() && !entity.isAggregate()) {
+			if (options.syncBaseBranch() && !entity.scratchOnly()) {
 				worktrees.syncBaseBranch(Path.of(entity.repoPath()), options.baseBranch());
 			}
-			if (entity.isAggregate()) {
+			if (entity.scratchOnly()) {
 				// phase 27 track B: no checkout — the "worktree" is just a scratch dir for the aggregate's own notes
 				try {
 					Files.createDirectories(worktree);
 				} catch (IOException e) {
-					throw new IllegalStateException("cannot create the aggregate's scratch dir " + worktree + ": " + e.getMessage(), e);
+					throw new IllegalStateException("cannot create the scratch dir " + worktree + ": " + e.getMessage(), e);
+				}
+				if (entity.snapshotSet()) {
+					// phase 28 track X: exports of exact commits + the backend-computed diffs, no .git anywhere
+					snapshots.materialize(options.snapshotSet(), worktree);
 				}
 			} else if (entity.reviewOf() != null) {
 				// phase 28: a loop reviewer — a detached checkout of the developer's exact committed HEAD (local ref, no fetch)
@@ -232,7 +249,7 @@ public class SessionService {
 			// cwd, which equals the worktree root for a polyrepo session (servicePath == repoPath) —
 			// byte-identical to before this phase for every existing session.
 			Path assetsRoot = Path.of(entity.cwdPath());
-			if (!entity.isAggregate()) {
+			if (!entity.scratchOnly()) {
 				excludeProvisionedAssets(worktree, assetsRoot); // writes into the checkout's git info/exclude
 			}
 			for (var warning : assets.provision(assetsRoot, entity.skillSources(), entity.agentSources())) {
@@ -570,7 +587,7 @@ public class SessionService {
 				releaseSessionState(id);
 				return;
 			}
-			if (session.isAggregate()) {
+			if (session.scratchOnly()) {
 				// no worktree, nothing dirty to commit: stop the sidecar and drop the scratch dir (children stay open)
 				if (!retry) {
 					transition(id, SessionState.CLOSING);
@@ -580,6 +597,7 @@ public class SessionService {
 				sidecars.removeDockerFiles(session); // H7: a Docker aggregate's home (Codex: a copy of auth.json)
 				transition(id, SessionState.CLOSED);
 				releaseSessionState(id);
+				events.publishEvent(new SessionClosed(id, session.reviewOf())); // phase 28: the loop closes its reviewers / notices a lost one
 				if (session.reflectionEnabled()) {
 					events.publishEvent(new ReflectionRequested(id));
 				}

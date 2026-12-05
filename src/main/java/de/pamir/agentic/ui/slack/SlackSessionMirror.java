@@ -448,9 +448,12 @@ public class SlackSessionMirror {
 		switch (type) {
 			case "review_completed" -> {
 				int findings = p.path("findings").size();
-				if ("A".equals(p.path("stage").asText())) {
+				String stage = p.path("stage").asText();
+				if ("A".equals(stage) || "I".equals(stage) || stage.startsWith("K:")) {
 					String verdict = p.path("verdict").asText("").replace('_', ' ');
-					notice(st, "self-review", ":mag: *Self-review round " + p.path("round").asInt() + "*: " + SlackBlocks.esc(verdict) + ", "
+					String what = "A".equals(stage) ? "Self-review" : "I".equals(stage) ? "Integration review"
+							: "Contract review (" + SlackBlocks.esc(stage.substring(2)) + ")";
+					notice(st, "review round", ":mag: *" + what + " round " + p.path("round").asInt() + "*: " + SlackBlocks.esc(verdict) + ", "
 							+ findings + " finding" + (findings == 1 ? "" : "s"));
 				} else {
 					notice(st, "bot review", ":robot_face: *PR bot review received*: " + (findings == 0 ? "nothing to fix"

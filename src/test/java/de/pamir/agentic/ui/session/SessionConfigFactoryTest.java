@@ -1185,7 +1185,7 @@ class SessionConfigFactoryTest {
 
 	private SessionConfigFactory reviewFactory() {
 		return new SessionConfigFactory(propsWithLinearKey("", "authtoken"), fakeSettings(false, true, false), null,
-				mapper, null, 8080, fakeCatalog(Map.of("claude", fullCapabilities())), null, null, null, null);
+				mapper, org.mockito.Mockito.mock(de.pamir.agentic.ui.memory.MemoryEpisodeRepository.class), 8080, fakeCatalog(Map.of("claude", fullCapabilities())), null, null, null, null);
 	}
 
 	private SessionEntity prepareDevWithReview(SessionConfigFactory factory, String reviewJson, String sessionType) {
@@ -1268,15 +1268,41 @@ class SessionConfigFactoryTest {
 		assertThat(plain.reviewConfig()).isNotNull();
 		assertThat(plain.allowedTools()).contains("mcp__memory__request_review");
 
-		// an aggregate's child / a 7.4 child: its coordinator's review covers it (decision 16)
+		// an aggregate's child / a 7.4 child: its coordinator's review covers its code (decision 16); with only self-review configured
+		// there is nothing left for it, so no loop and no tool
 		SessionEntity child = factory.prepare(UUID.randomUUID(), Path.of("/worktree"), base.withParent(UUID.randomUUID())).entity();
 		assertThat(child.reviewConfig()).isNull();
 		assertThat(child.allowedTools()).doesNotContain("mcp__memory__request_review");
+
+		// ...but a child keeps the PR-bot / CI part (self-review forced off) and may call request_review to answer them
+		ObjectNode withBot = mapper.createObjectNode().put("provider", "claude");
+		withBot.set("review", mapper.readTree("{\"self\":{\"enabled\":true},\"bot\":{\"enabled\":true,\"profile\":\"p\"}}"));
+		SessionConfigFactory botFactory = reviewFactory();
+		var settings = org.mockito.Mockito.mock(de.pamir.agentic.ui.review.ReviewSettingsService.class);
+		org.mockito.Mockito.when(settings.profile("p")).thenReturn(Optional.of(de.pamir.agentic.ui.review.BotProfile.mossReview()));
+		botFactory.setReviewSettings(settings);
+		SessionEntity botChild = botFactory.prepare(UUID.randomUUID(), Path.of("/worktree"), new SessionService.CreateOptions("s", "branch", "main",
+				System.getProperty("user.dir"), null, withBot, Map.of(), false).withParent(UUID.randomUUID())).entity();
+		assertThat(botChild.reviewConfig().path("self").path("enabled").asBoolean(true)).isFalse();
+		assertThat(botChild.reviewConfig().path("bot").path("enabled").asBoolean()).isTrue();
+		assertThat(botChild.allowedTools()).contains("mcp__memory__request_review");
+		assertThat(botFactory.extraSystemPrompt(botChild)).contains("report_result", "request_review");
 
 		// a loop's reviewer gets submit_review and nothing of the loop config
 		SessionEntity reviewer = factory.prepare(UUID.randomUUID(), Path.of("/worktree"), base.withSessionType("review").withReviewOf(UUID.randomUUID(), "abc1234")).entity();
 		assertThat(reviewer.reviewConfig()).isNull();
 		assertThat(reviewer.allowedTools()).contains("mcp__memory__submit_review").doesNotContain("mcp__memory__request_review");
 		assertThat(reviewer.reflectionEnabled()).isFalse();
+	}
+
+	@Test
+	void anAggregateMayCarryAReviewBlockButIsNeverToldToCallRequestReview() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		overrides.set("review", mapper.readTree("{\"self\":{\"enabled\":true,\"maxRounds\":2},\"bot\":{\"enabled\":false}}"));
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+
+		assertThat(e.reviewConfig().path("self").path("enabled").asBoolean()).isTrue();
+		assertThat(e.allowedTools()).doesNotContain("mcp__memory__request_review");
+		assertThat(aggregateFactory(true, true).extraSystemPrompt(e)).contains("TOGETHER", "message_child").doesNotContain("call `request_review`");
 	}
 }

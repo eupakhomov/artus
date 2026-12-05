@@ -101,6 +101,7 @@ export function reviewChip(state: string | null | undefined, round: number, maxR
     case 'bot_waiting': return { label: 'B · waiting for bot/CI', tone: 'active', title: 'the pull request is open; waiting for the PR bot and/or CI' };
     case 'bot_fixing': return { label: 'B · fixing', tone: 'active', title: 'bot or CI findings are with the developer' };
     case 'awaiting_user': return { label: 'review · needs you', tone: 'attention', title: 'the loop is waiting for your decision' };
+    case 'idle': return { label: 'review · idle', tone: 'neutral', title: 'no cross-service review is running — one starts when the tasks are done (or a publisher reports)' };
     case 'done': return { label: 'review done', tone: 'ok', title: 'the review loop finished' };
     case 'stopped': return { label: 'review stopped', tone: 'neutral', title: 'the review loop was stopped' };
     case 'failed': return { label: 'review failed', tone: 'error', title: 'the review loop failed' };
@@ -109,6 +110,27 @@ export function reviewChip(state: string | null | undefined, round: number, maxR
 }
 
 /** States in which the loop is over (no more actions but the transcript). */
+/** Human name of a review round's stage: A self-review, I integration, K:<task> contract, B the PR bot, C CI. */
+export function stageName(stage: string): string {
+  if (stage === 'A') return 'self-review';
+  if (stage === 'I') return 'integration review';
+  if (stage.startsWith('K:')) return `contract review (${stage.slice(2)})`;
+  if (stage === 'C') return 'CI';
+  return 'PR bot';
+}
+
+/** Findings of a cross-service review grouped by service, `cross-service` first, otherwise in order of appearance. */
+export function groupByService<T extends { service?: string }>(findings: T[]): { service: string; findings: T[] }[] {
+  const order: string[] = ['cross-service'];
+  const map = new Map<string, T[]>([['cross-service', []]]);
+  for (const f of findings) {
+    const key = f.service ?? 'cross-service';
+    if (!map.has(key)) { map.set(key, []); order.push(key); }
+    map.get(key)!.push(f);
+  }
+  return order.map((service) => ({ service, findings: map.get(service)! })).filter((g) => g.findings.length > 0);
+}
+
 export const REVIEW_FINISHED = new Set(['done', 'stopped', 'failed']);
 
 /** `path:line` for a finding, or '' when it is not anchored. */

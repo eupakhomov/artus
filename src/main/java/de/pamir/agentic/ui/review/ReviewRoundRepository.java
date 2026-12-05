@@ -114,6 +114,12 @@ public class ReviewRoundRepository {
 				.params(sessionId, stage).query(rowMapper).optional();
 	}
 
+	/** The newest round of any stage (a coordinator has stage A, integration and contract rounds side by side). */
+	public Optional<Round> latestAny(UUID sessionId) {
+		return jdbc.sql("SELECT * FROM review_round WHERE session_id = ? ORDER BY started_at DESC, round DESC LIMIT 1")
+				.param(sessionId).query(rowMapper).optional();
+	}
+
 	public Optional<Round> find(UUID sessionId, String stage, int round) {
 		return jdbc.sql("SELECT * FROM review_round WHERE session_id = ? AND stage = ? AND round = ?")
 				.params(sessionId, stage, round).query(rowMapper).optional();

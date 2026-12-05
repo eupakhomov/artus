@@ -2,10 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../api/rest';
 import type { ReviewFinding, ReviewLoopView, ReviewRoundView } from '../protocol';
 import { Retry, Interrupt } from '../icons';
-import { findingLocation, REVIEW_FINISHED, sortFindings } from '../reviewModel';
+import { findingLocation, groupByService, REVIEW_FINISHED, sortFindings, stageName } from '../reviewModel';
 import type { ReviewLoopSummary } from '../store/store';
 
-const STAGE_LABEL: Record<string, string> = { A: 'self-review', B: 'PR bot', C: 'CI' };
 
 /**
  * The review loop's panel on a developer widget (phase 28 proposal 20): the rounds with their findings, and — when the loop
@@ -79,7 +78,7 @@ export default function ReviewStrip({ sessionId, summary, onOpenFile, onClose }:
       {loop && loop.rounds.length === 0 && <div className="rv-empty">no round yet — the agent asks for one with request_review (or use ⋯ → Request review now)</div>}
       {held && held.heldFindings && (
         <div className="rv-held">
-          <div className="rv-held-title">Held — {STAGE_LABEL[held.stage] ?? held.stage} round {held.round}: choose what the agent gets</div>
+          <div className="rv-held-title">Held — {stageName(held.stage)} round {held.round}: choose what the agent gets</div>
           {sortFindings(held.heldFindings).map((f) => (
             <div key={f.id} className="rv-held-row">
               <label className="rv-held-pick">
@@ -121,13 +120,18 @@ function RoundRow({ r, onOpenFile }: { r: ReviewRoundView; onOpenFile?: (path: s
     <div className="rv-round">
       <button className="rv-round-head" onClick={() => setOpen((o) => !o)}>
         <span className={`rv-dot state-${r.verdict ?? r.state}`} />
-        <span className="rv-round-title">{STAGE_LABEL[r.stage] ?? r.stage} · round {r.round}</span>
+        <span className="rv-round-title">{stageName(r.stage)} · round {r.round}</span>
         <span className="rv-round-meta">{verdict}{count > 0 ? ` · ${count} finding${count === 1 ? '' : 's'}` : ''}</span>
       </button>
       {open && (
         <div className="rv-round-body">
           {r.summary && <div className="rv-summary">{r.summary}</div>}
-          {sortFindings(r.findings ?? []).map((f) => <FindingLine key={f.id} f={f} onOpenFile={onOpenFile} />)}
+          {groupByService(sortFindings(r.findings ?? [])).map((g) => (
+            <div key={g.service}>
+              {g.findings.some((f) => f.service) && <div className="rv-service">{g.service}</div>}
+              {g.findings.map((f) => <FindingLine key={f.id} f={f} onOpenFile={onOpenFile} />)}
+            </div>
+          ))}
           {r.answer && <div className="rv-answer"><b>Developer's answer:</b> {r.answer}</div>}
         </div>
       )}
@@ -140,6 +144,7 @@ export function FindingLine({ f, onOpenFile }: { f: ReviewFinding; onOpenFile?: 
     <div className="rv-finding">
       <span className={`rv-sev sev-${f.severity}`}>{f.severity}</span>
       <span className="rv-id">{f.id}</span>
+      {f.service && <span className="rv-svc" title="the service this finding is about">{f.service}</span>}
       <FindingLocation f={f} onOpenFile={onOpenFile} />
       <div className="rv-finding-body">{f.body}</div>
     </div>

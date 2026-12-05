@@ -16,7 +16,8 @@ import java.util.UUID;
 @Component
 public class ReviewLoopMcpTools {
 
-	public record FindingParam(String severity, String path, Integer line, String body) {
+	/** {@code service} is required in a cross-service review (one of the service names in INDEX.md, or {@code cross-service}); ignored otherwise. */
+	public record FindingParam(String severity, String path, Integer line, String body, String service) {
 	}
 
 	private final ReviewLoopService loop;
@@ -43,7 +44,9 @@ public class ReviewLoopMcpTools {
 			annotations = @McpTool.McpAnnotations(title = "Submit review", readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false),
 			description = "Loop reviewer sessions only: report the result of this review round to the developer. verdict is "
 					+ "'approve' or 'changes_requested'; findings are [{severity: blocker|major|minor|nit, path, line, body}]. "
-					+ "'approve' may not carry blocker/major findings. Call exactly once per round, then end your turn.")
+					+ "'approve' may not carry blocker/major findings. In a CROSS-SERVICE review every finding also needs `service`: "
+					+ "one of the service names listed in INDEX.md, or 'cross-service' for a problem between services. Call exactly once per "
+					+ "round, then end your turn.")
 	public String submitReview(
 			@McpToolParam(required = true, description = "Your session id, given in your system prompt")
 			String sessionId,
@@ -51,10 +54,10 @@ public class ReviewLoopMcpTools {
 			String verdict,
 			@McpToolParam(required = true, description = "Short summary of the review")
 			String summary,
-			@McpToolParam(required = false, description = "Findings: [{severity, path, line?, body}]")
+			@McpToolParam(required = false, description = "Findings: [{severity, path, line?, body, service?}] — service is required in a cross-service review")
 			List<FindingParam> findings) {
 		List<ReviewLoopService.FindingInput> inputs = findings == null ? List.of() : findings.stream()
-				.map(f -> new ReviewLoopService.FindingInput(f.severity(), f.path(), f.line(), f.body())).toList();
+				.map(f -> new ReviewLoopService.FindingInput(f.severity(), f.path(), f.line(), f.body(), f.service())).toList();
 		return loop.submitReview(parse(sessionId), verdict, summary, inputs);
 	}
 
