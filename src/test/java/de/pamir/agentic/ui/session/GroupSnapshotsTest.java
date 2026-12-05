@@ -124,4 +124,25 @@ class GroupSnapshotsTest {
 		assertThat(e.repoPath()).isEqualTo("/mono");
 		assertThat(e.service()).isEqualTo("web");
 	}
+
+	@Test
+	void aParentSetHoldsTheParentAndEveryChildAsAChangeWithNoContext() {
+		UUID p = child("orders", "a".repeat(40), 2);
+		UUID c1 = child("billing", "b".repeat(40), 1);
+		UUID c2 = child("ui", "c".repeat(40), 0); // nothing committed: left out
+		SessionEntity parent = sessions.find(p).orElseThrow().toBuilder().servicePath("/eco/orders").build();
+		SessionEntity k1 = sessions.find(c1).orElseThrow().toBuilder().servicePath("/eco/billing").name("billing: feat/y").build();
+		SessionEntity k2 = sessions.find(c2).orElseThrow().toBuilder().servicePath("/eco/ui").build();
+		when(sessions.find(p)).thenReturn(Optional.of(parent));
+		when(sessions.find(c1)).thenReturn(Optional.of(k1));
+
+		SnapshotSet set = snapshots.forParent(parent, List.of(k1, k2));
+
+		assertThat(set.changes()).extracting(SnapshotSet.Entry::service).containsExactly("orders", "billing");
+		assertThat(set.changes()).extracting(SnapshotSet.Entry::folder).containsExactly("1-orders", "2-billing");
+		assertThat(set.changes().get(0).note()).contains("parent session's own change");
+		assertThat(set.changes().get(1).note()).contains("untrusted");
+		assertThat(set.context()).isEmpty();
+		assertThat(set.findingServices()).containsExactly("orders", "billing", "cross-service");
+	}
 }

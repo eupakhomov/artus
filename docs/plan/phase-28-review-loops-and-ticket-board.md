@@ -1,6 +1,6 @@
 # Phase 28 — Review loops and the ticket board
 
-Status: **Track R implemented and live-verified (2026-12-05); track X aggregate half implemented and live-verified, 7.4 parents (X4) open; track T planned** — every decision in this doc was agreed with the user on 2026-12-05 (Track R
+Status: **Track R implemented and live-verified (2026-12-05); track X implemented and live-verified (aggregates and 7.4 parents); track T planned** — every decision in this doc was agreed with the user on 2026-12-05 (Track R
 decisions 1–7 + resolved questions, Track X decisions X1–X6, Track T resolved questions). Feasibility checked against
 the code as of commit `266c76e`. Three tracks: **R** (review loops on one session), **X** (cross-service review — the
 same machinery over several services' snapshots: aggregates and 7.4 parents), **T** (ticket board). Order: R → X → T;
@@ -409,7 +409,7 @@ Track R reviewer review **all of a group's snapshots at once**.
 | A 7.4 parent is a development session with its own worktree; its children report a free-text summary that wakes it; it **cannot message a child or read its diff**; no plan, no contract | `OrchestrationMcpTools` |
 | Docker mounts exactly one repo's `.git` (+ ro overlays) and validates that one layout on every spawn; `GitGuard` guards per session worktree | `DockerLauncher`, phase 27 H0 |
 
-**Status (2026-12-05, track X, aggregate half): implemented and live-verified; 7.4 parents (X4) not built.** As built, where it differs from the text below:
+**Status (2026-12-05, track X): aggregate half and 7.4 parents (X4) implemented and live-verified.** As built, where it differs from the text below:
 - **X6 revised (decided with the user):** a cross-service reviewer gets **exported snapshots**, not worktrees — `git archive` of each exact commit in a scratch dir
   (no `.git`) plus backend-computed diffs/logs (`SnapshotExporter`, `SnapshotMaterializer`, `SnapshotSet`). A Docker reviewer mounts only its scratch dir: no multi-repo
   mounts, no per-spawn layout validation, no `GitGuard` registration (so step X0 is moot), and the track-R git-config residual does not exist for group reviews.
@@ -429,6 +429,11 @@ Track R reviewer review **all of a group's snapshots at once**.
   (1) the `submit_review` MCP tool's finding record had no `service` — every cross-service submit was rejected (unit tests had skipped the tool layer; `ReviewLoopMcpToolsTest`
   now covers it); (2) with `ARTUS_MAX_SESSIONS` reached the aggregate and its idle children kept the slots their reviewer was waiting for — decision X11 (park them) was not
   implemented; (3) a failed round with unchanged commits was treated as "nothing changed" and counted toward the cap.
+- **X4 (7.4 parents), as built:** `ParentReviewService`. `message_child` is the existing tool (a non-aggregate caller is routed to it; the "task key" is the child's session
+  id / name / service folder). The gate and the PR step are in CLAUDE.md "7.4 parents". Live: a parent on `orders` spawned a child on `billing` (cents vs euros again): gate passed after
+  the child reported, one review over both, the `cross-service` blocker was routed to the child with `message_child`, round 2 approved; on `eupakhomov/artus-test` with `openPr: auto`
+  Artus opened the child's PR and the parent's, each listing the other (then closed). Not done: the parent's chip counts its snapshots ("1/2 · 3 services") — the generic review
+  chip is shown, rounds list per service; a parent waits for none of its children's bot loops.
 - Not exercised live: contract review of a publisher, automatic PR opening of an aggregate (`openPr: manual` was used), the children's bot loops, a Docker aggregate (no
   `ANTHROPIC_*` credential for Claude in Docker here) — unit-tested only.
 
@@ -551,8 +556,8 @@ Ticked 2026-12-05 for the aggregate half; "unit" = covered by tests only.
 - [x] Aggregate with a publisher: its `done` enters `in_review`; the contract review sees the consumers' current code and the dependent task's prompt; the publish chain
       continues only after approve/cap; "ready to merge" waits for its bot loop. *(unit)*
 - [x] The `record_summary` wake happens after the last bot loop. *(unit)*
-- [ ] 7.4 parent: `request_review` refused until its child has reported with a clean worktree; the round covers both; `message_child` works from the parent; both PRs open and
-      are cross-linked. **Not built.**
+- [x] 7.4 parent: `request_review` refused until its child has reported with a clean worktree; the round covers both; `message_child` works from the parent; both PRs open and
+      are cross-linked. *(live + unit; the child's bot loop on those PRs unit only)*
 - [x] Docker aggregate: the integration reviewer runs with only its scratch dir mounted; git works in neither (there is none to run). *(unit: `DockerLauncherTest`; not live —
       Claude in Docker needs an `ANTHROPIC_*` credential)*
 - [x] Round caps respected; at the cap the last round's findings are in the PR bodies, labelled not re-reviewed. *(unit)*

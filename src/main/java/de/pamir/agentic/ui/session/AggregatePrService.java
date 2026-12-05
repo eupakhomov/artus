@@ -223,10 +223,14 @@ public class AggregatePrService {
 	 * cross-service ones, as the reviewer wrote them (defanged) — never a claim that they are resolved.
 	 */
 	static String reviewSection(AggregateTask task, JsonNode outstanding) {
+		return reviewSection(task.servicePath(), outstanding);
+	}
+
+	static String reviewSection(String servicePath, JsonNode outstanding) {
 		if (outstanding == null || !outstanding.isArray() || outstanding.isEmpty()) {
 			return "";
 		}
-		String service = java.nio.file.Path.of(task.servicePath()).getFileName().toString();
+		String service = java.nio.file.Path.of(servicePath).getFileName().toString();
 		StringBuilder sb = new StringBuilder();
 		for (JsonNode f : outstanding) {
 			String s = f.path("service").asText("cross-service");

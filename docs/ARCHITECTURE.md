@@ -669,7 +669,7 @@ a container (per-spawn layout validation, `GitGuard` registration, the git-confi
 `AggregateService` adds the `in_review` state, the two triggers (publisher done / every task done), the "forwarded nothing" rule, automatic PRs
 (`AggregatePrService.openPrs(…, outstanding)`) and the wait for children's loops (`ReviewLoopEnded`); children carry the bot/CI part of the block
 (`childReviewBlock`) and start their stage B when their PR opens (`ReviewLoopService.startStageB`). Parking the coordinator and its idle children while the
-reviewer waits (X11) is what keeps `ARTUS_MAX_SESSIONS` from deadlocking a group — found live. Known gaps: 7.4 parents (X4), multi-round bot loops across
+reviewer waits (X11) is what keeps `ARTUS_MAX_SESSIONS` from deadlocking a group — found live. 7.4 parents (X4) are a second coordinator kind on the same machinery: `ParentReviewService` supplies the gate (`child_reported` newer than the last `parent_message`, idle/parked, clean worktrees), `GroupSnapshots.forParent` (parent + children as synthetic tasks, no context entries) and, on `GroupReviewFinished`, the children's PRs and the parent's own through the ordinary loop (`ReviewLoopService.proceedAfterGroupReview`, the related-PR hooks in `ReviewPrService.openOrPush` and after `afterPr`). Known gaps: multi-round bot loops across
 children were only exercised in unit tests, the reviewer's `export-ignore`d files are not part of its snapshot.
 
 **Known gaps.** CI log text for runs whose logs `gh run view --log-failed` cannot fetch (the finding then has only the check links); budget

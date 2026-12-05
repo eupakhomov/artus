@@ -491,7 +491,7 @@ for the write/exec flags prefix rules would let through (`git * --output*`, `--e
 `GET|PATCH /api/review/settings` (defaults, bot profiles, templates, strategies). Journal events: `docs/PROTOCOL.md`. Design/as-built:
 `docs/ARCHITECTURE.md` §3n; Slack: one line per round (`docs/SLACK.md`).
 
-**Cross-service review** (phase 28 track X, no schema change; the aggregate half — 7.4 parents are not built yet): an **aggregate's** `review`
+**Cross-service review** (phase 28 track X, no schema change; aggregates, and — last paragraph — 7.4 parents): an **aggregate's** `review`
 block (create dialog → Review, template editor) means: `self.*` = the group reviewer (provider/model/effort/template, `maxRounds`), `openPr`
 auto|manual, `bot`/`ci` = what each **child** carries for its own PR (self-review forced off; a publisher's CI stays with its publish chain), `pauseBeforeFix`
 holds a round for you. The backend (`GroupReviews`, a helper of `ReviewLoopService`; `GroupSnapshots` decides what is shown) runs two reviews, each a
@@ -510,6 +510,18 @@ auto`, cross-linked in merge order, the last round's unresolved findings listed 
 works for a child only to answer those findings); the aggregate is asked for its summary once every child loop has ended. A publisher's "ready to merge" waits for
 its bot loop. While a group review is queued or running the aggregate and its idle children **park** so they cannot starve their reviewer of a session slot. A Claude
 snapshot reviewer gets a git-free read-only tool list. Slack gets one line per round (integration / contract labelled).
+
+**7.4 parents** (phase 28 track X4, `ParentReviewService`): a standalone development session with `review.self` on that spawned children with
+`spawn_child_session` is a lightweight coordinator. `message_child(sessionId, taskKey = the child's session id / name / service folder, message)` is open to it
+(a `[message from parent …]` message plus a `parent_message` journal event on the child; no task state). `request_review` is **refused until every open child
+is idle/parked, has reported with `report_result` since the parent's last message to it and has a clean worktree** (the error lists what is missing, as does a
+dirty parent); then ONE review (stage `I`, same machinery as an aggregate's) covers the parent's HEAD and every child's HEAD as exported snapshots, findings
+carry a `service` and go to the parent, which fixes its own and forwards the rest with `message_child`, then calls `request_review` again (the same caps/"nothing
+new = declined" rules; the parent is not chased while it waits for children). At the end (`GroupReviewFinished`) `openPr: auto` makes Artus open **each child's PR**
+(`parent.name (service)`, body = the child's report defanged + unresolved findings) and start its PR-bot / CI loop (a child carries the parent's bot/CI part,
+self-review off — `ReviewConfig.childLoopBlock`, passed by `spawn_child_session`), then the parent's own PR through the ordinary loop; the parent's PR lists the
+children's PRs, and once it exists every child's PR body is rewritten to list all of them. `manual`: no PR is opened, the parent waits for one. A parent with
+`self` off or no open child keeps the single-session review. No waiting for the children's bot loops (an aggregate waits for them before its summary).
 
 **Permission modes** (create dialog, or click the widget's mode chip to cycle at
 runtime): `default` (ask for edits & commands), `acceptEdits`, `plan`, and

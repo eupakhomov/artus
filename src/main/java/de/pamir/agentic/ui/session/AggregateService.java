@@ -487,16 +487,7 @@ public class AggregateService {
 	 * asks it to fix and re-report — one mechanism.
 	 */
 	static ObjectNode childReviewBlock(SessionEntity aggregate, AggregateTask task) {
-		JsonNode cfg = aggregate.reviewConfig();
-		if (cfg == null || !(cfg instanceof ObjectNode obj) || !(ReviewConfig.botEnabled(cfg) || ReviewConfig.ciFix(cfg))) {
-			return null;
-		}
-		ObjectNode copy = obj.deepCopy();
-		((ObjectNode) copy.get("self")).put("enabled", false);
-		if (task.publishes()) {
-			((ObjectNode) copy.get("ci")).put("fix", false);
-		}
-		return ReviewConfig.botEnabled(copy) || ReviewConfig.ciFix(copy) ? copy : null;
+		return ReviewConfig.childLoopBlock(aggregate.reviewConfig(), task.publishes());
 	}
 
 	private UUID templateIdOf(SessionEntity aggregate) {
@@ -1220,6 +1211,10 @@ public class AggregateService {
 	/** A group review ended: a contract review lets the publish chain go on, the integration review lets the PRs open. */
 	@EventListener
 	public void onGroupReviewFinished(GroupReviewFinished event) {
+		SessionEntity coordinator = sessions.find(event.coordinatorId()).orElse(null);
+		if (coordinator == null || !coordinator.isAggregate()) {
+			return; // a 7.4 parent's review: ParentReviewService
+		}
 		if (event.stage().startsWith(GroupReviews.CONTRACT_PREFIX)) {
 			continueAfterContract(event.coordinatorId(), event.stage().substring(GroupReviews.CONTRACT_PREFIX.length()), event.approved(),
 					event.reason(), event.outstanding());

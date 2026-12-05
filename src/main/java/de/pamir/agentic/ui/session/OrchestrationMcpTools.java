@@ -150,6 +150,11 @@ public class OrchestrationMcpTools {
 			overrides.put("ecosystemPath", parent.ecosystemPath());
 		}
 		overrides.put("kickoffPrompt", childPrompt);
+		// phase 28 track X4: the parent's group review covers the child's code; the child only answers its own PR's bot / CI findings
+		ObjectNode childReview = de.pamir.agentic.ui.review.ReviewConfig.childLoopBlock(parent.reviewConfig(), false);
+		if (childReview != null) {
+			overrides.set("review", childReview);
+		}
 		String childName = service.getFileName() + ": " + branch;
 		SessionEntity child = sessionService.create(new SessionService.CreateOptions(childName, branch, baseBranch,
 				repoRoot.toString(), null, overrides, null, false).withParent(parent.id()).withServicePath(servicePath));

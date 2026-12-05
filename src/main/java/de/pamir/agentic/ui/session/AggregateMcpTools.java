@@ -63,6 +63,13 @@ public class AggregateMcpTools {
 		this.mapper = mapper;
 	}
 
+	private ParentReviewService parentReviews;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setParentReviews(ParentReviewService parentReviews) {
+		this.parentReviews = parentReviews;
+	}
+
 	@McpTool(name = "plan_children",
 			annotations = @McpTool.McpAnnotations(title = "Plan child tasks", readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false),
 			description = "Aggregate sessions only: submit the complete plan — one task per service (servicePath from "
@@ -110,11 +117,20 @@ public class AggregateMcpTools {
 					+ "e.g. to unblock it or to ask for a change. It answers by working and, when done, calling report_result again. "
 					+ "Messaging a done task (or one whose pull request is still open) reopens it: it is running again until the "
 					+ "child reports, and dependents that have not started wait for that report. A merged or published task cannot "
-					+ "be reopened — add a new task with plan_children instead.")
+					+ "be reopened — add a new task with plan_children instead. A session that spawned children with spawn_child_session "
+					+ "may use it too: taskKey is then the child's session id (or its name / service folder), and the child is asked to "
+					+ "fix, commit and report_result again.")
 	public String messageChild(
 			@McpToolParam(required = true, description = "Your session id, given in your system prompt") String sessionId,
-			@McpToolParam(required = true, description = "The task key from the plan") String taskKey,
+			@McpToolParam(required = true, description = "The task key from the plan (a parent that used spawn_child_session: the child's session id, name or service folder)") String taskKey,
 			@McpToolParam(required = true, description = "What the child should do or know") String message) {
+		SessionEntity caller = sessions.get(UUID.fromString(sessionId));
+		if (!caller.isAggregate()) {
+			if (parentReviews == null) {
+				throw new IllegalStateException("this tool is for aggregate sessions only");
+			}
+			return parentReviews.messageChild(caller, taskKey, message);
+		}
 		AggregateTask task = aggregates.task(aggregateId(sessionId), taskKey);
 		if (task.childId() == null) {
 			throw new IllegalStateException("task '" + taskKey + "' has no child session yet (state: " + task.state() + ")");

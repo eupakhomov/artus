@@ -119,6 +119,24 @@ public final class ReviewConfig {
 		return config != null && config.path("bot").path("enabled").asBoolean(false);
 	}
 
+	/**
+	 * What a child of an aggregate or a 7.4 parent carries: the coordinator's PR-bot / CI part with self-review off (the coordinator's
+	 * group review covers the child's code). Null when that leaves nothing to do. {@code ciFixOff}: a publisher's CI stays with its chain.
+	 */
+	public static ObjectNode childLoopBlock(JsonNode config, boolean ciFixOff) {
+		if (!(config instanceof ObjectNode obj) || !(botEnabled(config) || ciFix(config))) {
+			return null;
+		}
+		ObjectNode copy = obj.deepCopy();
+		if (copy.get("self") instanceof ObjectNode self) {
+			self.put("enabled", false);
+		}
+		if (ciFixOff && copy.get("ci") instanceof ObjectNode ci) {
+			ci.put("fix", false);
+		}
+		return botEnabled(copy) || ciFix(copy) ? copy : null;
+	}
+
 	public static boolean ciFix(JsonNode config) {
 		return config != null && config.path("ci").path("fix").asBoolean(false);
 	}

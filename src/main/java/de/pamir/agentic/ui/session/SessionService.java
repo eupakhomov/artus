@@ -483,7 +483,8 @@ public class SessionService {
 	}
 
 	/** The review loop's own tools: answered by the backend (phase 28 proposal 10a) — Codex has no allowedTools to pre-approve them. */
-	static final java.util.Set<String> LOOP_TOOLS = java.util.Set.of("mcp__memory__request_review", "mcp__memory__submit_review");
+	static final java.util.Set<String> LOOP_TOOLS = java.util.Set.of("mcp__memory__request_review", "mcp__memory__submit_review",
+			"mcp__memory__message_child");
 
 	/**
 	 * Allows exactly the loop's own tools for a session that is part of a loop (a developer with a {@code review} config, or

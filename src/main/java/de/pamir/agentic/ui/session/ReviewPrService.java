@@ -34,6 +34,13 @@ public class ReviewPrService {
 	private final GitAssistService assist;
 	private final ReviewRoundRepository rounds;
 
+	private org.springframework.beans.factory.ObjectProvider<ParentReviewService> parents;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setParents(org.springframework.beans.factory.ObjectProvider<ParentReviewService> parents) {
+		this.parents = parents;
+	}
+
 	public ReviewPrService(SessionRepository sessions, GitOpsService gitOps, GitAssistService assist, ReviewRoundRepository rounds) {
 		this.sessions = sessions;
 		this.gitOps = gitOps;
@@ -80,7 +87,8 @@ public class ReviewPrService {
 			commits.forEach(c -> fallback.append("- ").append(c.subject()).append('\n'));
 			body = fallback.toString();
 		}
-		String full = AggregatePrService.defang(body) + reviewSection(rounds.list(dev.id()));
+		ParentReviewService parentReview = parents == null ? null : parents.getIfAvailable();
+		String full = AggregatePrService.defang(body) + reviewSection(rounds.list(dev.id())) + (parentReview == null ? "" : parentReview.relatedSection(dev));
 		String url = gitOps.createPullRequest(worktree, dev.branch(), AggregatePrService.defang(title).replace('\n', ' '), full);
 		sessions.attachPr(dev.id(), url, gitOps.headSha(worktree)); // the CI poller tracks it from here on
 		return new Outcome(url, true);

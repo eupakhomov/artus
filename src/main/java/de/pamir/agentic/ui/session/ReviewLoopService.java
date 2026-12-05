@@ -142,6 +142,31 @@ public class ReviewLoopService {
 		this.groups = new GroupReviews(this, sessions, rounds, sessionService, journal, mapper, materializer, events);
 	}
 
+	/** Phase 28 track X4: the 7.4 parent's group review. Resolved lazily — that service depends on this one. */
+	private org.springframework.beans.factory.ObjectProvider<ParentReviewService> parents;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setParents(org.springframework.beans.factory.ObjectProvider<ParentReviewService> parents) {
+		this.parents = parents;
+	}
+
+	private ParentReviewService parentReviews() {
+		return parents == null ? null : parents.getIfAvailable();
+	}
+
+	/**
+	 * A 7.4 parent's group review ended: the parent's own pull request comes next (Artus opens it, or the user does — {@code openPr}); the
+	 * children's were opened by {@link ParentReviewService} just before. Only a loop that is still idle after the review moves on.
+	 */
+	void proceedAfterGroupReview(UUID parentId, String reason) {
+		synchronized (lock(parentId)) {
+			SessionEntity dev = sessions.get(parentId);
+			if (IDLE.equals(dev.reviewState())) {
+				moveOn(dev, reason);
+			}
+		}
+	}
+
 	/** Starts a group review (the aggregate's entry point; a thin delegate so callers can be tested against a mock). */
 	GroupReviews.Start startGroupReview(UUID coordinatorId, String stage, SnapshotSet set, String notes) {
 		return groups.start(coordinatorId, stage, set, notes);
@@ -188,6 +213,10 @@ public class ReviewLoopService {
 			String state = dev.reviewState();
 			if (BOT_FIXING.equals(state)) {
 				return requestBotRound(dev, notes);
+			}
+			ParentReviewService parentReview = parentReviews();
+			if (parentReview != null && parentReview.applies(dev)) {
+				return parentReview.request(dev, notes); // a 7.4 parent: one review over its own change and its children's
 			}
 			if (state != null && !SELF_FIXING.equals(state)) {
 				throw new IllegalStateException("a review is already in progress (" + describe(state) + ") — end your turn and wait for its result");
@@ -763,6 +792,10 @@ public class ReviewLoopService {
 	private void afterPr(SessionEntity dev) {
 		boolean stageB = ReviewConfig.botEnabled(dev.reviewConfig()) || ReviewConfig.ciFix(dev.reviewConfig());
 		setState(dev, stageB ? BOT_WAITING : DONE, 0, maxRounds(dev));
+		ParentReviewService parentReview = parentReviews();
+		if (parentReview != null) {
+			async.accept(() -> parentReview.linkChildren(dev)); // a parent's PR exists: the children's descriptions list it
+		}
 		if (stageB) {
 			pushedAt.put(dev.id(), java.time.Instant.now());
 			parkWhenIdle(dev.id()); // a session waiting for the bot / CI gives its slot back
@@ -837,7 +870,8 @@ public class ReviewLoopService {
 		String state = dev.reviewState();
 		if (SELF_QUEUED.equals(state) || SELF_REVIEWING.equals(state) || BOT_WAITING.equals(state)) {
 			sessionService.parkIfIdle(dev.id()); // decision 13: a session waiting for a review gives its slot back
-		} else if ((SELF_FIXING.equals(state) && !dev.isAggregate()) || BOT_FIXING.equals(state)) { // an aggregate routes findings itself
+		} else if ((SELF_FIXING.equals(state) && !dev.isAggregate() && !GroupReviews.isGroupStage(latestStage(dev.id()))) || BOT_FIXING.equals(state)) {
+			// an aggregate routes findings itself; a parent in a group review is waiting for its children, not silent
 			synchronized (lock(dev.id())) {
 				if (developerReminders.merge(dev.id(), 1, Integer::sum) == 1) {
 					try {

@@ -129,4 +129,17 @@ class ReviewConfigTest {
 			store.put(key, value);
 		}
 	}
+
+	@Test
+	void aChildCarriesTheCoordinatorsBotAndCiPartWithSelfReviewOff() {
+		var cfg = mapper.readTree("{\"self\":{\"enabled\":true},\"openPr\":\"auto\",\"bot\":{\"enabled\":true},\"ci\":{\"fix\":true}}");
+		var child = ReviewConfig.childLoopBlock(cfg, false);
+		assertThat(ReviewConfig.selfEnabled(child)).isFalse();
+		assertThat(ReviewConfig.botEnabled(child)).isTrue();
+		assertThat(ReviewConfig.ciFix(child)).isTrue();
+		assertThat(ReviewConfig.selfEnabled(cfg)).isTrue(); // the coordinator's own block is untouched
+		assertThat(ReviewConfig.ciFix(ReviewConfig.childLoopBlock(cfg, true))).isFalse(); // a publisher's CI stays with its chain
+		assertThat(ReviewConfig.childLoopBlock(mapper.readTree("{\"self\":{\"enabled\":true},\"bot\":{\"enabled\":false},\"ci\":{\"fix\":false}}"), false)).isNull();
+		assertThat(ReviewConfig.childLoopBlock(null, false)).isNull();
+	}
 }

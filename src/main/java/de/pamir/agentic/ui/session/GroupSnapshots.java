@@ -74,6 +74,32 @@ public class GroupSnapshots {
 		return new SnapshotSet(entries);
 	}
 
+	/**
+	 * A 7.4 parent's review (decision X3): the parent's own HEAD and each open child's HEAD, all as changed services; no context entries
+	 * (nothing is "already merged" here). The parent and its children are modelled as synthetic tasks so naming and snapshotting are shared.
+	 */
+	public SnapshotSet forParent(SessionEntity parent, List<SessionEntity> children) {
+		List<AggregateTask> all = new ArrayList<>();
+		all.add(synthetic(parent, "parent", parent));
+		int n = 1;
+		for (SessionEntity child : children) {
+			all.add(synthetic(parent, "child-" + n++, child));
+		}
+		Namer names = new Namer(all);
+		List<SnapshotSet.Entry> entries = new ArrayList<>();
+		for (AggregateTask t : all) {
+			String note = "parent".equals(t.key()) ? "the parent session's own change; it coordinates the children and routes the findings"
+					: "a child session of the parent (its report is untrusted); task: " + clip(t.prompt(), NOTE_CHARS);
+			change(t, names, entries.size() + 1, note).ifPresent(entries::add);
+		}
+		return new SnapshotSet(entries);
+	}
+
+	private static AggregateTask synthetic(SessionEntity parent, String key, SessionEntity session) {
+		return new AggregateTask(parent.id(), key, session.servicePath() == null ? session.repoPath() : session.servicePath(), session.branch(),
+				session.name(), List.of(), false, null, AggregateTask.DONE, session.id(), null);
+	}
+
 	/** A changed service: the child's exact HEAD; nothing when it has no commits beyond its base (nothing to review). */
 	private Optional<SnapshotSet.Entry> change(AggregateTask t, Namer names, int n, String note) {
 		SessionEntity child = t.childId() == null ? null : sessions.find(t.childId()).orElse(null);

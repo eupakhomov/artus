@@ -848,4 +848,35 @@ class ReviewLoopServiceTest {
 		assertThat(ended.getValue().parentId()).isEqualTo(parentId);
 		assertThat(ended.getValue().state()).isEqualTo("done");
 	}
+
+	@Test
+	void aParentWithChildrenGetsItsRequestReviewAnsweredByTheParentReviewService() {
+		ParentReviewService parentReview = mock(ParentReviewService.class);
+		when(parentReview.applies(any())).thenReturn(true);
+		when(parentReview.request(any(), any())).thenReturn("group requested");
+		loop.setParents(providerOf(parentReview));
+
+		assertThat(loop.requestReview(dev.id(), "notes")).isEqualTo("group requested");
+		verify(parentReview).request(any(), eq("notes"));
+		assertThat(rounds.list(dev.id())).isEmpty(); // no single-session round
+	}
+
+	@Test
+	void afterAParentsGroupReviewItsOwnPrOpensAndOnlyAnIdleLoopMovesOn() {
+		loop.proceedAfterGroupReview(dev.id(), "ended"); // no loop state: nothing happens
+		verify(prs, never()).openOrPush(any());
+
+		dev = dev.toBuilder().reviewState("idle").build();
+		loop.proceedAfterGroupReview(dev.id(), "ended");
+
+		verify(prs).openOrPush(any());
+		assertThat(dev.reviewState()).isEqualTo("done"); // opened (bot / CI off): the loop is finished
+	}
+
+	@SuppressWarnings("unchecked")
+	private static org.springframework.beans.factory.ObjectProvider<ParentReviewService> providerOf(ParentReviewService s) {
+		var p = mock(org.springframework.beans.factory.ObjectProvider.class);
+		when(p.getIfAvailable()).thenReturn(s);
+		return p;
+	}
 }

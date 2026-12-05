@@ -342,6 +342,8 @@ approval round-trip. Full mapping tables and rationale:
   line, e.g. a contract review's outcome). A coordinator's `review_loop_changed.state` also takes `idle` (between group reviews). `aggregate_task_changed.state` gains
   `in_review` (a publisher waiting for its contract review; it may be reopened to `running` by `message_child`). A group reviewer's session has `repoPath: "(snapshots)"`
   and no checkout (like an aggregate: no Git/Changes/Visualize).
+  X4: `parent_message {parentId}` is journaled on a child when its 7.4 parent sends it a `message_child` (the parent's review gate then needs a newer `child_reported`);
+  a 7.4 parent's group review uses the same stage `I` rounds, and `review_note` lists the children's PRs Artus opened.
   `child_spawned {childId, childName, service}` — journaled on the parent when
   `spawn_child_session` creates a child (phase 25); `child_attention {childId, childName,
   state}` — journaled on the parent when a child that has not reported yet enters `WAITING_INPUT`

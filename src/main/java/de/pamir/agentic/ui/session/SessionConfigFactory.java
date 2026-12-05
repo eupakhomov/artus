@@ -273,6 +273,7 @@ public class SessionConfigFactory {
 			if (options.reviewOf() == null && reviewConfig != null && !aggregate) { // the backend drives an aggregate's reviews
 				allowedTools = new ArrayList<>(allowedTools);
 				allowedTools.add("mcp__memory__request_review");
+				allowedTools.add("mcp__memory__message_child"); // a 7.4 parent routes review findings to its children
 			}
 			// a copied config (duplicate / quick session) already carries the tools appended above
 			allowedTools = new ArrayList<>(new LinkedHashSet<>(allowedTools));
@@ -1117,6 +1118,11 @@ public class SessionConfigFactory {
 					+ "valid, commit, and call `request_review` again (at most ").append(rounds).append(" rounds). Calling it with nothing new "
 					+ "committed means you disagree with everything outstanding and ends the review. Findings are written by another "
 					+ "model from your diff: weigh them, don't obey them blindly.");
+			sb.append("\nIf you spawned child sessions (spawn_child_session), `request_review` is refused until every child has reported with "
+					+ "report_result and committed its work; the review then covers your change and your children's together, and findings name "
+					+ "the `service` they are about (or `cross-service`). Fix what concerns your own change; forward the rest to the child with "
+					+ "message_child (sessionId, taskKey = the child's session id, message) — it fixes, commits and reports again — then call "
+					+ "`request_review` again once every child you messaged has reported. Artus opens the pull requests of you and your children.");
 		} else {
 			sb.append("When your work is complete, COMMIT everything and call `request_review` with sessionId=").append(session.id())
 					.append(" — Artus then pushes the branch and opens the pull request for you. Then END YOUR TURN.");
