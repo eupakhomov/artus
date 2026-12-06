@@ -4,6 +4,8 @@ import de.pamir.agentic.ui.config.SettingsService;
 import de.pamir.agentic.ui.git.GitOpsService;
 import de.pamir.agentic.ui.review.ReviewConfig;
 import de.pamir.agentic.ui.git.GitWorktreeService;
+import de.pamir.agentic.ui.journal.EventJournal;
+import de.pamir.agentic.ui.journal.EventJournal.JournalEvent;
 import de.pamir.agentic.ui.journal.JournalPublisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -101,13 +103,24 @@ public class AggregateService {
 	/** Phase 28 track X: group reviews (contract / integration) and the children's PR-bot loops. Null in unit tests built without them. */
 	private ReviewLoopService review;
 	private GroupSnapshots groupSnapshots;
-	/** Aggregates whose summary waits for their children's PR-bot / CI loops to end. */
-	private final Set<UUID> loopsAwaited = ConcurrentHashMap.newKeySet();
+	/**
+	 * Journal markers that make "the summary waits for the children's PR-bot / CI loops" survive a restart: {@code summary_deferred}
+	 * (payload: the preface to send) is released by the first {@code summary_requested} after it.
+	 */
+	static final String SUMMARY_DEFERRED = "summary_deferred";
+	static final String SUMMARY_REQUESTED = "summary_requested";
+	/** Reads those markers back; null in unit tests built without it (then nothing is deferred across a restart). */
+	private EventJournal journalStore;
 
 	@org.springframework.beans.factory.annotation.Autowired
 	void setReviews(ReviewLoopService review, GroupSnapshots groupSnapshots) {
 		this.review = review;
 		this.groupSnapshots = groupSnapshots;
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setJournalStore(EventJournal journalStore) {
+		this.journalStore = journalStore;
 	}
 
 	/** Aggregates already woken for "everything is done" — cleared when the plan changes. */
@@ -429,11 +442,8 @@ public class AggregateService {
 			if (tasks.markRunning(aggregate.id(), task.key(), child.id())) {
 				publishTask(aggregate.id(), task.key(), AggregateTask.RUNNING, child, null);
 			}
-		} catch (IllegalStateException e) {
-			if (e.getMessage() != null && e.getMessage().contains("max concurrent sessions")) {
-				return; // lost a race for the last slot: stays waiting
-			}
-			failToStart(aggregate, task, e);
+		} catch (SessionLimitException e) {
+			return; // lost a race for the last slot: stays waiting
 		} catch (RuntimeException e) {
 			failToStart(aggregate, task, e);
 		}
@@ -568,6 +578,7 @@ public class AggregateService {
 		}
 		publishTick();
 		reviewTick();
+		deferredSummaryTick();
 	}
 
 	// ------------------------------------------------------------------ publish chain (decision 5a)
@@ -1036,6 +1047,7 @@ public class AggregateService {
 
 	/** Asks the aggregate for its cross-service summary (every task is done). {@code preface} = what happened since (reviews, PRs). */
 	private void requestSummary(UUID aggregateId, String preface) {
+		journal.record(aggregateId, SUMMARY_REQUESTED, mapper.createObjectNode());
 		List<AggregateTask> live = tasks.findByAggregate(aggregateId).stream().filter(t -> !AggregateTask.DROPPED.equals(t.state())).toList();
 		StringBuilder sb = new StringBuilder("[aggregate] every task is done.");
 		if (preface != null && !preface.isBlank()) {
@@ -1251,16 +1263,13 @@ public class AggregateService {
 				preface.append(" Artus could not open the pull requests (").append(e.getMessage()).append(") — use open_child_prs or the Git panels.");
 			}
 		}
-		if (waitForLoops) {
-			loopsAwaited.add(aggregateId);
+		if (waitForLoops && journalStore != null) {
 			journal.record(aggregateId, "review_note", mapper.createObjectNode().put("message", "waiting for the children's PR bot / CI loops before the summary"));
-			summaryPreface.put(aggregateId, preface.toString());
+			journal.record(aggregateId, SUMMARY_DEFERRED, mapper.createObjectNode().put("preface", preface.toString()));
 			return;
 		}
 		requestSummary(aggregateId, preface.toString());
 	}
-
-	private final Map<UUID, String> summaryPreface = new ConcurrentHashMap<>();
 
 	private long activeChildLoops(UUID aggregateId) {
 		return tasks.findByAggregate(aggregateId).stream().filter(t -> t.childId() != null)
@@ -1272,12 +1281,40 @@ public class AggregateService {
 	/** A child's PR-bot / CI loop ended: the last one releases the aggregate's summary. */
 	@EventListener
 	public void onReviewLoopEnded(ReviewLoopEnded event) {
-		UUID aggregateId = event.parentId();
-		if (aggregateId == null || !loopsAwaited.contains(aggregateId) || activeChildLoops(aggregateId) > 0) {
+		if (event.parentId() != null) {
+			releaseDeferredSummary(event.parentId());
+		}
+	}
+
+	/** The safety net behind {@link #onReviewLoopEnded}: a loop that ended while the backend was down is noticed here. */
+	private void deferredSummaryTick() {
+		if (journalStore == null) {
 			return;
 		}
-		if (loopsAwaited.remove(aggregateId)) {
-			requestSummary(aggregateId, summaryPreface.remove(aggregateId) + " Every child's PR-bot / CI loop has ended.");
+		try {
+			for (SessionEntity s : sessions.findByStates(List.of(SessionState.IDLE, SessionState.RUNNING, SessionState.WAITING_INPUT,
+					SessionState.STARTING, SessionState.PARKED, SessionState.CRASHED))) {
+				if (s.isAggregate()) {
+					releaseDeferredSummary(s.id());
+				}
+			}
+		} catch (RuntimeException e) {
+			log.warn("aggregate deferred-summary tick failed: {}", e.getMessage());
+		}
+	}
+
+	/** Asks for the summary that waited for the children's loops, once none of them is running any more. Single flight per aggregate. */
+	void releaseDeferredSummary(UUID aggregateId) {
+		if (journalStore == null) {
+			return;
+		}
+		synchronized (lock(aggregateId)) {
+			JournalEvent deferred = journalStore.lastEventOfType(aggregateId, SUMMARY_DEFERRED).orElse(null);
+			if (deferred == null || journalStore.hasEventsAfter(aggregateId, deferred.seq(), List.of(SUMMARY_REQUESTED))
+					|| activeChildLoops(aggregateId) > 0) {
+				return;
+			}
+			requestSummary(aggregateId, deferred.payload().path("preface").asText("") + " Every child's PR-bot / CI loop has ended.");
 		}
 	}
 

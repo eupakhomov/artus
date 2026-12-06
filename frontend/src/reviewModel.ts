@@ -109,9 +109,13 @@ export function reviewChip(state: string | null | undefined, round: number, maxR
   }
 }
 
-/** States in which the loop is over (no more actions but the transcript). */
-/** Human name of a review round's stage: A self-review, I integration, K:<task> contract, B the PR bot, C CI. */
+/**
+ * Human name of a review round's stage: A self-review, I integration, K:<task> contract, B the PR bot, C CI.
+ * A round of an earlier loop (the loop was started again) carries `~<n>`: `A~1` = the self-review of loop 1.
+ */
 export function stageName(stage: string): string {
+  const archived = stage.indexOf('~');
+  if (archived >= 0) return `${stageName(stage.slice(0, archived))}, earlier loop ${stage.slice(archived + 1)}`;
   if (stage === 'A') return 'self-review';
   if (stage === 'I') return 'integration review';
   if (stage.startsWith('K:')) return `contract review (${stage.slice(2)})`;
@@ -131,6 +135,7 @@ export function groupByService<T extends { service?: string }>(findings: T[]): {
   return order.map((service) => ({ service, findings: map.get(service)! })).filter((g) => g.findings.length > 0);
 }
 
+/** States in which the loop is over (no more actions but the transcript); a new request starts another loop. */
 export const REVIEW_FINISHED = new Set(['done', 'stopped', 'failed']);
 
 /** `path:line` for a finding, or '' when it is not anchored. */

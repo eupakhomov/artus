@@ -150,14 +150,12 @@ public class SessionService {
 
 		/** With an explicit continuation provenance link (7.3's "continue from" picker). */
 		public CreateOptions withContinuedFrom(UUID continuedFromId) {
-			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
+			return copy(o -> o.continuedFromId = continuedFromId);
 		}
 
 		/** With an explicit parent link (7.4's spawn_child_session tool). */
 		public CreateOptions withParent(UUID parentSessionId) {
-			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
+			return copy(o -> o.parentSessionId = parentSessionId);
 		}
 
 		/**
@@ -166,8 +164,7 @@ public class SessionService {
 		 * resolves {@code repoPath} from it when blank and validates it's a known service otherwise.
 		 */
 		public CreateOptions withServicePath(String servicePath) {
-			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
+			return copy(o -> o.servicePath = servicePath);
 		}
 
 		/**
@@ -177,8 +174,25 @@ public class SessionService {
 		 * {@code development}.
 		 */
 		public CreateOptions withSessionType(String sessionType) {
-			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
+			return copy(o -> o.sessionType = sessionType);
+		}
+
+		/** Phase 28: a review loop's reviewer of {@code developerId} — a detached checkout of exactly {@code snapshotSha}. */
+		public CreateOptions withReviewOf(UUID developerId, String snapshotSha) {
+			return copy(o -> {
+				o.reviewOf = developerId;
+				o.snapshotSha = snapshotSha;
+				o.snapshotSet = null;
+			});
+		}
+
+		/** Phase 28 track X: a reviewer of a group (aggregate / 7.4 parent) — scratch dir with exports of {@code set}, no worktree. */
+		public CreateOptions withSnapshotSet(UUID coordinatorId, SnapshotSet set) {
+			return copy(o -> {
+				o.reviewOf = coordinatorId;
+				o.snapshotSha = null;
+				o.snapshotSet = set;
+			});
 		}
 
 		/**
@@ -186,20 +200,45 @@ public class SessionService {
 		 * {@code baseBranch} are still derived by the caller (dialog) from the picked PR's head/base;
 		 * this is only the URL to record once the review worktree exists.
 		 */
-		public CreateOptions withReviewOf(UUID developerId, String snapshotSha) {
-			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, developerId, snapshotSha, null);
-		}
-
-		/** Phase 28 track X: a reviewer of a group (aggregate / 7.4 parent) — scratch dir with exports of {@code set}, no worktree. */
-		public CreateOptions withSnapshotSet(UUID coordinatorId, SnapshotSet set) {
-			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, coordinatorId, null, set);
-		}
-
 		public CreateOptions withPrUrl(String prUrl) {
-			return new CreateOptions(name, branch, baseBranch, repoPath, templateId, overrides, kickoffValues,
-					syncBaseBranch, continuedFromId, parentSessionId, servicePath, sessionType, prUrl, reviewOf, snapshotSha, snapshotSet);
+			return copy(o -> o.prUrl = prUrl);
+		}
+
+		/** Every {@code withX} is one change to a copy — a new field is added here and in the record header, not in each method. */
+		private CreateOptions copy(java.util.function.Consumer<Fields> change) {
+			Fields f = new Fields(this);
+			change.accept(f);
+			return new CreateOptions(f.name, f.branch, f.baseBranch, f.repoPath, f.templateId, f.overrides, f.kickoffValues, f.syncBaseBranch,
+					f.continuedFromId, f.parentSessionId, f.servicePath, f.sessionType, f.prUrl, f.reviewOf, f.snapshotSha, f.snapshotSet);
+		}
+
+		/** The mutable working copy behind {@link #copy}. */
+		private static final class Fields {
+			String name, branch, baseBranch, repoPath, servicePath, sessionType, prUrl, snapshotSha;
+			UUID templateId, continuedFromId, parentSessionId, reviewOf;
+			JsonNode overrides;
+			Map<String, String> kickoffValues;
+			boolean syncBaseBranch;
+			SnapshotSet snapshotSet;
+
+			Fields(CreateOptions o) {
+				name = o.name;
+				branch = o.branch;
+				baseBranch = o.baseBranch;
+				repoPath = o.repoPath;
+				templateId = o.templateId;
+				overrides = o.overrides;
+				kickoffValues = o.kickoffValues;
+				syncBaseBranch = o.syncBaseBranch;
+				continuedFromId = o.continuedFromId;
+				parentSessionId = o.parentSessionId;
+				servicePath = o.servicePath;
+				sessionType = o.sessionType;
+				prUrl = o.prUrl;
+				reviewOf = o.reviewOf;
+				snapshotSha = o.snapshotSha;
+				snapshotSet = o.snapshotSet;
+			}
 		}
 	}
 
@@ -509,6 +548,39 @@ public class SessionService {
 		}
 	}
 
+	/** What a loop reviewer is told when it asks for anything outside its read-only toolset. */
+	static final String REVIEWER_DENIAL = "Denied automatically: this is an unattended review-loop session and nobody is there to approve "
+			+ "anything outside your read-only tools. Do not retry it or work around it — review by reading the code and the diff, then call "
+			+ "submit_review.";
+
+	/**
+	 * A review loop's reviewer is unattended (phase 28, found live: a reviewer asked to run {@code node -e …} and the whole loop sat at the
+	 * prompt): whatever it asks approval for — anything outside its pre-approved read-only set (Claude) or outside the sandbox (Codex) —
+	 * is denied at once with {@link #REVIEWER_DENIAL}, so it carries on by reading. Its own {@code submit_review} is approved before this
+	 * ({@link #autoApproveLoopTool}). Journaled like any decision ({@code source: "auto"}) plus a note in its transcript.
+	 *
+	 * @return true when the request was answered here
+	 */
+	private boolean autoDenyForLoopReviewer(UUID id, JsonNode event) {
+		SessionEntity session = sessions.find(id).orElse(null);
+		if (session == null || session.reviewOf() == null) {
+			return false;
+		}
+		try {
+			boolean answered = respondPermissionIfPending(id, mapper.createObjectNode().put("type", "permission_response")
+					.put("requestId", event.path("requestId").asText("")).put("behavior", "deny").put("message", REVIEWER_DENIAL)
+					.put("source", "auto"));
+			if (answered) {
+				record(id, "warning", mapper.createObjectNode().put("message", "denied " + event.path("toolName").asText("a tool")
+						+ " automatically — a review-loop reviewer only has its read-only tools"));
+			}
+			return answered;
+		} catch (RuntimeException e) {
+			log.warn("session {}: could not auto-deny {}: {}", id, event.path("toolName").asText(), e.getMessage());
+			return false;
+		}
+	}
+
 	/** Journals who asked for something done from outside the dashboard (Slack): an audit trail, not a state change. */
 	public void recordExternalInput(UUID id, ObjectNode payload) {
 		record(id, "slack_input", payload);
@@ -752,7 +824,7 @@ public class SessionService {
 				}
 			}
 			case "permission_request" -> {
-				if (!autoApproveLoopTool(id, event)) {
+				if (!autoApproveLoopTool(id, event) && !autoDenyForLoopReviewer(id, event)) {
 					transition(id, SessionState.WAITING_INPUT);
 				}
 			}
@@ -1110,6 +1182,11 @@ public class SessionService {
 		record(id, "queue_updated", payload);
 	}
 
+	/** True when no further user session may start right now (phase 27: the aggregate scheduler queues instead of failing). */
+	public boolean atSessionLimit() {
+		return sessions.countByStates(List.copyOf(SessionState.LIVE)) >= props.maxSessions();
+	}
+
 	/**
 	 * Package-private: also called (standalone, no insert to pair it with) by {@link #resume}.
 	 * The singleton system session is exempt — it's a single, always-needed, backend-managed
@@ -1117,19 +1194,16 @@ public class SessionService {
 	 * competing with user sessions. Without this, reviving it after a crash/restart throws "max
 	 * concurrent sessions reached" outright whenever the user already has the configured number
 	 * of regular sessions open — i.e. during completely normal use.
+	 *
+	 * @throws SessionLimitException at the cap
 	 */
-	/** True when no further user session may start right now (phase 27: the aggregate scheduler queues instead of failing). */
-	public boolean atSessionLimit() {
-		return sessions.countByStates(List.copyOf(SessionState.LIVE)) >= props.maxSessions();
-	}
-
 	void enforceSessionLimit(String kind) {
 		if ("system".equals(kind)) {
 			return;
 		}
 		long live = sessions.countByStates(List.copyOf(SessionState.LIVE));
 		if (live >= props.maxSessions()) {
-			throw new IllegalStateException("max concurrent sessions reached (" + props.maxSessions() + ")");
+			throw new SessionLimitException(props.maxSessions());
 		}
 	}
 
@@ -1286,7 +1360,6 @@ public class SessionService {
 
 	// ------------------------------------------------------------------ parking
 
-	/** Package-private: also called by {@link SystemSessionService#getOrCreateSystemSession}. */
 	/**
 	 * Phase 28 decision 13: a session waiting on a review gives its slot back at once instead of idling for the park timeout.
 	 * No-op unless it is IDLE with a live sidecar, nothing queued and no background work.
@@ -1304,6 +1377,7 @@ public class SessionService {
 		}
 	}
 
+	/** Package-private: also called by {@link SystemSessionService#getOrCreateSystemSession}. */
 	void wake(SessionEntity session) {
 		log.info("waking parked session {}", session.id());
 		transition(session.id(), SessionState.STARTING);

@@ -326,7 +326,8 @@ approval round-trip. Full mapping tables and rationale:
   every task is done — never for a routine `done`.
   Phase 28 track R (review loops; `docs/plan/phase-28-review-loops-and-ticket-board.md`), journaled on the **developer** session
   (`review_completed` also on its reviewer): `review_config_updated {review}` (`null` = loop off),
-  `review_loop_changed {state, stage, round, maxRounds}` (`state` ∈ `self_queued|self_reviewing|self_fixing|opening_pr|waiting_for_pr|bot_waiting|bot_fixing|awaiting_user|done|stopped|failed`; a `maxRounds` of 0 means "unchanged"),
+  `review_loop_changed {state, stage, round, maxRounds}` (`state` ∈ `self_queued|self_reviewing|self_fixing|opening_pr|waiting_for_pr|bot_waiting|bot_fixing|awaiting_user|done|stopped|failed`,
+  or `null` when an ended loop is cleared to start over; `stage` = `B` while waiting on / fixing the PR bot or CI, else the current loop's newest round's stage; a `maxRounds` of 0 means "unchanged"),
   `review_requested {stage, round, sha, notes}`, `review_completed {stage, round, verdict?, summary, findings[{id, severity, path?, line?, body, source?, head?}], reviewerId?}`
   (`stage` `A` = the reviewer session — `verdict` `approve|changes_requested`; `B` = the PR bot, no verdict, `source: bot|ci`; a CI-only round
   is stored as stage `C` and announced by `ci_failure_delivered`), `review_held {stage, round}` / `review_released {stage, round, delivered}`
@@ -335,6 +336,8 @@ approval round-trip. Full mapping tables and rationale:
   reviewerName, state}` (the reviewer is `WAITING_INPUT`/`CRASHED`). Review rounds are `review_round` rows (V28), read through
   `GET /api/sessions/{id}/review` → `{state, config, rounds[{stage, round, state, sha, verdict, summary, answer, reviewerId, findings, heldFindings}]}`.
   Finding ids: `R<round>-<n>` (reviewer), `gh-<comment id>` / `review-<id>` / `comment-<id>` / `summary-<comment id>-<n>` (bot), `ci-<n>` (CI).
+  A finding of a skipped (held, then released empty) bot/CI round carries `skipped: true`. A round of an earlier loop (the loop was started again after it
+  ended) has its stage suffixed `~<n>`: `A~1`, `B~1` (`GET …/review` lists them; nothing else reads them).
   The messages the agent receives wrap everything a reviewer/bot/CI wrote in `<<<review-findings|bot-review|ci-failure … #nonce>>>` markers.
   Phase 28 track X (cross-service review): a group review's rounds use stage `I` (integration) or `K:<task key>` (contract) in `review_requested` /
   `review_completed` / `review_held` / `review_released`; their findings carry `service` (a changed service, or `cross-service`) and `review_requested` lists `services`.
@@ -342,6 +345,8 @@ approval round-trip. Full mapping tables and rationale:
   line, e.g. a contract review's outcome). A coordinator's `review_loop_changed.state` also takes `idle` (between group reviews). `aggregate_task_changed.state` gains
   `in_review` (a publisher waiting for its contract review; it may be reopened to `running` by `message_child`). A group reviewer's session has `repoPath: "(snapshots)"`
   and no checkout (like an aggregate: no Git/Changes/Visualize).
+  `summary_deferred {preface}` / `summary_requested {}` on an aggregate: its summary waits for the children's PR-bot / CI loops (the first `summary_requested`
+  after a `summary_deferred` releases it — internal markers, not rendered).
   X4: `parent_message {parentId}` is journaled on a child when its 7.4 parent sends it a `message_child` (the parent's review gate then needs a newer `child_reported`);
   a 7.4 parent's group review uses the same stage `I` rounds, and `review_note` lists the children's PRs Artus opened.
   `child_spawned {childId, childName, service}` — journaled on the parent when

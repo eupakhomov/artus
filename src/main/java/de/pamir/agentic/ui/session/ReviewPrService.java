@@ -5,12 +5,15 @@ import de.pamir.agentic.ui.review.ReviewRoundRepository;
 import de.pamir.agentic.ui.review.ReviewRoundRepository.Round;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Track R step R3 (docs/plan/phase-28 proposal 19a): after the self-review stage Artus pushes the session's branch and
@@ -34,10 +37,10 @@ public class ReviewPrService {
 	private final GitAssistService assist;
 	private final ReviewRoundRepository rounds;
 
-	private org.springframework.beans.factory.ObjectProvider<ParentReviewService> parents;
+	private ObjectProvider<ParentReviewService> parents;
 
-	@org.springframework.beans.factory.annotation.Autowired
-	void setParents(org.springframework.beans.factory.ObjectProvider<ParentReviewService> parents) {
+	@Autowired
+	void setParents(ObjectProvider<ParentReviewService> parents) {
 		this.parents = parents;
 	}
 
@@ -59,7 +62,7 @@ public class ReviewPrService {
 			return new Outcome(dev.prUrl(), false);
 		}
 		// a PR for this branch may exist already (opened earlier by the agent, the Git panel or by hand): adopt it, push what is new
-		java.util.Optional<GitOpsService.PrInfo> existing = java.util.Optional.empty();
+		Optional<GitOpsService.PrInfo> existing = Optional.empty();
 		try {
 			existing = gitOps.resolvePr(worktree, dev.branch());
 		} catch (RuntimeException e) {
@@ -100,7 +103,8 @@ public class ReviewPrService {
 	 * own answer — never a claim that they are resolved.
 	 */
 	static String reviewSection(List<Round> all) {
-		List<Round> reviewed = all.stream().filter(r -> r.verdict() != null).toList();
+		// only the current loop: an earlier, archived loop's rounds were about older commits
+		List<Round> reviewed = all.stream().filter(r -> r.verdict() != null && !ReviewRoundRepository.archived(r.stage())).toList();
 		if (reviewed.isEmpty()) {
 			return "";
 		}

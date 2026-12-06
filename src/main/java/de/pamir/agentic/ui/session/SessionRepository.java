@@ -220,6 +220,11 @@ public class SessionRepository {
 				.params(id).update();
 	}
 
+	/** A check that could not be made: only the time is recorded, so the next one waits for the interval; status and head stay. */
+	public void touchPrCheck(UUID id, Instant checkedAt) {
+		jdbc.sql("UPDATE session SET pr_checked_at = ? WHERE id = ?").params(Timestamp.from(checkedAt), id).update();
+	}
+
 	public void updatePrCheck(UUID id, String status, String headSha, Instant checkedAt) {
 		jdbc.sql("UPDATE session SET pr_check_status = ?, pr_head_sha = ?, pr_checked_at = ? WHERE id = ?")
 				.params(status, headSha, Timestamp.from(checkedAt), id).update();
@@ -244,9 +249,13 @@ public class SessionRepository {
 				.params(channel, threadTs).query(rowMapper).optional();
 	}
 
-	/** Sessions with an open PR whose status is still PENDING and due for another check. */
+	/**
+	 * Sessions with a PR whose status is still PENDING — or ERROR on a session that is still open (gh failed repeatedly; it is
+	 * retried until gh answers again) — and due for another check.
+	 */
 	public List<SessionEntity> findAwaitingPrCheck(Instant cutoff) {
-		return jdbc.sql("SELECT * FROM session WHERE pr_url IS NOT NULL AND pr_check_status = 'PENDING' "
+		return jdbc.sql("SELECT * FROM session WHERE pr_url IS NOT NULL AND (pr_check_status = 'PENDING' "
+						+ "OR (pr_check_status = 'ERROR' AND state NOT IN ('CLOSED', 'CLOSING', 'FAILED'))) "
 						+ "AND (pr_checked_at IS NULL OR pr_checked_at <= ?) ORDER BY created_at")
 				.params(Timestamp.from(cutoff))
 				.query(rowMapper).list();

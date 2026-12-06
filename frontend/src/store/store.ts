@@ -535,7 +535,8 @@ function reduce(view: SessionView, e: Envelope): SessionView {
     case 'review_loop_changed': {
       const base = view.review ?? { state: null, round: 0, maxRounds: 2, configured: true, reviewerBlocked: false };
       v.review = {
-        ...base, configured: true, reviewerBlocked: false, state: typeof p['state'] === 'string' ? p['state'] as string : base.state,
+        // a null state is a loop that was cleared to start over
+        ...base, configured: true, reviewerBlocked: false, state: 'state' in p ? (p['state'] as string | null) : base.state,
         round: typeof p['round'] === 'number' ? p['round'] as number : base.round,
         maxRounds: typeof p['maxRounds'] === 'number' && (p['maxRounds'] as number) > 0 ? p['maxRounds'] as number : base.maxRounds,
       };

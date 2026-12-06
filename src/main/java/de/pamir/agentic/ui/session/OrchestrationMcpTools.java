@@ -116,6 +116,9 @@ public class OrchestrationMcpTools {
 		if (parent.parentSessionId() != null) {
 			throw new IllegalStateException("child sessions cannot spawn their own children (depth 1 only)");
 		}
+		if (parent.reviewOf() != null) {
+			throw new IllegalStateException("a review-loop reviewer only reads and reports with submit_review — it cannot spawn sessions");
+		}
 		int maxChildren = limits == null ? OrchestrationSettingsService.DEFAULT_MAX_CHILDREN : limits.maxChildren();
 		if (sessions.countChildren(parent.id()) >= maxChildren) {
 			throw new IllegalStateException(

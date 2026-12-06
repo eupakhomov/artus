@@ -272,7 +272,7 @@ public class ParentReviewService {
 		sb.append(AggregatePrService.reviewSection(child.servicePath() == null ? child.repoPath() : child.servicePath(), outstanding));
 		sb.append("\n---\nPart of the cross-service change **").append(AggregatePrService.defang(parent.name())).append("** (an Artus session with child sessions).\n");
 		if (urls != null && parentUrl != null) {
-			sb.append("\n### Related pull requests\n- ").append(parent.name().replaceAll("\\s+", " ")).append(" (parent) — ").append(parentUrl).append('\n');
+			sb.append("\n### Related pull requests\n- ").append(AggregatePrService.defang(parent.name()).replaceAll("\\s+", " ")).append(" (parent) — ").append(parentUrl).append('\n');
 			urls.forEach((svc, url) -> sb.append("- ").append(svc).append(" — ").append(url).append(svc.equals(service) ? "  ← this PR" : "").append('\n'));
 		}
 		return sb.toString();

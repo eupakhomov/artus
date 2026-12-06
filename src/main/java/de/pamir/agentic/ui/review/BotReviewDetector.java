@@ -10,7 +10,8 @@ import java.util.regex.Pattern;
 /**
  * Pure decision logic of phase 28 proposal 17: given what a PR carries, has the bot's round finished, and what did it say?
  * Only the profile's logins count; only activity after the round started counts; a comment <em>edited</em> after the start
- * counts (bots that maintain one summary comment) and restarts the quiet period.
+ * counts as activity (bots that maintain one summary comment) and restarts the quiet period. An inline comment is a finding of
+ * this round only when it was <em>written</em> in it — a bot editing an older thread (marking it resolved, say) is not new news.
  */
 public final class BotReviewDetector {
 
@@ -47,6 +48,7 @@ public final class BotReviewDetector {
 				.filter(r -> mine(logins, r.login()) && r.at() != null && r.at().isAfter(startedAt)).toList();
 		List<BotActivity.InlineComment> inline = activity.inline().stream()
 				.filter(c -> mine(logins, c.login()) && latest(c.created(), c.updated()).isAfter(startedAt)).toList();
+		List<BotActivity.InlineComment> newInline = inline.stream().filter(c -> c.created() != null && c.created().isAfter(startedAt)).toList();
 		List<BotActivity.IssueComment> issue = activity.issue().stream()
 				.filter(c -> mine(logins, c.login()) && latest(c.created(), c.updated()).isAfter(startedAt)).toList();
 
@@ -72,7 +74,7 @@ public final class BotReviewDetector {
 		}
 		List<BotActivity.IssueComment> findingComments = issue.stream().filter(c -> !cleanIssue.contains(c)).toList();
 		List<Finding> findings = FindingsStrategies.get(profile.findingsStrategy())
-				.extract(new FindingsStrategy.Output(reviews, inline, findingComments), profile.findingsParams());
+				.extract(new FindingsStrategy.Output(reviews, newInline, findingComments), profile.findingsParams());
 		return new Detection(findings.isEmpty() ? Status.CLEAN : Status.READY, List.copyOf(findings));
 	}
 

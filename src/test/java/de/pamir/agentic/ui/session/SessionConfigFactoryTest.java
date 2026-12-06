@@ -1234,6 +1234,9 @@ class SessionConfigFactoryTest {
 		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(reviewFactory(),
 				"{\"self\":{\"enabled\":true,\"permissionMode\":\"plan\",\"typo\":1}}", null)))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("review.self.typo");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(reviewFactory(),
+				"{\"self\":{\"enabled\":true,\"permissionMode\":\"bypassPermissions\"}}", null)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("never runs with bypassPermissions");
 	}
 
 	@Test
@@ -1293,6 +1296,17 @@ class SessionConfigFactoryTest {
 		assertThat(reviewer.reviewConfig()).isNull();
 		assertThat(reviewer.allowedTools()).contains("mcp__memory__submit_review").doesNotContain("mcp__memory__request_review");
 		assertThat(reviewer.reflectionEnabled()).isFalse();
+		// unattended: it is told not to run what would stop at an approval prompt
+		assertThat(factory.extraSystemPrompt(reviewer)).contains("detached checkout", "denied automatically").doesNotContain("run builds or tests if useful");
+		// a snapshot-set reviewer has no git at all and is told so
+		SessionEntity snapshots = reviewer.toBuilder().repoPath(SessionEntity.SNAPSHOT_SET_REPO).build();
+		assertThat(factory.extraSystemPrompt(snapshots)).contains("INDEX.md", "git does not work here").doesNotContain("detached checkout");
+		// a reviewer is never offered the orchestration tools, though it inherits its subject's ecosystem (found live: a group reviewer's
+		// prompt listed spawn_child_session); the same session without review_of is
+		SessionEntity inEcosystem = snapshots.toBuilder().ecosystemPath("/eco").build();
+		assertThat(factory.extraSystemPrompt(inEcosystem)).doesNotContain("spawn_child_session");
+		assertThat(factory.extraSystemPrompt(reviewer.toBuilder().ecosystemPath("/eco").build())).doesNotContain("spawn_child_session");
+		assertThat(factory.extraSystemPrompt(inEcosystem.toBuilder().reviewOf(null).sessionType("development").build())).contains("spawn_child_session");
 	}
 
 	@Test

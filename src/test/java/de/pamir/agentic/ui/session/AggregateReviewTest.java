@@ -92,9 +92,31 @@ class AggregateReviewTest {
 		});
 		when(prs.openForTask(any(), any())).thenReturn(new AggregatePrService.PrResult("lib", "opened", PR, null));
 		when(prs.openPrs(any(UUID.class), anyString(), any())).thenReturn(List.of(new AggregatePrService.PrResult("app", "opened", "https://github.com/o/app/pull/3", null)));
-		service = new AggregateService(tasks, sessions, sessionService, worktrees, settings, mock(JournalPublisher.class), mapper, null, null, gitOps, prs);
+		service = new AggregateService(tasks, sessions, sessionService, worktrees, settings, memoryJournal(), mapper, null, null, gitOps, prs);
 		service.setReviews(review, snapshots);
+		service.setJournalStore(journalStore);
 		service.runAsyncWith(Runnable::run);
+	}
+
+	/** The aggregate's own journal, kept in memory so the summary markers can be read back (restart safety). */
+	private final List<de.pamir.agentic.ui.journal.EventJournal.JournalEvent> events = new java.util.ArrayList<>();
+	private final de.pamir.agentic.ui.journal.EventJournal journalStore = mock(de.pamir.agentic.ui.journal.EventJournal.class);
+
+	private JournalPublisher memoryJournal() {
+		JournalPublisher publisher = mock(JournalPublisher.class);
+		when(publisher.record(eq(aggId), anyString(), any())).thenAnswer(inv -> {
+			var e = new de.pamir.agentic.ui.journal.EventJournal.JournalEvent(events.size() + 1, java.time.Instant.now(), inv.getArgument(1), inv.getArgument(2));
+			events.add(e);
+			return e;
+		});
+		when(journalStore.lastEventOfType(eq(aggId), anyString())).thenAnswer(inv -> events.stream()
+				.filter(e -> e.type().equals(inv.getArgument(1))).reduce((a, b) -> b));
+		when(journalStore.hasEventsAfter(eq(aggId), org.mockito.ArgumentMatchers.anyLong(), any())).thenAnswer(inv -> {
+			long after = inv.getArgument(1);
+			java.util.Collection<String> types = inv.getArgument(2);
+			return events.stream().anyMatch(e -> e.seq() > after && types.contains(e.type()));
+		});
+		return publisher;
 	}
 
 	private AggregateTask row(String key) {
@@ -263,6 +285,24 @@ class AggregateReviewTest {
 		ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
 		verify(sessionService, atLeastOnce()).deliverOrHold(eq(aggId), text.capture());
 		assertThat(text.getValue()).contains("every task is done", "Every child's PR-bot / CI loop has ended");
+	}
+
+	@Test
+	void aDeferredSummaryIsReleasedByTheTickAfterARestartAndOnlyOnce() {
+		aggregate = aggregate.toBuilder().reviewConfig(cfg("{\"self\":{\"enabled\":true,\"maxRounds\":2},\"openPr\":\"auto\",\"bot\":{\"enabled\":true,\"profile\":\"p\"}}")).build();
+		planAndFinishApp();
+		SessionEntity appChild = children.stream().filter(c -> c.id().equals(row("app").childId())).findFirst().orElseThrow();
+		children.replaceAll(c -> c.id().equals(appChild.id()) ? c.toBuilder().reviewState(ReviewLoopService.BOT_WAITING).build() : c);
+		service.onGroupReviewFinished(new GroupReviewFinished(aggId, "I", true, "approved", null));
+		verify(sessionService, never()).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("every task is done"));
+
+		// the child's loop ended while the backend was down: no event arrives, and a fresh service has nothing in memory
+		children.replaceAll(c -> c.id().equals(appChild.id()) ? c.toBuilder().reviewState(ReviewLoopService.DONE).build() : c);
+		when(sessions.findByStates(any())).thenReturn(List.of(aggregate));
+		service.tick();
+		service.tick();
+
+		verify(sessionService, org.mockito.Mockito.times(1)).deliverOrHold(eq(aggId), org.mockito.ArgumentMatchers.contains("Every child's PR-bot / CI loop has ended"));
 	}
 
 	@Test

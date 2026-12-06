@@ -93,4 +93,38 @@ class ReviewRoundRepositoryDbTest {
 		assertThat(rounds.find(dev.id(), "A", 1)).isPresent();
 		assertThat(rounds.list(dev.id())).hasSize(1);
 	}
+
+	@Test
+	void archivingALoopMovesItsRoundsToNumberedStagesAndFreesTheRoundNumbers() {
+		SessionEntity dev = insert(null, "{\"self\":{\"enabled\":true}}");
+		rounds.insert(dev.id(), "A", 1, "a1", null, null);
+		rounds.insertWaiting(dev.id(), 1, "b1", java.time.Instant.now());
+		rounds.insert(dev.id(), "K:lib", 1, "k1", null, null); // an aggregate's contract stage is never archived
+
+		rounds.archiveLoop(dev.id());
+		assertThat(rounds.list(dev.id())).extracting(Round::stage).containsExactlyInAnyOrder("A~1", "B~1", "K:lib");
+		assertThat(rounds.latest(dev.id(), "A")).isEmpty();
+		assertThat(rounds.latestAny(dev.id()).map(Round::stage)).contains("K:lib"); // archived rounds are not "the current loop"
+
+		rounds.insert(dev.id(), "A", 1, "a2", null, null); // round 1 again: no unique-key clash
+		rounds.archiveLoop(dev.id());
+		assertThat(rounds.list(dev.id())).extracting(Round::stage).containsExactlyInAnyOrder("A~1", "B~1", "A~2", "K:lib");
+	}
+
+	@Test
+	void aFailedRoundIsRequeuedAsTheSameRoundAndOnlyWhileItIsFailed() {
+		SessionEntity dev = insert(null, "{\"self\":{\"enabled\":true}}");
+		SessionEntity reviewer = insert(dev.id(), null);
+		Round r = rounds.insert(dev.id(), "A", 1, "a1", null, null);
+		rounds.markReviewing(r.id(), reviewer.id());
+		assertThat(rounds.requeue(r.id())).isFalse(); // not failed: untouched
+
+		rounds.finish(r.id(), ReviewRoundRepository.FAILED);
+		assertThat(rounds.requeue(r.id())).isTrue();
+		Round again = rounds.get(r.id());
+		assertThat(again.state()).isEqualTo(ReviewRoundRepository.QUEUED);
+		assertThat(again.round()).isEqualTo(1);
+		assertThat(again.reviewerSessionId()).isNull();
+		assertThat(again.completedAt()).isNull();
+	}
 }

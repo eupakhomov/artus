@@ -100,7 +100,17 @@ class ReviewLoopServiceTest {
 		@Override public void restart(UUID id, Instant at) { replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), WAITING, r.headSha(), r.reviewerSessionId(), r.verdict(), r.summary(), r.findings(), r.heldFindings(), r.snapshots(), r.notes(), r.answer(), at, null)); }
 		@Override public Round get(UUID id) { return rows.stream().filter(r -> r.id().equals(id)).findFirst().orElseThrow(); }
 		@Override public List<Round> list(UUID s) { return List.copyOf(rows); }
-		@Override public Optional<Round> latestAny(UUID s) { return rows.stream().reduce((a, b) -> b); }
+		@Override public Optional<Round> latestAny(UUID s) { return rows.stream().filter(r -> !archived(r.stage())).reduce((a, b) -> b); }
+		@Override public void archiveLoop(UUID s) {
+			long generation = rows.stream().filter(r -> archived(r.stage())).map(r -> r.stage().split("~")[1]).distinct().count() + 1;
+			for (int i = 0; i < rows.size(); i++) {
+				Round r = rows.get(i);
+				if (List.of("A", "B", "C", "I").contains(r.stage())) {
+					rows.set(i, new Round(r.id(), r.sessionId(), r.stage() + "~" + generation, r.round(), r.state(), r.headSha(), r.reviewerSessionId(),
+							r.verdict(), r.summary(), r.findings(), r.heldFindings(), r.snapshots(), r.notes(), r.answer(), r.startedAt(), r.completedAt()));
+				}
+			}
+		}
 		@Override public Optional<Round> latest(UUID s, String stage) { return rows.stream().filter(r -> r.stage().equals(stage)).reduce((a, b) -> b); }
 		@Override public Optional<Round> find(UUID s, String stage, int n) { return rows.stream().filter(r -> r.stage().equals(stage) && r.round() == n).findFirst(); }
 		@Override public Optional<Round> findReviewing(UUID rv) { return rows.stream().filter(r -> rv.equals(r.reviewerSessionId()) && REVIEWING.equals(r.state())).findFirst(); }
@@ -109,6 +119,13 @@ class ReviewLoopServiceTest {
 		@Override public void hold(UUID id, JsonNode held) { replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), HELD, r.headSha(), r.reviewerSessionId(), r.verdict(), r.summary(), r.findings(), held, r.snapshots(), r.notes(), r.answer(), r.startedAt(), r.completedAt())); }
 		@Override public void release(UUID id, JsonNode d) { replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), COMPLETED, r.headSha(), r.reviewerSessionId(), r.verdict(), r.summary(), d, null, r.snapshots(), r.notes(), r.answer(), r.startedAt(), r.completedAt())); }
 		@Override public void setAnswer(UUID id, String a) { replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), r.state(), r.headSha(), r.reviewerSessionId(), r.verdict(), r.summary(), r.findings(), r.heldFindings(), r.snapshots(), r.notes(), a, r.startedAt(), r.completedAt())); }
+		@Override public boolean requeue(UUID id) {
+			if (!FAILED.equals(get(id).state())) {
+				return false;
+			}
+			replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), QUEUED, r.headSha(), null, r.verdict(), r.summary(), r.findings(), r.heldFindings(), r.snapshots(), r.notes(), r.answer(), r.startedAt(), null));
+			return true;
+		}
 		@Override public void finish(UUID id, String st) { replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), st, r.headSha(), r.reviewerSessionId(), r.verdict(), r.summary(), r.findings(), r.heldFindings(), r.snapshots(), r.notes(), r.answer(), r.startedAt(), Instant.now())); }
 	}
 
@@ -168,7 +185,7 @@ class ReviewLoopServiceTest {
 		prs = mock(ReviewPrService.class);
 		when(prs.openOrPush(any())).thenReturn(new ReviewPrService.Outcome("https://github.com/o/r/pull/5", true));
 		loop = new ReviewLoopService(sessions, rounds, sessionService, worktrees, git, mock(JournalPublisher.class), mapper,
-				ProviderCatalog.fixedForTest(java.util.Map.of("claude", new ProviderCapabilities(List.of("default", "plan"), true, true, true, true,
+				ProviderCatalog.fixedForTest(java.util.Map.of("claude", new ProviderCapabilities(List.of("default", "plan", "bypassPermissions"), true, true, true, true,
 						true, true, true, true, true, true, true, List.of(), true, true, true, "claude-code"))),
 				reviewSettings, prs, gitOps, settingsService, materializer, events);
 		loop.runAsyncWith(Runnable::run);
@@ -243,7 +260,7 @@ class ReviewLoopServiceTest {
 	@Test
 	void atTheSessionCapTheRoundStaysQueuedAndTheTickRetries() {
 		startReviewerAndGet();
-		Mockito.doThrow(new IllegalStateException("max concurrent sessions reached")).when(sessionService).create(any());
+		Mockito.doThrow(new SessionLimitException(4)).when(sessionService).create(any());
 		loop.requestReview(dev.id(), null);
 
 		assertThat(rounds.rows.get(0).state()).isEqualTo("queued");
@@ -382,7 +399,7 @@ class ReviewLoopServiceTest {
 	}
 
 	@Test
-	void aSilentReviewerIsRemindedOnceThenTheRoundFailsAndTheLoopMovesOn() {
+	void aSilentReviewerIsRemindedOnceThenTheRoundFailsAndTheLoopWaitsForTheUser() {
 		request();
 		loop.turnSettled(reviewer.id());
 		verify(sessionService).sendUserMessage(eq(reviewer.id()), Mockito.contains("submit_review"));
@@ -390,8 +407,36 @@ class ReviewLoopServiceTest {
 
 		loop.turnSettled(reviewer.id());
 		assertThat(rounds.rows.get(0).state()).isEqualTo("failed");
-		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.DONE);
-		verify(sessionService).deliverOrHold(eq(dev.id()), Mockito.contains("could not be completed"));
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER); // not on to an unreviewed PR
+		verify(prs, never()).openOrPush(any());
+	}
+
+	@Test
+	void continueAfterAFailedRoundRetriesTheSameRoundAndItDoesNotCountTowardTheCap() {
+		request();
+		loop.turnSettled(reviewer.id());
+		loop.turnSettled(reviewer.id()); // round 1 failed
+		reviewerCreated = false; // the failed reviewer was closed: the retry starts a fresh one
+
+		assertThat(loop.continueLoop(dev.id())).contains("retrying self-review round 1");
+
+		assertThat(rounds.rows).hasSize(1);
+		assertThat(rounds.rows.get(0).state()).isEqualTo("reviewing");
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.SELF_REVIEWING);
+		loop.submitReview(reviewer.id(), "changes_requested", "x", List.of(new ReviewLoopService.FindingInput("major", "A", 1, "b")));
+		assertThat(delivered()).contains("Round 1 of 2"); // still round 1: the failure was not a round
+	}
+
+	@Test
+	void stopAfterAFailedSelfReviewEndsTheLoopWithoutOpeningAPr() {
+		request();
+		loop.turnSettled(reviewer.id());
+		loop.turnSettled(reviewer.id());
+
+		loop.stop(dev.id());
+
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.STOPPED);
+		verify(prs, never()).openOrPush(any());
 	}
 
 	@Test
@@ -570,6 +615,37 @@ class ReviewLoopServiceTest {
 		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING);
 		assertThat(dev.prHeadSha()).isEqualTo(HEAD2); // the CI poller is re-armed on the new head
 		assertThat(answer).contains("Posted \"/review\"");
+	}
+
+	@Test
+	void aTriggerCommentThatCannotBePostedKeepsTheRoundInsteadOfEndingTheLoop() {
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		when(gitOps.botActivity(any(), any())).thenReturn(botSaid("bug"));
+		loop.pollStageB(dev.id());
+		head = HEAD2;
+		Mockito.doThrow(new IllegalStateException("gh down")).when(gitOps).commentOnPr(any(), any(), any());
+
+		String answer = loop.requestReview(dev.id(), null);
+
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING); // not done: Retry re-posts the trigger after the timeout
+		assertThat(rounds.rows).hasSize(2);
+		assertThat(answer).contains("pushed").doesNotContain("Posted");
+	}
+
+	@Test
+	void aRequestThatFindsTheLoopStoppedAfterItsPushDoesNotRestartIt() {
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		when(gitOps.botActivity(any(), any())).thenReturn(botSaid("bug"));
+		loop.pollStageB(dev.id());
+		head = HEAD2;
+		Mockito.doAnswer(i -> {
+			dev = dev.toBuilder().reviewState(ReviewLoopService.STOPPED).build(); // the user stopped the loop while the push ran
+			return null;
+		}).when(gitOps).push(any(), any());
+
+		assertThat(loop.requestReview(dev.id(), null)).contains("stopped");
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.STOPPED);
+		assertThat(rounds.rows).hasSize(1);
 	}
 
 	@Test
@@ -773,7 +849,7 @@ class ReviewLoopServiceTest {
 		crashReviewer(null);
 		loop.tick();
 		assertThat(rounds.rows.get(0).state()).isEqualTo("failed");
-		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.DONE); // the loop moved on; the PR opened
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER); // waits for the user's Continue / Stop
 
 		setUp();
 		request();
@@ -871,6 +947,78 @@ class ReviewLoopServiceTest {
 
 		verify(prs).openOrPush(any());
 		assertThat(dev.reviewState()).isEqualTo("done"); // opened (bot / CI off): the loop is finished
+	}
+
+	// ---- review follow-ups
+
+	@Test
+	void ciThatIsStillRunningAfterTheGracePeriodIsWaitedForOnlyARepoWithoutChecksIsSettled() {
+		inStageB("{\"ci\":{\"fix\":true}}", ReviewLoopService.BOT_WAITING);
+		when(gitOps.prLive(any(), any())).thenReturn(new GitOpsService.PrLive("OPEN", Instant.now().minusSeconds(3600), "pr-head"));
+		when(gitOps.hasChecks(any(), eq(PR))).thenReturn(true);
+
+		loop.pollStageB(dev.id()); // PENDING an hour after the push, but checks exist: a slow pipeline, not "no CI"
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING);
+
+		when(gitOps.hasChecks(any(), eq(PR))).thenReturn(false);
+		loop.pollStageB(dev.id());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.DONE);
+	}
+
+	@Test
+	void aRequestAfterTheLoopEndedStartsANewLoopWithFreshRoundsAndTheOldOnesArchived() {
+		request();
+		loop.advance(dev.id());
+		loop.submitReview(reviewer.id(), "approve", "fine", List.of());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.DONE); // approved, PR opened, no stage B
+
+		head = HEAD2; // the same session keeps working and asks again
+		String answer = loop.requestReview(dev.id(), "second feature");
+
+		assertThat(answer).contains("Review round 1 of 2"); // not "the reviewer approved round 1" from the old loop
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.SELF_REVIEWING); // the hand-off runs inline here
+		assertThat(rounds.rows).extracting(Round::stage).containsExactly("A~1", "A");
+		assertThat(rounds.rows.get(1).headSha()).isEqualTo(HEAD2);
+	}
+
+	@Test
+	void aReviewerNeverInheritsBypassPermissionsFromItsDeveloper() {
+		SessionEntity bypassing = dev.toBuilder().permissionMode("bypassPermissions").build();
+		assertThat(loop.reviewers.overrides(bypassing, false, "go").path("permissionMode").asText()).isEqualTo("default");
+
+		SessionEntity planning = dev.toBuilder().permissionMode("plan").build();
+		assertThat(loop.reviewers.overrides(planning, false, "go").path("permissionMode").asText()).isEqualTo("plan");
+	}
+
+	@Test
+	void skippingAHeldCiRoundEndsTheLoopInsteadOfCollectingTheSameFailureAgain() {
+		inStageB("{\"ci\":{\"fix\":true,\"maxRounds\":3},\"pauseBeforeFix\":true}", ReviewLoopService.BOT_WAITING);
+		dev = dev.toBuilder().prCheckStatus("FAILURE").build();
+		when(gitOps.failedChecks(any(), eq(PR), Mockito.anyInt(), Mockito.anyInt())).thenReturn(
+				List.of(new GitOpsService.FailedCheck("build", null, "FAILED: AppTest")));
+		loop.pollStageB(dev.id());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER);
+
+		loop.release(dev.id(), 1, mapper.createArrayNode()); // Skip round
+		assertThat(rounds.rows.get(0).findings().get(0).path("skipped").asBoolean()).isTrue();
+		loop.pollStageB(dev.id()); // still red on the same head
+
+		assertThat(rounds.rows).hasSize(1); // not collected (and held) again
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.DONE);
+		verify(sessionService, never()).deliverOrHold(eq(dev.id()), any());
+	}
+
+	@Test
+	void aReviewerBeingClosedIsNeverReusedEvenBeforeItsCloseHasRun() {
+		request();
+		loop.advance(dev.id());
+		loop.submitReview(reviewer.id(), "approve", "fine", List.of()); // the stage ends: the reviewer is being closed (async)
+		assertThat(reviewer.state()).isEqualTo(SessionState.IDLE); // the close has not landed yet
+
+		assertThat(loop.reviewers.reusable(dev)).isNull();
+
+		loop.sessionClosed(new SessionClosed(reviewer.id(), dev.id())); // gone: forgotten again
+		assertThat(loop.reviewers.reusable(dev)).isNotNull(); // (the mock still lists it as IDLE; only the retiring mark is gone)
 	}
 
 	@SuppressWarnings("unchecked")

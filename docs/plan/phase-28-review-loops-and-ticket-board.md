@@ -183,6 +183,8 @@ only through "A finished ⇒ Artus opens the PR" (decision 4); either can be swi
     turn end with nothing queued); the aggregate and the review loop each pick the sessions they own.
     - Reviewer idle without `submit_review` → one reminder; the second time the round is `failed` with a note and
       the developer is told "the review could not be completed" (the loop moves on as if the cap were reached).
+      *Revised 2026-12-06 (review follow-up):* a failed round no longer moves on — the loop waits in `awaiting_user`; Continue
+      re-queues the same round (it does not count toward the cap), Stop ends the loop. Same for group reviews (X).
     - Developer idle in `*_fixing` without calling `request_review` → one reminder ("commit and call
       request_review, or say why not"); after that the loop stays in `*_fixing` and the widget shows "waiting for the
       developer" — the user can type, or use ⋯ → "Continue review loop" (= `request_review` on its behalf).

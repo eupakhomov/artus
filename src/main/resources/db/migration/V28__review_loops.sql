@@ -8,20 +8,22 @@ ALTER TABLE session ADD COLUMN review_of uuid REFERENCES session (id) ON DELETE 
 ALTER TABLE session ADD COLUMN review_state text;
 CREATE INDEX session_review_of_idx ON session (review_of) WHERE review_of IS NOT NULL;
 
--- One row per review round of a loop (stage A = a reviewer session, stage B = a PR-bot / CI round).
+-- One row per review round of a loop. Stages: A = self-review (a reviewer session), B = a PR-bot round (may carry CI failures),
+-- C = a CI-only round, I = a cross-service integration review, K:<task key> = a publisher's contract review. A round of an earlier
+-- loop (the loop was started again after it ended) carries the suffix ~<n>: A~1, B~1 (ReviewRoundRepository.archiveLoop).
 CREATE TABLE review_round (
     id                   uuid        PRIMARY KEY,
     session_id           uuid        NOT NULL REFERENCES session (id) ON DELETE CASCADE,
-    stage                text        NOT NULL,            -- 'A' | 'B'
+    stage                text        NOT NULL,            -- see above
     round                int         NOT NULL,
     state                text        NOT NULL,
     head_sha             text,
     reviewer_session_id  uuid        REFERENCES session (id) ON DELETE SET NULL,
-    verdict              text,                            -- approve | changes_requested (stage A)
+    verdict              text,                            -- approve | changes_requested (reviewer rounds: A, I, K:*)
     summary              text,
     findings             jsonb,
     held_findings        jsonb,                           -- pauseBeforeFix: what waits for the user's release
-    snapshots            jsonb,                           -- [{sessionId, service, repo, sha, path}] (one entry for a single session)
+    snapshots            jsonb,                           -- stage A: [{sessionId, service, repo, sha, path}]; I / K:*: SnapshotSet entries
     notes                text,                            -- the developer's request_review notes (what this round was asked to look at)
     answer               text,                            -- the developer's final answer to this round's findings (request_review notes that ended the stage)
     started_at           timestamptz NOT NULL DEFAULT now(),

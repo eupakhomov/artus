@@ -65,6 +65,7 @@ describe('findings helpers', () => {
 describe('cross-service review helpers (phase 28 track X)', () => {
   it('names every stage', () => {
     expect(['A', 'I', 'K:lib', 'B', 'C'].map(stageName)).toEqual(['self-review', 'integration review', 'contract review (lib)', 'PR bot', 'CI']);
+    expect(['A~1', 'B~2'].map(stageName)).toEqual(['self-review, earlier loop 1', 'PR bot, earlier loop 2']);
   });
 
   it('groups findings by service with cross-service first and keeps order of appearance', () => {

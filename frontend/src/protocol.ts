@@ -183,11 +183,14 @@ export interface ReviewFinding {
   source?: 'bot' | 'ci';
   /** a cross-service review (phase 28 track X): the service it is about, or `cross-service` */
   service?: string;
+  /** stage B: the user skipped the held round this finding was in — it never reached the agent */
+  skipped?: boolean;
 }
 
 /** One row of `GET /api/sessions/{id}/review`. */
 export interface ReviewRoundView {
-  stage: 'A' | 'B' | 'C';
+  /** A self-review, B PR bot, C CI, I integration, K:<task> contract; `~<n>` appended = a round of an earlier loop (see stageName) */
+  stage: string;
   round: number;
   state: string;
   sha: string | null;

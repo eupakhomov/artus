@@ -1,5 +1,6 @@
 package de.pamir.agentic.ui.git;
 
+import de.pamir.agentic.ui.review.BotActivity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -11,10 +12,13 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -447,7 +451,7 @@ public class GitOpsService {
 	// --- phase 28 track R, stage B: what the PR bot said, what CI says, and the comment that re-triggers the bot ---
 
 	/** Live PR facts: {@code state} OPEN | MERGED | CLOSED, when it was created, and its head commit. */
-	public record PrLive(String state, java.time.Instant createdAt, String headSha) {
+	public record PrLive(String state, Instant createdAt, String headSha) {
 	}
 
 	public PrLive prLive(Path cwd, String prUrl) {
@@ -456,7 +460,7 @@ public class GitOpsService {
 			throw new IllegalStateException("gh pr view failed: " + (result.stderr().isBlank() ? result.stdout() : result.stderr()));
 		}
 		JsonNode json = mapper.readTree(result.stdout());
-		return new PrLive(json.path("state").asText("OPEN"), java.time.Instant.parse(json.path("createdAt").asText()),
+		return new PrLive(json.path("state").asText("OPEN"), Instant.parse(json.path("createdAt").asText()),
 				json.path("headRefOid").asText(null));
 	}
 
@@ -469,7 +473,7 @@ public class GitOpsService {
 	}
 
 	/** Reviews, inline review comments and PR comments; every list call paginates ({@code --paginate --slurp}). */
-	public de.pamir.agentic.ui.review.BotActivity botActivity(Path cwd, String prUrl) {
+	public BotActivity botActivity(Path cwd, String prUrl) {
 		PrRef ref = parsePrUrl(prUrl);
 		String base = "repos/" + ref.owner() + "/" + ref.repo();
 		return parseActivity(ghPages(cwd, base + "/pulls/" + ref.number() + "/reviews"),
@@ -486,24 +490,24 @@ public class GitOpsService {
 	}
 
 	/** Package-private for tests. {@code --slurp} yields an array of pages; a plain array is accepted too. */
-	static de.pamir.agentic.ui.review.BotActivity parseActivity(JsonNode reviews, JsonNode inline, JsonNode issue) {
-		var r = new ArrayList<de.pamir.agentic.ui.review.BotActivity.Review>();
+	static BotActivity parseActivity(JsonNode reviews, JsonNode inline, JsonNode issue) {
+		var r = new ArrayList<BotActivity.Review>();
 		for (JsonNode n : flatten(reviews)) {
-			r.add(new de.pamir.agentic.ui.review.BotActivity.Review(n.path("id").asLong(), n.path("user").path("login").asText(null),
+			r.add(new BotActivity.Review(n.path("id").asLong(), n.path("user").path("login").asText(null),
 					n.path("state").asText(""), n.path("body").asText(""), instant(n.path("submitted_at"))));
 		}
-		var i = new ArrayList<de.pamir.agentic.ui.review.BotActivity.InlineComment>();
+		var i = new ArrayList<BotActivity.InlineComment>();
 		for (JsonNode n : flatten(inline)) {
 			Integer line = n.hasNonNull("line") ? Integer.valueOf(n.path("line").asInt()) : n.hasNonNull("original_line") ? Integer.valueOf(n.path("original_line").asInt()) : null;
-			i.add(new de.pamir.agentic.ui.review.BotActivity.InlineComment(n.path("id").asLong(), n.path("user").path("login").asText(null),
+			i.add(new BotActivity.InlineComment(n.path("id").asLong(), n.path("user").path("login").asText(null),
 					n.path("path").asText(null), line, n.path("body").asText(""), instant(n.path("created_at")), instant(n.path("updated_at"))));
 		}
-		var c = new ArrayList<de.pamir.agentic.ui.review.BotActivity.IssueComment>();
+		var c = new ArrayList<BotActivity.IssueComment>();
 		for (JsonNode n : flatten(issue)) {
-			c.add(new de.pamir.agentic.ui.review.BotActivity.IssueComment(n.path("id").asLong(), n.path("user").path("login").asText(null),
+			c.add(new BotActivity.IssueComment(n.path("id").asLong(), n.path("user").path("login").asText(null),
 					n.path("body").asText(""), instant(n.path("created_at")), instant(n.path("updated_at"))));
 		}
-		return new de.pamir.agentic.ui.review.BotActivity(r, i, c);
+		return new BotActivity(r, i, c);
 	}
 
 	private static List<JsonNode> flatten(JsonNode node) {
@@ -521,15 +525,15 @@ public class GitOpsService {
 		return out;
 	}
 
-	private static java.time.Instant instant(JsonNode n) {
-		return n == null || n.isNull() || n.asText().isBlank() ? null : java.time.Instant.parse(n.asText());
+	private static Instant instant(JsonNode n) {
+		return n == null || n.isNull() || n.asText().isBlank() ? null : Instant.parse(n.asText());
 	}
 
 	/** For {@code doneSignal: check_run}: the named check run on {@code sha} has completed. */
 	public boolean checkRunCompleted(Path cwd, String prUrl, String sha, String name) {
 		PrRef ref = parsePrUrl(prUrl);
 		GhResult result = runGh(cwd, Duration.ofSeconds(30), "api", "repos/" + ref.owner() + "/" + ref.repo() + "/commits/" + sha
-				+ "/check-runs?check_name=" + java.net.URLEncoder.encode(name, StandardCharsets.UTF_8));
+				+ "/check-runs?check_name=" + URLEncoder.encode(name, StandardCharsets.UTF_8));
 		if (!result.ok()) {
 			throw new IllegalStateException("gh api check-runs failed: " + (result.stderr().isBlank() ? result.stdout() : result.stderr()));
 		}
@@ -544,26 +548,25 @@ public class GitOpsService {
 	public record FailedCheck(String name, String url, String logTail) {
 	}
 
+	/** The run id in a GitHub Actions check's details URL. */
+	private static final Pattern ACTIONS_RUN = Pattern.compile("/actions/runs/(\\d+)");
+
 	/**
 	 * The PR's failing checks with the tail of each GitHub Actions run's failed-step log (capped per check and in total).
 	 * A check that is not an Actions run is listed with its link only.
 	 */
 	public List<FailedCheck> failedChecks(Path cwd, String prUrl, int maxPerCheck, int maxTotal) {
-		GhResult view = runGh(cwd, Duration.ofSeconds(30), "pr", "view", prUrl, "--json", "statusCheckRollup");
-		if (!view.ok()) {
-			throw new IllegalStateException("gh pr view failed: " + (view.stderr().isBlank() ? view.stdout() : view.stderr()));
-		}
 		List<FailedCheck> out = new ArrayList<>();
-		Set<String> seenRuns = new java.util.HashSet<>();
+		Set<String> seenRuns = new HashSet<>();
 		int budget = maxTotal;
-		for (JsonNode check : mapper.readTree(view.stdout()).path("statusCheckRollup")) {
+		for (JsonNode check : checkRollup(cwd, prUrl)) {
 			if (!isFailing(check)) {
 				continue;
 			}
 			String name = check.hasNonNull("name") ? check.get("name").asText() : check.path("context").asText("check");
 			String url = check.hasNonNull("detailsUrl") ? check.get("detailsUrl").asText() : check.path("targetUrl").asText(null);
 			String log = "";
-			java.util.regex.Matcher m = url == null ? null : java.util.regex.Pattern.compile("/actions/runs/(\\d+)").matcher(url);
+			Matcher m = url == null ? null : ACTIONS_RUN.matcher(url);
 			if (m != null && m.find() && seenRuns.add(m.group(1)) && budget > 0) {
 				GhResult logs = runGh(cwd, Duration.ofSeconds(90), "run", "view", m.group(1), "--log-failed");
 				String text = logs.ok() ? logs.stdout() : "(the log could not be fetched: " + logs.stderr() + ")";
@@ -574,6 +577,23 @@ public class GitOpsService {
 			out.add(new FailedCheck(name, url, log));
 		}
 		return out;
+	}
+
+	/**
+	 * Whether any check has reported on the PR at all. {@link #checkPrStatus} reports an empty rollup as PENDING (a repo with CI
+	 * populates it shortly), so a caller that must tell "no CI here" from "CI still running" asks this instead.
+	 */
+	public boolean hasChecks(Path cwd, String prUrl) {
+		JsonNode rollup = checkRollup(cwd, prUrl);
+		return rollup.isArray() && !rollup.isEmpty();
+	}
+
+	private JsonNode checkRollup(Path cwd, String prUrl) {
+		GhResult view = runGh(cwd, Duration.ofSeconds(30), "pr", "view", prUrl, "--json", "statusCheckRollup");
+		if (!view.ok()) {
+			throw new IllegalStateException("gh pr view failed: " + (view.stderr().isBlank() ? view.stdout() : view.stderr()));
+		}
+		return mapper.readTree(view.stdout()).path("statusCheckRollup");
 	}
 
 	private static boolean isFailing(JsonNode check) {

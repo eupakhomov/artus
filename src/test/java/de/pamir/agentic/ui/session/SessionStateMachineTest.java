@@ -1140,6 +1140,25 @@ class SessionStateMachineTest {
 	}
 
 	@Test
+	void anythingElseALoopReviewerAsksForIsDeniedAtOnceWithAReasonButADeveloperAndAUserReviewSessionStillGetThePrompt() {
+		SessionEntity reviewer = loopSession(true);
+		toolRequest(reviewer, "Bash", "d1");
+
+		assertThat(sessions.get(reviewer.id()).state()).isEqualTo(SessionState.RUNNING); // never WAITING_INPUT: nobody is there
+		assertThat(sessionService.pendingPermissions().peek(reviewer.id(), "d1")).isEmpty();
+		assertThat(sidecars.sentTo(reviewer.id())).anyMatch(l -> l.contains("permission_response") && l.contains("\"deny\"")
+				&& l.contains("review by reading") && !l.contains("source"));
+
+		SessionEntity userReview = session(SessionState.RUNNING).toBuilder().sessionType("review").build(); // no review_of: a person drives it
+		sessions.seed(userReview);
+		sidecars.spawn(userReview, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		toolRequest(userReview, "Bash", "d2");
+		assertThat(sessions.get(userReview.id()).state()).isEqualTo(SessionState.WAITING_INPUT);
+	}
+
+	@Test
 	void aReviewersCostCountsAgainstItsDevelopersBudget() {
 		SessionEntity dev = session(SessionState.IDLE).toBuilder().costBudgetUsd(new BigDecimal("2.00")).build();
 		sessions.seed(dev);
@@ -1155,7 +1174,7 @@ class SessionStateMachineTest {
 	}
 
 	@Test
-	void aReviewerWaitingForAnApprovalTellsItsDeveloperOncePerStall() {
+	void aReviewersApprovalPromptNoLongerStallsTheLoopSoItsDeveloperIsNotAskedToStepIn() {
 		SessionEntity dev = session(SessionState.PARKED);
 		SessionEntity reviewer = session(SessionState.RUNNING).toBuilder().reviewOf(dev.id()).name("review: x").build();
 		sessions.seed(reviewer);
@@ -1164,9 +1183,11 @@ class SessionStateMachineTest {
 		});
 
 		permissionRequest(reviewer, "p1");
-		permissionRequest(reviewer, "p2"); // a second prompt in the same stall is not a second note
+		permissionRequest(reviewer, "p2");
 
-		assertThat(journal.countEventType(dev.id(), "review_attention")).isEqualTo(1);
+		// both were denied at once (the reviewer only has its read-only tools): nothing waits, so "reviewer needs you" is not raised
+		assertThat(sessions.get(reviewer.id()).state()).isEqualTo(SessionState.RUNNING);
+		assertThat(journal.countEventType(dev.id(), "review_attention")).isZero();
 	}
 
 	@Test

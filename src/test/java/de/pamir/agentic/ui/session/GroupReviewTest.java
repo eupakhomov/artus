@@ -269,18 +269,46 @@ class GroupReviewTest {
 	}
 
 	@Test
-	void aSilentReviewerFailsTheRoundAndTheCoordinatorCarriesOnWithoutTheReview() {
+	void aFailedRoundWaitsForTheUserInsteadOfLettingTheWorkThroughUnreviewed() {
 		startI(set(S_ORDERS1));
 		loop.turnSettled(reviewer.id()); // reminded
 		loop.turnSettled(reviewer.id()); // gave up
 
 		assertThat(rounds.rows.get(0).state()).isEqualTo("failed");
-		verify(sessionService).deliverOrHold(eq(agg.id()), Mockito.contains("could not be completed"));
+		assertThat(agg.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER);
+		verify(events, never()).publishEvent(any(GroupReviewFinished.class)); // no PRs, no publish chain on its own
+
+		assertThat(loop.continueLoop(agg.id())).contains("retrying"); // Continue: the same round again (same commits, same number)
+		assertThat(rounds.rows).hasSize(1);
+		assertThat(rounds.rows.get(0).state()).isIn("queued", "reviewing");
+	}
+
+	@Test
+	void stoppingAFailedGroupReviewCarriesOnWithoutIt() {
+		startI(set(S_ORDERS1));
+		loop.turnSettled(reviewer.id());
+		loop.turnSettled(reviewer.id());
+
+		loop.stop(agg.id());
+
 		var event = ArgumentCaptor.forClass(GroupReviewFinished.class);
 		verify(events).publishEvent(event.capture());
 		assertThat(event.getValue().approved()).isFalse();
-		assertThat(event.getValue().reason()).startsWith("failed");
+		assertThat(event.getValue().reason()).contains("stopped by the user");
 		assertThat(agg.reviewState()).isEqualTo(ReviewLoopService.IDLE);
+	}
+
+	@Test
+	void stopAfterTheGroupReviewEndedIsAnOrdinaryStopAndDoesNotReannounceTheReview() {
+		startI(set(S_ORDERS1));
+		loop.submitReview(reviewer.id(), "approve", "fine", List.of()); // the review ends: GroupReviewFinished once
+		agg = agg.toBuilder().reviewState(ReviewLoopService.WAITING_FOR_PR).build(); // what a 7.4 parent moves on to (openPr: manual)
+		Mockito.clearInvocations(events);
+
+		loop.stop(agg.id());
+
+		assertThat(agg.reviewState()).isEqualTo(ReviewLoopService.STOPPED);
+		verify(events, never()).publishEvent(any(GroupReviewFinished.class));
 	}
 
 	@Test
@@ -311,7 +339,7 @@ class GroupReviewTest {
 				.worktreePath("/wt/a").state(SessionState.IDLE).parentSessionId(agg.id()).build();
 		SessionEntity childB = childA.toBuilder().id(UUID.randomUUID()).name("billing").build();
 		when(sessions.findByParent(agg.id())).thenReturn(List.of(childA, childB));
-		Mockito.doThrow(new IllegalStateException("max concurrent sessions reached (4)")).when(sessionService).create(any());
+		Mockito.doThrow(new SessionLimitException(4)).when(sessionService).create(any());
 
 		startI(set(S_ORDERS1));
 

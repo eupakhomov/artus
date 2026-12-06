@@ -665,10 +665,10 @@ export default function SessionWidget({
                       .finally(() => setReviewBusy(false));
                   },
                 },
-                ...(loopState === 'self_fixing' || loopState === 'awaiting_user' ? [{
+                ...(loopState === 'self_fixing' || loopState === 'bot_fixing' || loopState === 'awaiting_user' ? [{
                   icon: <ReviewLoop />,
                   label: 'Continue review loop',
-                  title: 'call request_review on the agent\'s behalf (the worktree must be committed)',
+                  title: 'call request_review on the agent\'s behalf (the worktree must be committed; after PR-bot / CI findings Artus pushes the commits)',
                   onClick: () => { setActionError(''); api.reviewContinue(sessionId).catch((e) => setActionError(e instanceof ApiError ? e.message : String(e))); },
                 }] : []),
                 ...(loopActive ? [{

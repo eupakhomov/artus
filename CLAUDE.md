@@ -477,17 +477,29 @@ recorded output of a real bot; the default `moss-review` profile = inline commen
 a round with nothing to report only edits that summary → `cleanPattern`). Bot findings (`source: bot`) and failing CI (`source: ci`: check
 names + log tails, own cap `ci.maxRounds`, never twice for one head) reach the agent as untrusted data; its next `request_review` makes
 **Artus push** (a Docker session has no git credentials), post the trigger comment if the profile needs one and start the next bot round
-(`bot.maxRounds`); no new commit = declined = done. `done` needs the bot finished and CI green (an empty check rollup counts as settled after
-15 min); a silent bot → `awaiting_user` (Retry re-triggers). `review.pauseBeforeFix` holds every round's findings in the widget's review
-panel (untick/edit → "Send n to agent" / "Skip round"; `POST …/review/rounds/{n}/release`). Plumbing worth knowing: the loop's tools are answered
+(`bot.maxRounds`); no new commit = declined = done. `done` needs the bot finished and CI green (a PR that still has **no check at all** 15 min
+after the push counts as settled — `GitOpsService.hasChecks`; CI that is merely slow is waited for); a silent bot → `awaiting_user` (Retry re-triggers).
+`review.pauseBeforeFix` holds every round's findings in the widget's review panel (untick/edit → "Send n to agent" / "Skip round";
+`POST …/review/rounds/{n}/release`; a skipped bot/CI round keeps its findings marked `skipped`, so a skipped red CI on that head counts as settled).
+⋯ → "Continue review loop" = `request_review` on the agent's behalf in `self_fixing` **and** `bot_fixing` (then Artus pushes). A loop that is
+`done`/`stopped`/`failed` **starts over** on the next `request_review` / "Request review now": its rounds are archived to stage `A~1`, `B~1`, …
+(`ReviewRoundRepository.archiveLoop` — history kept, caps and round numbers fresh). A **failed reviewer round** (never started, silent twice,
+crashed again, closed) — self-review and group reviews alike — never lets the work through: the loop goes to `awaiting_user`; Continue re-queues
+the same round (`ReviewRoundRepository.requeue`: same commit, same number, so it never counts toward the cap), Stop ends a self-review loop (open
+the PR yourself) or lets a group carry on without its review. Code layout: `ReviewLoopService` (entry points, events, tick, self-review),
+`GroupReviews` (cross-service) and `PrRounds` (stage B) are peers over the shared `LoopState` (per-loop lock, every state change, async hand-off,
+per-loop memory), `Reviewers` (reviewer sessions: overrides, reuse, closing, silence/crash counters) and `CommittedWork` (git checks); none calls
+back into another. `git push` and the trigger comment run outside the loop lock. Plumbing worth knowing: the loop's tools are answered
 **by the backend** (`SessionService.autoApproveLoopTool` — Codex has no `allowedTools`), Claude also gets them in `allowedTools`; a session
 waiting on a review is **parked at once** (`parkIfIdle`, `TurnSettled`) so `ARTUS_MAX_SESSIONS` cannot deadlock; a reviewer that waits for a
 slot stays `self_queued`; reviewer cost counts against the developer's `costBudgetUsd`; a silent reviewer is chased once then its round fails,
-a silent developer once; a reviewer interrupted by a restart (or crashed once) is resumed and nudged; a reviewer blocked on an approval
-shows as "reviewer needs you" on the developer; the reviewer's Slack/reflection/code-intel are off and it is excluded from history and
-`lastSessionConfig`. A Claude reviewer gets a **read-only `allowedTools`** set (`ReviewLoopService.REVIEWER_READ_ONLY_TOOLS`) with deny rules
-for the write/exec flags prefix rules would let through (`git * --output*`, `--ext-diff`, `--textconv`, `--no-index`, `-O`) — anything else
-(e.g. running tests) still prompts. REST: `GET|POST /api/sessions/{id}/review[/start|continue|retry|stop|rounds/{n}/release]`,
+a silent developer once; a reviewer interrupted by a restart (or crashed once) is resumed and nudged; a crashed reviewer shows as "reviewer
+needs you" on the developer; a reviewer **never runs with `bypassPermissions`** (inherited → `default`; configured → 400) — it reads text another
+model wrote — and **every approval prompt it raises is denied at once** by the backend with a "review by reading" reason
+(`SessionService.autoDenyForLoopReviewer`; found live: a reviewer asked to run `node -e …` and the loop sat at the prompt) — nor is it offered or allowed the orchestration tools (`spawn_child_session` refuses a reviewer); the reviewer's Slack/reflection/code-intel are off and it is excluded from history and
+`lastSessionConfig`. A Claude reviewer gets a **read-only `allowedTools`** set (`Reviewers.READ_ONLY_TOOLS`) with deny rules
+for the write/exec flags prefix rules would let through (`git * --output*`, `--ext-diff`, `--textconv`, `--filters`, `--no-index`, `-O`) — anything else
+(e.g. running tests) is auto-denied (a Codex reviewer's reads run in its sandbox without a prompt; only escalations are denied). REST: `GET|POST /api/sessions/{id}/review[/start|continue|retry|stop|rounds/{n}/release]`,
 `GET|PATCH /api/review/settings` (defaults, bot profiles, templates, strategies). Journal events: `docs/PROTOCOL.md`. Design/as-built:
 `docs/ARCHITECTURE.md` §3n; Slack: one line per round (`docs/SLACK.md`).
 
@@ -503,11 +515,14 @@ sees the publisher's change + its consumers' current code + the dependent tasks'
 of waking the aggregate for `record_summary`; every unmerged child's change, merged publishers as context. Findings carry a **`service`** (a changed service or
 `cross-service`, required — `submit_review` rejects the rest) and reach the **aggregate**, grouped by service with `cross-service` first; it decides which side
 moves and forwards with `message_child` (allowed from `in_review`; it reopens the task); when the reopened tasks report done again the next round starts by itself;
-the aggregate ending its turn without reopening anything = "declined everything" (`TurnSettled`). Caps count only rounds that produced a verdict (a failed round is
-retried freely, e.g. `POST /api/sessions/{id}/review/start` = "Review the services now"); at the cap or on `approve` the review ends (`GroupReviewFinished`): a
+the aggregate ending its turn without reopening anything = "declined everything" (`TurnSettled`). Caps count only rounds that produced a verdict. A **failed round
+does not let the work through**: the coordinator goes to `awaiting_user` — ⋯ → "Continue review loop" (or `POST /api/sessions/{id}/review/start` = "Review the
+services now") retries it with the same snapshots, ⋯ → "Stop review loop" ends the review and lets what waited on it carry on unreviewed (the user's call;
+`GroupReviews.roundFailed`/`retryFailed`/`stoppedByUser`). At the cap or on `approve` the review ends (`GroupReviewFinished`): a
 contract review lets the publish chain continue (outstanding findings → the PR description), the integration review lets Artus open **every child's PR** (`openPr:
 auto`, cross-linked in merge order, the last round's unresolved findings listed per service as "not re-reviewed") and start each child's PR-bot/CI loop (`request_review`
-works for a child only to answer those findings); the aggregate is asked for its summary once every child loop has ended. A publisher's "ready to merge" waits for
+works for a child only to answer those findings); the aggregate is asked for its summary once every child loop has ended (restart-safe: the
+journal markers `summary_deferred`/`summary_requested`, re-checked by the aggregate tick). A publisher's "ready to merge" waits for
 its bot loop. While a group review is queued or running the aggregate and its idle children **park** so they cannot starve their reviewer of a session slot. A Claude
 snapshot reviewer gets a git-free read-only tool list. Slack gets one line per round (integration / contract labelled).
 
@@ -733,7 +748,8 @@ effect on the next use with no backend restart.
   Claude's default model, the shared provider/model/effort/permissions/tools move into its `childConfig` (a Codex last-session config → Codex children), the ecosystem
   is the setting, else the services' common parent; its plan approval stays manual. Failures end the row `failed` with the reason (Retry / Dismiss —
   `POST /api/tickets/launches/{id}/retry`, `DELETE …`); a restart redoes an `importing` row and marks a `starting` one failed rather than guess (it may have created
-  the session). No writes to Linear; no standalone review sessions from the board.
+  the session). A ticket whose launch is still in flight is not queued twice (the existing launch is returned). No writes to Linear; no standalone review
+  sessions from the board.
 - **OAuth toggle** (Settings dialog → "Linear integration") — alternative to
   `ARTUS_LINEAR_API_KEY` for SSO-gated Linear accounts (e.g. Google identity): omits
   the Authorization header, relying on the ambient `claude` CLI's own cached OAuth
@@ -751,7 +767,9 @@ effect on the next use with no backend restart.
   already used for PR creation — no separate token. One PR tracked per session
   (`session.pr_url`/`pr_check_status`/`pr_head_sha`/`pr_checked_at`); polling stops
   once a terminal result (`SUCCESS`/`FAILURE`/`MERGED`/`CLOSED`) is seen and re-arms
-  on the next push to that branch. Status changes journal a `pr_status_changed` event
+  on the next push to that branch. A failed `gh` call is not a result: the status and head
+  are kept and the check retried next interval; only 5 failures in a row store `ERROR`,
+  which (unlike the terminal results) keeps being polled while the session is open. Status changes journal a `pr_status_changed` event
   (see docs/PROTOCOL.md) that drives the Git panel's status pill and a desktop
   notification via the same unfocused-tab `notify()` helper used for turn completion.
 - **Skill library** (Settings dialog → "Skill library"; feature docs:

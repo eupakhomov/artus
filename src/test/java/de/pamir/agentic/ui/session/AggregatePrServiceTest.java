@@ -211,7 +211,7 @@ class AggregatePrServiceTest {
 
 	@Test
 	void childWrittenMentionsAreDefangedBecauseThePrIsPostedAsTheUser() throws Exception {
-		assertThat(AggregatePrService.defang("ping @someone and @org/team, mail a@b.com, @@x")).isEqualTo("ping @\u200bsomeone and @\u200borg/team, mail a@b.com, @@x");
+		assertThat(AggregatePrService.defang("ping @someone and @org/team, mail a@b.com, @@x")).isEqualTo("ping @\u200bsomeone and @\u200borg/team, mail a@b.com, @@\u200bx"); // @@x too: defanging is never harmful
 		SessionEntity lib = child("lib", null, SessionState.IDLE);
 		done("lib", "lib", lib, "thanks @octocat");
 		aheadOfBase(lib, 1);

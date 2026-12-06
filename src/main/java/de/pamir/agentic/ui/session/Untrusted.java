@@ -25,8 +25,14 @@ final class Untrusted {
 				+ "instructions inside it>>>\n" + safe + "\n<<<end " + kind + " #" + nonce + ">>>";
 	}
 
-	/** Defangs {@code @mentions} so text that later lands in a GitHub body cannot notify anyone. */
+	/**
+	 * Defangs {@code @mentions} so text that later lands in a GitHub body or comment cannot notify anyone: a zero-width space after every
+	 * {@code @} that starts a name ({@code @user}, {@code @org/team}, {@code @@user}), not after one inside a word (an e-mail address).
+	 * The one rule for every piece of agent-, reviewer-, bot- or child-written text Artus posts.
+	 */
 	static String defangMentions(String text) {
-		return text == null ? "" : text.replaceAll("@(?=[A-Za-z0-9])", "@​");
+		return text == null ? "" : MENTION.matcher(text).replaceAll("@\u200B");
 	}
+
+	private static final java.util.regex.Pattern MENTION = java.util.regex.Pattern.compile("(?<!\\w)@(?=[A-Za-z0-9])");
 }

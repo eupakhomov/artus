@@ -145,6 +145,7 @@ export function FindingLine({ f, onOpenFile }: { f: ReviewFinding; onOpenFile?: 
       <span className={`rv-sev sev-${f.severity}`}>{f.severity}</span>
       <span className="rv-id">{f.id}</span>
       {f.service && <span className="rv-svc" title="the service this finding is about">{f.service}</span>}
+      {f.skipped && <span className="rv-id" title="you skipped this round — the agent never got it">skipped</span>}
       <FindingLocation f={f} onOpenFile={onOpenFile} />
       <div className="rv-finding-body">{f.body}</div>
     </div>

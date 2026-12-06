@@ -258,8 +258,9 @@ public class AggregatePrService {
 	 * Child-written text ends up in a pull request created with the user's GitHub account: an {@code @mention} in it would
 	 * notify someone as the user. A zero-width space breaks the mention without changing how it reads.
 	 */
+	/** Capped and {@code @mention}-defanged ({@link Untrusted#defangMentions}) — for text Artus writes into a PR as the user. */
 	static String defang(String text) {
 		String capped = text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) + "…" : text;
-		return capped.replaceAll("(?<![\\w@])@(?=[A-Za-z0-9])", "@​");
+		return Untrusted.defangMentions(capped);
 	}
 }

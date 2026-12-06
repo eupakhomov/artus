@@ -5,6 +5,7 @@ import de.pamir.agentic.ui.config.SettingsService;
 import de.pamir.agentic.ui.git.GitWorktreeService;
 import de.pamir.agentic.ui.integration.TicketLaunchRepository.Launch;
 import de.pamir.agentic.ui.session.SessionEntity;
+import de.pamir.agentic.ui.session.SessionLimitException;
 import de.pamir.agentic.ui.session.SessionService;
 import de.pamir.agentic.ui.session.SystemTurnLane;
 import org.slf4j.Logger;
@@ -68,12 +69,24 @@ public class TicketLaunchService {
 		if (items == null || items.isEmpty()) {
 			throw new IllegalArgumentException("nothing to launch");
 		}
+		// a ticket whose launch is still in flight is not queued twice (a double click, two tabs): its existing launch is returned
+		Map<String, Launch> inFlight = new LinkedHashMap<>();
+		for (Launch l : launches.pending()) {
+			if (!TicketLaunchRepository.FAILED.equals(l.state())) {
+				inFlight.putIfAbsent(l.ticketRef(), l);
+			}
+		}
 		List<Launch> out = new ArrayList<>();
 		for (Item item : items) {
 			if (item.ticketRef() == null || item.ticketRef().isBlank()) {
 				throw new IllegalArgumentException("every item needs a ticketRef");
 			}
-			out.add(launches.insert(item.ticketRef().strip().toUpperCase(java.util.Locale.ROOT), item.title(), item.team(),
+			String ref = item.ticketRef().strip().toUpperCase(java.util.Locale.ROOT);
+			if (inFlight.containsKey(ref)) {
+				out.add(inFlight.get(ref));
+				continue;
+			}
+			out.add(launches.insert(ref, item.title(), item.team(),
 					item.servicePaths() == null ? List.of() : item.servicePaths(), blank(item.baseBranch()), blank(item.branch()), blank(item.prompt()),
 					blank(item.model()), overrides, templateId));
 		}
@@ -184,7 +197,7 @@ public class TicketLaunchService {
 		} catch (RuntimeException e) {
 			String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
 			String from = launches.find(launch.id()).map(Launch::state).orElse(TicketLaunchRepository.IMPORTING);
-			if (message.contains("max concurrent sessions")) { // lost the race for the last slot: wait, do not fail
+			if (e instanceof SessionLimitException) { // lost the race for the last slot: wait, do not fail
 				launches.transition(launch.id(), from, TicketLaunchRepository.QUEUED, WAITING_FOR_SLOT, null);
 				return false;
 			}
@@ -233,8 +246,9 @@ public class TicketLaunchService {
 		}
 		String provider = overrides.path("provider").asText("claude");
 		if (!"claude".equals(provider)) {
+			// the aggregate itself must be Claude; the other provider's model and effort scale stay with the children (childConfig)
 			overrides.put("provider", "claude");
-			overrides.remove("model");
+			overrides.remove(List.of("model", "effort"));
 		}
 		if ("bypassPermissions".equals(overrides.path("permissionMode").asText())) {
 			overrides.put("permissionMode", "default"); // an aggregate cannot bypass permissions; its children keep the choice

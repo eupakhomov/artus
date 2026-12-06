@@ -651,14 +651,16 @@ at all**, only "moss-review: no open findings" in that summary (`cleanPattern`).
 
 **Security posture.** (1) With `openPr: auto` Artus pushes, opens the PR and posts the trigger comment as the user without a prompt — the stored config
 is the approval; guard rails in CLAUDE.md. (2) A Claude reviewer's pre-approved Bash is read-only by allow-list *plus deny rules for flags that prefix
-rules accept* (`--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`; verified with the claude CLI). Residual: plain `git diff/log/show` honour a
+rules accept* (`--output`, `--ext-diff`, `--textconv`, `--filters`, `--no-index`, `-O`; verified with the claude CLI). Residual: plain `git diff/log/show` honour a
 `diff.external`/textconv driver from the repo's git config, which a host (non-Docker) developer session could have written — Docker mounts it
-read-only; the stricter option (a backend-computed diff file instead of git access) is on the Track X list. (3) A reviewer asking for an
-approval for anything else (e.g. running tests) prompts the user; the developer's chip says "reviewer needs you".
+read-only; the stricter option (a backend-computed diff file instead of git access) is on the Track X list. (3) Anything else a reviewer asks
+approval for (e.g. running tests) is denied at once by the backend with a "review by reading" reason — it is unattended, so a prompt would only stall the
+loop (found live). (4) A reviewer never runs with
+`bypassPermissions`, whatever its developer uses — inherited bypass falls back to `default`, configured bypass is a 400.
 
 ### Cross-service review (track X)
 
-`GroupReviews` (a helper `ReviewLoopService` owns, not a bean) generalises the loop from "one developer session" to "a coordinator and a *set* of
+`GroupReviews` (created by `ReviewLoopService`, not a bean; like `PrRounds` it works only through the shared `LoopState` / `Reviewers`) generalises the loop from "one developer session" to "a coordinator and a *set* of
 services": rounds are keyed by `stage` (`A`, `I` integration, `K:<task>` contract — `stage` is plain text, so each review has its own numbering and cap with no
 migration), the subject of `review_state` is the coordinator, and the end of a review is a `GroupReviewFinished` event published off the loop lock (the listener,
 `AggregateService`, takes its own). What the reviewer sees is a `SnapshotSet` of **exports** (`SnapshotExporter`: `git archive | tar -x`, diffs/logs computed with

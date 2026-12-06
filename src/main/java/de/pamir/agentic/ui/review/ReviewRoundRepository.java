@@ -78,6 +78,29 @@ public class ReviewRoundRepository {
 		return get(id);
 	}
 
+	/** Separates an archived stage from its loop number: round {@code 2} of an earlier loop's stage {@code A} is stage {@code A~1}. */
+	public static final String ARCHIVE_MARK = "~";
+
+	/** Stages of a single-session loop (and a 7.4 parent's integration review) that start over when the loop does. */
+	static final List<String> LOOP_STAGES = List.of(STAGE_SELF, STAGE_BOT, STAGE_CI, "I");
+
+	/**
+	 * A finished loop is started again: its rounds move to an archived stage ({@code A} → {@code A~1}, then {@code A~2} …) so the new
+	 * loop's caps, "nothing new = declined" and round numbers start fresh, while the history stays readable.
+	 */
+	public void archiveLoop(UUID sessionId) {
+		int generation = jdbc.sql("SELECT count(DISTINCT split_part(stage, '" + ARCHIVE_MARK + "', 2)) FROM review_round "
+						+ "WHERE session_id = ? AND stage LIKE '%" + ARCHIVE_MARK + "%'")
+				.param(sessionId).query(Integer.class).single() + 1;
+		jdbc.sql("UPDATE review_round SET stage = stage || ? WHERE session_id = ? AND stage = ANY(?::text[])")
+				.params(ARCHIVE_MARK + generation, sessionId, (Object) LOOP_STAGES.toArray(String[]::new)).update();
+	}
+
+	/** True for a round of an earlier, archived loop. */
+	public static boolean archived(String stage) {
+		return stage != null && stage.contains(ARCHIVE_MARK);
+	}
+
 	public List<Round> listStage(UUID sessionId, String stage) {
 		return jdbc.sql("SELECT * FROM review_round WHERE session_id = ? AND stage = ? ORDER BY round")
 				.params(sessionId, stage).query(rowMapper).list();
@@ -114,9 +137,10 @@ public class ReviewRoundRepository {
 				.params(sessionId, stage).query(rowMapper).optional();
 	}
 
-	/** The newest round of any stage (a coordinator has stage A, integration and contract rounds side by side). */
+	/** The newest round of any stage of the current loop (a coordinator has stage A, integration and contract rounds side by side). */
 	public Optional<Round> latestAny(UUID sessionId) {
-		return jdbc.sql("SELECT * FROM review_round WHERE session_id = ? ORDER BY started_at DESC, round DESC LIMIT 1")
+		return jdbc.sql("SELECT * FROM review_round WHERE session_id = ? AND stage NOT LIKE '%" + ARCHIVE_MARK + "%' "
+						+ "ORDER BY started_at DESC, round DESC LIMIT 1")
 				.param(sessionId).query(rowMapper).optional();
 	}
 
@@ -161,6 +185,15 @@ public class ReviewRoundRepository {
 	/** The developer's answer to this round's findings (the notes of the request that ended the stage). */
 	public void setAnswer(UUID id, String answer) {
 		jdbc.sql("UPDATE review_round SET answer = ? WHERE id = ?").params(answer, id).update();
+	}
+
+	/**
+	 * Continue after a failed reviewer round: the same row goes back to the queue (same commit, same round number), so a failure neither
+	 * counts toward the cap nor turns "the same commit" into "declined everything". False when the round is no longer failed.
+	 */
+	public boolean requeue(UUID id) {
+		return jdbc.sql("UPDATE review_round SET state = 'queued', reviewer_session_id = NULL, completed_at = NULL WHERE id = ? AND state = 'failed'")
+				.param(id).update() == 1;
 	}
 
 	public void finish(UUID id, String state) {

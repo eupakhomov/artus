@@ -70,6 +70,21 @@ class TicketLaunchServiceTest {
 	}
 
 	@Test
+	void aTicketWhoseLaunchIsStillInFlightIsNotQueuedTwice() {
+		Launch queued = launch(List.of("/eco/orders"), null, null, "{}");
+		when(repo.pending()).thenReturn(List.of(queued));
+		Launch other = launch(List.of("/eco/billing"), null, null, "{}");
+		when(repo.insert(eq("ENG-2"), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(other);
+
+		List<Launch> out = service.enqueue(List.of(
+				new TicketLaunchService.Item("eng-1", "Fix it", "ENG", List.of("/eco/orders"), null, null, null, null),
+				new TicketLaunchService.Item("ENG-2", "Other", "ENG", List.of("/eco/billing"), null, null, null, null)), mapper.createObjectNode(), null);
+
+		assertThat(out).containsExactly(queued, other);
+		verify(repo, never()).insert(eq("ENG-1"), any(), any(), any(), any(), any(), any(), any(), any(), any());
+	}
+
+	@Test
 	void atTheSessionCapTheLaunchWaitsAndTheRestOfThePassStops() {
 		when(sessionService.atSessionLimit()).thenReturn(true);
 		Launch l = launch(List.of("/eco/orders"), null, null, "{}");
@@ -142,7 +157,7 @@ class TicketLaunchServiceTest {
 
 	@Test
 	void losingTheRaceForTheLastSlotPutsTheLaunchBackInTheQueue() {
-		when(sessionService.create(any())).thenThrow(new IllegalStateException("max concurrent sessions reached (2)"));
+		when(sessionService.create(any())).thenThrow(new de.pamir.agentic.ui.session.SessionLimitException(2));
 		Launch l = launch(List.of("/eco/orders"), "b", "p", "{}");
 		when(repo.get(l.id())).thenReturn(l);
 		when(repo.find(l.id())).thenReturn(Optional.of(new Launch(l.id(), "ENG-1", "t", "ENG", l.servicePaths(), null, "b", "p", null, l.overrides(), null,
@@ -155,7 +170,7 @@ class TicketLaunchServiceTest {
 
 	@Test
 	void twoServicesStartAnAggregateOnClaudeWithTheCodexConfigMovedToItsChildren() {
-		Launch l = launch(List.of("/eco/orders", "/eco/billing"), "eng-1-fix", "Fix it", "{\"provider\":\"codex\",\"model\":\"gpt-x\",\"review\":{\"self\":{\"enabled\":true}},\"permissionMode\":\"default\"}");
+		Launch l = launch(List.of("/eco/orders", "/eco/billing"), "eng-1-fix", "Fix it", "{\"provider\":\"codex\",\"model\":\"gpt-x\",\"effort\":\"minimal\",\"review\":{\"self\":{\"enabled\":true}},\"permissionMode\":\"default\"}");
 
 		service.create(l);
 
@@ -166,6 +181,8 @@ class TicketLaunchServiceTest {
 		JsonNode ov = o.overrides();
 		assertThat(ov.path("provider").asText()).isEqualTo("claude");
 		assertThat(ov.has("model")).isFalse();
+		assertThat(ov.has("effort")).isFalse(); // a Codex effort value means nothing to the Claude aggregate
+		assertThat(ov.path("childConfig").path("effort").asText()).isEqualTo("minimal");
 		assertThat(ov.path("childConfig").path("provider").asText()).isEqualTo("codex");
 		assertThat(ov.path("childConfig").path("model").asText()).isEqualTo("gpt-x");
 		assertThat(ov.path("ecosystemPath").asText()).isEqualTo("/eco");

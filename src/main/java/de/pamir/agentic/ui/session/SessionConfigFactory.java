@@ -301,8 +301,6 @@ public class SessionConfigFactory {
 		String dockerImage = resolveDocker(config, provider, codeIntel, aggregate ? List.of() : tools);
 		JsonNode childConfig = aggregate ? childConfigFor(config, dockerImage) : null;
 
-		
-
 		SessionEntity entity = SessionEntity.builder()
 				.id(id).name(options.name())
 				.provider(provider).providerConfig(config.get("providerConfig"))
@@ -493,6 +491,10 @@ public class SessionConfigFactory {
 				self.put("model", ModelCatalog.normalize(provider, self.get("model").asText()).orElseThrow(
 						() -> new IllegalArgumentException("review.self.model '" + self.get("model").asText()
 								+ "' is not a known model for provider '" + provider + "'")));
+			}
+			if ("bypassPermissions".equals(self.path("permissionMode").asText(null))) {
+				throw new IllegalArgumentException("review.self.permissionMode: a reviewer never runs with bypassPermissions (it reads text "
+						+ "another model wrote) — leave it empty or pick default / acceptEdits");
 			}
 			if (self.hasNonNull("permissionMode") && !reviewerCaps.permissionModes().contains(self.get("permissionMode").asText())) {
 				throw new IllegalArgumentException("review.self.permissionMode '" + self.get("permissionMode").asText()
@@ -976,8 +978,8 @@ public class SessionConfigFactory {
 	private String orchestrationSystemPromptBlock(SessionEntity session) {
 		boolean toolsAttached = settings.current().memoryEnabled()
 				|| (session.isAggregate() && settings.current().serviceDiscoveryEnabled());
-		if (!toolsAttached || !"user".equals(session.kind())) {
-			return null;
+		if (!toolsAttached || !"user".equals(session.kind()) || session.reviewOf() != null) {
+			return null; // a review loop's reviewer only reads and reports: it is never offered list_services / spawn_child_session
 		}
 		if (session.isAggregate()) {
 			return "You are an AGGREGATE session (sessionId: " + session.id() + "): you coordinate a task that spans several "
@@ -1074,10 +1076,16 @@ public class SessionConfigFactory {
 	 * (never {@code submit_pr_review}), and the thing to review is a commit range named in each message, not a PR.
 	 */
 	private String reviewerLoopBlock(SessionEntity session) {
-		return "You are a code-review session in an automated review loop (sessionId: " + session.id() + "). Your worktree is a "
-				+ "detached checkout of the developer's committed work; each message names the commit range to review. Read and "
-				+ "analyze (git diff / git log, run builds or tests if useful); never modify, commit, push or open a PR. Report "
-				+ "ONLY by calling `submit_review` once per round, with sessionId=" + session.id() + ", a verdict (`approve` or "
+		String workspace = session.snapshotSet()
+				? "Your working directory holds plain exports of the services under review (no `.git`, no history — git does not work here); "
+						+ "INDEX.md says what is where, and the diffs and commit lists are precomputed in `changes/`. Read and analyze with "
+						+ "Read / Grep / Glob and the listed read-only commands."
+				: "Your worktree is a detached checkout of the developer's committed work; each message names the commit range to review. "
+						+ "Read and analyze with Read / Grep / Glob and the read-only git commands (git diff / log / show).";
+		return "You are a code-review session in an automated review loop (sessionId: " + session.id() + "). " + workspace
+				+ " Nobody is watching this session: anything outside that read-only toolset (builds, tests, other commands) is denied "
+				+ "automatically, so do not try it — review by reading. Never modify, commit, push or open a "
+				+ "PR. Report ONLY by calling `submit_review` once per round, with sessionId=" + session.id() + ", a verdict (`approve` or "
 				+ "`changes_requested`), a short summary, and findings [{severity: blocker|major|minor|nit, path, line, body}] — "
 				+ "specific, actionable, with the file and line. Report real defects (correctness, security, broken contracts, "
 				+ "missing tests for new behaviour), not style preferences; an empty findings list with `approve` is a good "

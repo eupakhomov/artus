@@ -9,7 +9,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
@@ -19,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
  * findings carry a {@code service} (or {@code cross-service}) and go to the <em>coordinator</em>, which routes them, and the
  * end of a review is announced as {@link GroupReviewFinished} instead of opening a PR itself.
  *
- * <p>Not a Spring bean: {@link ReviewLoopService} owns it and shares its lock and state helpers.
+ * <p>Not a Spring bean: {@link ReviewLoopService} creates it; it works through the shared {@link LoopState} and {@link Reviewers}.
  */
 final class GroupReviews {
 
@@ -48,7 +48,10 @@ final class GroupReviews {
 		FINISHED
 	}
 
-	private final ReviewLoopService loop;
+	private final LoopState loopState;
+	private final Reviewers reviewers;
+	/** Starts the reviewer of a queued round (the loop's single-flight {@code advance}). */
+	private final Consumer<UUID> kick;
 	private final SessionRepository sessions;
 	private final ReviewRoundRepository rounds;
 	private final SessionService sessionService;
@@ -57,9 +60,12 @@ final class GroupReviews {
 	private final SnapshotMaterializer materializer;
 	private final ApplicationEventPublisher events;
 
-	GroupReviews(ReviewLoopService loop, SessionRepository sessions, ReviewRoundRepository rounds, SessionService sessionService,
-				 JournalPublisher journal, ObjectMapper mapper, SnapshotMaterializer materializer, ApplicationEventPublisher events) {
-		this.loop = loop;
+	GroupReviews(LoopState loopState, Reviewers reviewers, Consumer<UUID> kick, SessionRepository sessions, ReviewRoundRepository rounds,
+				 SessionService sessionService, JournalPublisher journal, ObjectMapper mapper, SnapshotMaterializer materializer,
+				 ApplicationEventPublisher events) {
+		this.loopState = loopState;
+		this.reviewers = reviewers;
+		this.kick = kick;
 		this.sessions = sessions;
 		this.rounds = rounds;
 		this.sessionService = sessionService;
@@ -88,17 +94,19 @@ final class GroupReviews {
 		if (set.changes().isEmpty()) {
 			throw new IllegalArgumentException("there is nothing to review: the snapshot set has no changed service");
 		}
-		synchronized (loop.lock(coordinatorId)) {
+		synchronized (loopState.lock(coordinatorId)) {
 			SessionEntity c = sessions.get(coordinatorId);
 			if (!ReviewConfig.selfEnabled(c.reviewConfig())) {
 				throw new IllegalStateException("cross-service review is not enabled for this session (Review → Self-review)");
 			}
 			String state = c.reviewState();
-			if (state != null && !ReviewLoopService.IDLE.equals(state) && !ReviewLoopService.SELF_FIXING.equals(state)
+			boolean afterFailure = ReviewLoopService.AWAITING_USER.equals(state) && rounds.latestAny(coordinatorId)
+					.map(r -> ReviewRoundRepository.FAILED.equals(r.state())).orElse(false); // a new start is the user's retry
+			if (state != null && !afterFailure && !ReviewLoopService.IDLE.equals(state) && !ReviewLoopService.SELF_FIXING.equals(state)
 					&& !ReviewLoopService.DONE.equals(state)) {
 				return Start.BUSY;
 			}
-			int max = ReviewLoopService.maxRounds(c);
+			int max = LoopState.maxRounds(c);
 			Optional<Round> previous = rounds.latest(coordinatorId, stage);
 			String shas = shasOf(set);
 			if (previous.isPresent()) {
@@ -121,11 +129,11 @@ final class GroupReviews {
 				}
 			}
 			int number = previous.map(r -> r.round() + 1).orElse(1);
-			Round round = rounds.insert(coordinatorId, stage, number, shas, mapper.valueToTree(set.entries()), ReviewLoopService.clip(notes, ReviewLoopService.MAX_SUMMARY));
-			loop.setState(c, ReviewLoopService.SELF_QUEUED, number, max);
+			Round round = rounds.insert(coordinatorId, stage, number, shas, mapper.valueToTree(set.entries()), LoopState.clip(notes, LoopState.MAX_SUMMARY));
+			loopState.set(c, ReviewLoopService.SELF_QUEUED, number, max);
 			journal.record(coordinatorId, "review_requested", mapper.createObjectNode().put("stage", stage).put("round", number)
 					.put("sha", shas).put("services", set.changes().stream().map(SnapshotSet.Entry::service).collect(Collectors.joining(", "))));
-			loop.async(() -> loop.advance(coordinatorId));
+			loopState.async(() -> kick.accept(coordinatorId));
 			parkGroup(c);
 			log.info("group review {} round {} queued for {} ({} service(s))", stage, number, coordinatorId, set.changes().size());
 			return Start.STARTED;
@@ -136,10 +144,15 @@ final class GroupReviews {
 	 * Decision X11: while a group review is queued or running, the coordinator and its idle children give their session slots back at
 	 * once (a parked session wakes without needing a slot) — otherwise the group's own sessions can starve their reviewer.
 	 */
+	/** The reviewer waits for a session slot: the group's own idle sessions give theirs back. */
+	void noFreeSlot(SessionEntity c) {
+		parkGroup(c);
+	}
+
 	private void parkGroup(SessionEntity c) {
-		loop.parkWhenIdle(c.id());
+		loopState.parkWhenIdle(c.id());
 		for (SessionEntity child : sessions.findByParent(c.id())) {
-			loop.async(() -> sessionService.parkIfIdle(child.id()));
+			loopState.async(() -> sessionService.parkIfIdle(child.id()));
 		}
 	}
 
@@ -159,37 +172,28 @@ final class GroupReviews {
 
 	// ------------------------------------------------------------------ the reviewer
 
-	/** Starts (or re-feeds) the reviewer of a queued group round. Caller holds the loop lock. */
+	/**
+	 * Starts (or re-feeds) the reviewer of a queued group round. Caller holds the loop lock and handles a failure to start — a
+	 * {@link SessionLimitException} (then {@link #noFreeSlot}) or anything else (the round fails).
+	 */
 	void startReviewer(SessionEntity c, Round round) {
 		SnapshotSet set = setOf(round);
 		Round previous = round.round() > 1 ? rounds.find(c.id(), round.stage(), round.round() - 1).orElse(null) : null;
-		SessionEntity reviewer = loop.reusableReviewer(c);
-		try {
-			if (reviewer != null) {
-				materializer.materialize(set, Path.of(reviewer.worktreePath())); // the changed services replaced by the new commits
-				sessionService.deliverOrHold(reviewer.id(), followUpPrompt(c, round, previous, set));
-			} else {
-				reviewer = create(c, round, set);
-			}
-		} catch (IllegalStateException e) {
-			if (e.getMessage() != null && e.getMessage().contains("max concurrent sessions")) {
-				parkGroup(c); // the group's own idle sessions must not hold the slot its reviewer is waiting for
-				return; // no free slot yet: stays queued, the tick retries
-			}
-			loop.failRound(c, round, "the reviewer could not be started: " + e.getMessage());
-			return;
-		} catch (RuntimeException e) {
-			loop.failRound(c, round, "the reviewer could not be started: " + e.getMessage());
-			return;
+		SessionEntity reviewer = reviewers.reusable(c);
+		if (reviewer != null) {
+			materializer.materialize(set, Path.of(reviewer.worktreePath())); // the changed services replaced by the new commits
+			sessionService.deliverOrHold(reviewer.id(), followUpPrompt(c, round, previous, set));
+		} else {
+			reviewer = create(c, round, set);
 		}
 		rounds.markReviewing(round.id(), reviewer.id());
-		loop.setState(c, ReviewLoopService.SELF_REVIEWING, round.round(), ReviewLoopService.maxRounds(c));
-		loop.forgetReviewerSettles(reviewer.id());
-		loop.parkWhenIdle(c.id());
+		loopState.set(c, ReviewLoopService.SELF_REVIEWING, round.round(), LoopState.maxRounds(c));
+		reviewers.resetSilence(reviewer.id());
+		loopState.parkWhenIdle(c.id());
 	}
 
 	private SessionEntity create(SessionEntity c, Round round, SnapshotSet set) {
-		ObjectNode overrides = loop.reviewerOverrides(c, true, firstPrompt(c, round, set));
+		ObjectNode overrides = reviewers.overrides(c, true, firstPrompt(c, round, set));
 		JsonNode self = c.reviewConfig().path("self");
 		UUID templateId = self.hasNonNull("templateId") ? UUID.fromString(self.get("templateId").asText()) : null;
 		SessionService.CreateOptions options = new SessionService.CreateOptions("review: " + c.name(), "snapshots", "-",
@@ -202,7 +206,7 @@ final class GroupReviews {
 		StringBuilder sb = new StringBuilder();
 		sb.append(label(round.stage())).append(" review of \"").append(c.name()).append("\": ").append(set.changes().size())
 				.append(" service").append(set.changes().size() == 1 ? "" : "s").append(" changed together for one task. Round ")
-				.append(round.round()).append(" of ").append(ReviewLoopService.maxRounds(c)).append(".\n\n");
+				.append(round.round()).append(" of ").append(LoopState.maxRounds(c)).append(".\n\n");
 		sb.append(SnapshotMaterializer.index(set)).append('\n');
 		sb.append("Start with INDEX.md and the diffs in changes/, then open the exported code wherever the diff is not enough. The point of this review is what ")
 				.append("a review of each service on its own cannot see: a contract one side changed and the other did not follow (names, units, ")
@@ -217,7 +221,7 @@ final class GroupReviews {
 	}
 
 	private String followUpPrompt(SessionEntity c, Round round, Round previous, SnapshotSet set) {
-		StringBuilder sb = new StringBuilder("Round ").append(round.round()).append(" of ").append(ReviewLoopService.maxRounds(c))
+		StringBuilder sb = new StringBuilder("Round ").append(round.round()).append(" of ").append(LoopState.maxRounds(c))
 				.append(". The changed services were exported again from their new commits (same layout; INDEX.md and changes/ are refreshed): ")
 				.append(set.changes().stream().map(e -> e.service() + " at " + e.sha().substring(0, Math.min(10, e.sha().length()))).collect(Collectors.joining(", ")))
 				.append(". Check what changed and whether your earlier findings were addressed, and look at the seams between the services again.");
@@ -262,7 +266,7 @@ final class GroupReviews {
 		}
 		if (c.reviewConfig().path("pauseBeforeFix").asBoolean(false)) {
 			rounds.hold(round.id(), round.findings());
-			loop.setState(c, ReviewLoopService.AWAITING_USER, round.round(), ReviewLoopService.maxRounds(c));
+			loopState.set(c, ReviewLoopService.AWAITING_USER, round.round(), LoopState.maxRounds(c));
 			journal.record(c.id(), "review_held", mapper.createObjectNode().put("stage", round.stage()).put("round", round.round()));
 			return;
 		}
@@ -271,7 +275,7 @@ final class GroupReviews {
 
 	/** The findings reach the coordinator, grouped by service with the cross-service ones first. Caller holds the loop lock. */
 	void deliver(SessionEntity c, Round round, JsonNode findings) {
-		int max = ReviewLoopService.maxRounds(c);
+		int max = LoopState.maxRounds(c);
 		boolean approve = "approve".equals(round.verdict());
 		boolean last = round.round() >= max;
 		Map<String, List<JsonNode>> byService = new LinkedHashMap<>();
@@ -315,7 +319,7 @@ final class GroupReviews {
 		String message = "[review] " + label(round.stage()) + " review, round " + round.round() + " of " + max + " by the reviewer:\n"
 				+ Untrusted.wrap("review-findings", label(round.stage()) + " round " + round.round(), "the reviewer model", body.toString())
 				+ "\n" + how + tail;
-		loop.setState(c, ReviewLoopService.SELF_FIXING, round.round(), max);
+		loopState.set(c, ReviewLoopService.SELF_FIXING, round.round(), max);
 		try {
 			sessionService.unhide(c.id());
 			sessionService.deliverOrHold(c.id(), message);
@@ -329,22 +333,15 @@ final class GroupReviews {
 
 	/** The review is over: close the reviewer, go idle, tell whoever coordinates. Caller holds the loop lock. */
 	void finish(SessionEntity c, String stage, String reason, boolean approved, JsonNode outstanding) {
-		loop.closeReviewers(c.id());
-		loop.setState(c, ReviewLoopService.IDLE, 0, ReviewLoopService.maxRounds(c));
+		reviewers.closeAll(c.id());
+		loopState.set(c, ReviewLoopService.IDLE, 0, LoopState.maxRounds(c));
 		journal.record(c.id(), "review_group_finished", mapper.createObjectNode().put("stage", stage).put("approved", approved).put("reason", reason));
 		GroupReviewFinished event = new GroupReviewFinished(c.id(), stage, approved, reason, outstanding);
-		loop.async(() -> events.publishEvent(event)); // off this lock: the listener takes the coordinator's own
+		loopState.async(() -> events.publishEvent(event)); // off this lock: the listener takes the coordinator's own
 	}
 
-	void roundFailed(SessionEntity c, Round round, String why) {
-		rounds.finish(round.id(), ReviewRoundRepository.FAILED);
-		journal.record(c.id(), "warning", mapper.createObjectNode().put("message", label(round.stage()) + " review round " + round.round() + " failed: " + why));
-		try {
-			sessionService.deliverOrHold(c.id(), "[review] The " + label(round.stage()).toLowerCase() + " review could not be completed: " + why
-					+ ". Carrying on without it.");
-		} catch (RuntimeException e) {
-			log.warn("session {}: could not report the failed review round: {}", c.id(), e.getMessage());
-		}
-		finish(c, round.stage(), "failed: " + why, false, null);
+	/** Stop on a coordinator: the review ends here and whatever waited on it carries on — the user decided to go without it. */
+	void stoppedByUser(SessionEntity c, String stage) {
+		finish(c, stage, "stopped by the user — carrying on without the review", false, null);
 	}
 }

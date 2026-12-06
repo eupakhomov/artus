@@ -62,6 +62,16 @@ class BotReviewDetectorTest {
 	}
 
 	@Test
+	void anOlderInlineThreadEditedInThisRoundIsActivityButNotAFinding() {
+		BotActivity a = act(List.of(review(1, "moss-code-review-agent[bot]", "COMMENTED", "", 100)),
+				List.of(inline(2, "moss-code-review-agent[bot]", -600, 120, "resolved: addressed in abc"), inline(3, "moss-code-review-agent[bot]", 110, 110, "new bug")),
+				List.of());
+		assertThat(BotReviewDetector.detect(profile, START, t(200), a, false).status()).isEqualTo(Status.QUIET); // the edit restarted it
+		Detection d = BotReviewDetector.detect(profile, START, t(300), a, false);
+		assertThat(d.findings()).extracting(BotReviewDetector.Finding::id).containsExactly("gh-3");
+	}
+
+	@Test
 	void anApprovingReviewWithoutCommentsIsCleanAndAnApprovalBodyIsNoFinding() {
 		BotActivity approved = act(List.of(review(1, "moss-code-review-agent[bot]", "APPROVED", "LGTM!", 100)), List.of(), List.of());
 		Detection d = BotReviewDetector.detect(profile, START, t(500), approved, false);
