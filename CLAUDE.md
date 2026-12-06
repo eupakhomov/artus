@@ -156,7 +156,7 @@ echo "UI: http://localhost:8080  token: $(cat /tmp/artus.token)"
 ### Stop / kill
 
 ```bash
-./stop.sh                              # SIGTERM (@PreDestroy shuts sidecars down), SIGKILL after 10 s
+./stop.sh                              # SIGTERM (SidecarManager, a SmartLifecycle, stops the sidecars first), SIGKILL after 20 s
 # what it does by hand:
 kill "$(cat /tmp/artus.pid)"
 # fallback when the pid file is stale — kill whatever listens on 8080:

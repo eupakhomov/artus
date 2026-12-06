@@ -1,6 +1,9 @@
 spring:
   application:
     name: agentic.ui
+  lifecycle:
+    # SidecarManager stops the sidecars first (parallel, ≤ ~7 s), then Tomcat drains and the journal flushes; stop.sh waits longer than this
+    timeout-per-shutdown-phase: 15s
   datasource:
     url: jdbc:postgresql://localhost:5432/artus
     username: artus

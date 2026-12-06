@@ -105,7 +105,7 @@ Day to day:
 | `./install.sh` | build sidecars, frontend and backend (stop the backend first) |
 | `./install.sh --backend-only` | rebuild the backend jar only (fast) |
 | `./update.sh` | `git pull --ff-only` + `./install.sh` |
-| `./stop.sh` | stop (graceful; shuts sessions down, force-kills after 10 s) |
+| `./stop.sh` | stop (graceful; shuts sessions down, force-kills after 20 s) |
 | `cat /tmp/artus.token` | show the current token |
 
 Logs: `/tmp/artus.log` (raw stdout), `logs/artus.log` (application),

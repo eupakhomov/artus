@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Stop the running Artus backend: SIGTERM first (graceful, shuts sessions down),
-# SIGKILL if it is still alive after 10 seconds. Also cleans up a stray listener
+# SIGKILL if it is still alive after 20 seconds. Also cleans up a stray listener
 # on the port and orphaned sidecars. Linux and macOS only.
 # See CLAUDE.md "Run the project" / "Stop / kill" for background.
 #
@@ -14,7 +14,7 @@ cd "$ROOT_DIR"
 
 PID_FILE=/tmp/artus.pid
 PORT=8080
-TIMEOUT=10
+TIMEOUT=20  # > spring.lifecycle.timeout-per-shutdown-phase (15 s), so SIGKILL is only for a real hang
 
 case "${1:-}" in
   "") ;;

@@ -209,4 +209,47 @@ class SidecarManagerTest {
 		assertThat(with).containsSubsequence("--plugin-dir", "/plugins/a", "--plugin-dir", "/plugins/b");
 		assertThat(without).doesNotContain("--plugin-dir");
 	}
+
+	// --- shutdown (docs: SidecarManager javadoc) ---
+
+	/** A fake sidecar: reads the {"type":"shutdown"} line, takes {@code lingerSeconds} to wind down, exits 0. */
+	private static SidecarHandle lingeringSidecar(UUID id, int lingerSeconds) throws Exception {
+		Process p = new ProcessBuilder("sh", "-c", "read line; sleep " + lingerSeconds + "; exit 0").start();
+		return new SidecarHandle(id, p, new tools.jackson.databind.json.JsonMapper(), null, e -> { }, (h, code) -> { });
+	}
+
+	@Test
+	void stopsEverySidecarInParallelNotOneAfterAnother() throws Exception {
+		SidecarManager manager = new SidecarManager(null, null, catalogOf("widget", fullCaps()));
+		java.util.List<SidecarHandle> handles = new java.util.ArrayList<>();
+		for (int i = 0; i < 4; i++) {
+			UUID id = UUID.randomUUID();
+			SidecarHandle h = lingeringSidecar(id, 1);
+			handles.add(h);
+			manager.adopt(id, h);
+		}
+
+		long start = System.nanoTime();
+		manager.terminateAll();
+		long millis = (System.nanoTime() - start) / 1_000_000;
+
+		assertThat(handles).noneMatch(SidecarHandle::isAlive);
+		assertThat(millis).as("4 sidecars x 1 s one by one would be >= 4 s").isLessThan(3000);
+	}
+
+	@Test
+	void stopRunsBeforeTheWebServersGracefulPhaseAndRefusesNewSpawns() {
+		SidecarManager manager = new SidecarManager(null, null, catalogOf("widget", fullCaps()));
+		manager.start();
+
+		// Spring stops higher phases first; Boot's web-server graceful phase is DEFAULT_PHASE - 1024
+		assertThat(manager.getPhase()).isGreaterThan(org.springframework.context.SmartLifecycle.DEFAULT_PHASE - 1024);
+		assertThat(manager.isRunning()).isTrue();
+
+		manager.stop();
+
+		assertThat(manager.isRunning()).isFalse();
+		org.assertj.core.api.Assertions.assertThatThrownBy(() -> manager.spawn(baseEntity().provider("widget").build(), null, false, e -> { }, (h, c) -> { }))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("shutting down");
+	}
 }

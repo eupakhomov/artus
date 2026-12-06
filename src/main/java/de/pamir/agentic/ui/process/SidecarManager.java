@@ -8,10 +8,10 @@ import de.pamir.agentic.ui.docker.DockerCommandBuilder;
 import de.pamir.agentic.ui.session.ProviderCapabilities;
 import de.pamir.agentic.ui.session.ProviderCatalog;
 import de.pamir.agentic.ui.session.SessionEntity;
-import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -29,9 +29,16 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-/** Spawns and tracks one sidecar per session, building CLI args from the session row. */
+/**
+ * Spawns and tracks one sidecar per session, building CLI args from the session row.
+ *
+ * <p>Also a {@link SmartLifecycle} so the sidecars stop <em>before</em> the web server's graceful phase. A live sidecar's MCP client
+ * holds long-lived streams to {@code /api/mcp/**}; Tomcat's graceful shutdown waits for in-flight requests, those streams only end
+ * when the sidecars exit, and with the sidecars stopped in a {@code @PreDestroy} (which runs after the web server) each side waited
+ * for the other until the phase timeout — longer than {@code stop.sh} waits, hence the SIGKILLs.
+ */
 @Component
-public class SidecarManager {
+public class SidecarManager implements SmartLifecycle {
 
 	private static final Path USER_HOME = Path.of(System.getProperty("user.home"));
 
@@ -41,6 +48,9 @@ public class SidecarManager {
 	private final ObjectMapper mapper;
 	private final ProviderCatalog catalog;
 	private final Map<UUID, SidecarHandle> handles = new ConcurrentHashMap<>();
+	private volatile boolean running;
+	/** Set once shutdown began: a sidecar spawned now would outlive the backend (a background tick can still fire while the web phase drains). */
+	private volatile boolean stopping;
 	/** Phase 27: null in unit tests that build the manager without Docker support. */
 	private final DockerLauncher dockerLauncher;
 
@@ -70,6 +80,9 @@ public class SidecarManager {
 	 */
 	public SidecarHandle spawn(SessionEntity session, Path mcpConfigFile, boolean resume, String extraSystemPrompt,
 							   Consumer<JsonNode> onEvent, BiConsumer<SidecarHandle, Integer> onExit) {
+		if (stopping) {
+			throw new IllegalStateException("the backend is shutting down — not starting a sidecar");
+		}
 		AppProperties.Provider provider = props.providers().get(session.provider());
 		if (provider == null) {
 			throw new IllegalArgumentException("unknown provider: " + session.provider());
@@ -184,10 +197,56 @@ public class SidecarManager {
 		}
 	}
 
-	@PreDestroy
+	/** Test seam: registers an already-running handle as if {@link #spawn} had started it. */
+	void adopt(UUID sessionId, SidecarHandle handle) {
+		handles.put(sessionId, handle);
+	}
+
+	/**
+	 * Stops every sidecar at once: each {@link SidecarHandle#terminate()} may block up to 5 s (+2 s) for a sidecar that is finishing
+	 * a turn, so one after another N sessions could outlast any sensible stop timeout.
+	 */
 	void terminateAll() {
-		log.info("terminating {} sidecar(s)", handles.size());
-		handles.keySet().forEach(this::terminate);
+		List<UUID> ids = List.copyOf(handles.keySet());
+		log.info("terminating {} sidecar(s)", ids.size());
+		List<Thread> workers = ids.stream().map(id -> Thread.ofVirtual().name("sidecar-stop-" + id).start(() -> {
+			try {
+				terminate(id);
+			} catch (RuntimeException e) {
+				log.warn("session {}: terminating the sidecar failed: {}", id, e.getMessage());
+			}
+		})).toList();
+		for (Thread worker : workers) {
+			try {
+				worker.join();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return; // the shutdown phase gave up on us: whatever is left is cleaned up by stop.sh / the startup sweep
+			}
+		}
+	}
+
+	@Override
+	public void start() {
+		running = true;
+	}
+
+	@Override
+	public void stop() {
+		stopping = true;
+		running = false;
+		terminateAll();
+	}
+
+	@Override
+	public boolean isRunning() {
+		return running;
+	}
+
+	/** Highest phase = stopped first, ahead of the web server's graceful phase ({@code DEFAULT_PHASE - 1024}). */
+	@Override
+	public int getPhase() {
+		return SmartLifecycle.DEFAULT_PHASE;
 	}
 
 	/**
