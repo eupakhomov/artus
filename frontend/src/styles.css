@@ -726,15 +726,18 @@ span.rv-loc { color: var(--muted); cursor: default; }
 .rv-svc { font-size: calc(11px * var(--font-scale)); border-radius: 10px; padding: 0 6px; border: 1px solid var(--border); color: var(--text); flex: none; }
 
 /* phase 28 track T: the ticket board */
-.board-wrap { overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+.board-wrap { overflow: visible; display: flex; flex-direction: column; min-height: 0; }
 .ticket-board { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
-.tb-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* the page scrolls (not the table), so the toolbar sticks under the sticky topbar and the column headers under the toolbar;
+   --tb-toolbar-h is measured in TicketBoard.tsx because the toolbar wraps on narrow windows */
+.tb-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; position: sticky; top: var(--topbar-h, 49px); z-index: 5;
+  background: var(--bg); padding: 6px 0; border-bottom: 1px solid var(--border); }
 .tb-search { min-width: 220px; }
 .tb-count { color: var(--muted); font-size: calc(12px * var(--font-scale)); }
 .tb-empty { color: var(--muted); padding: 24px; text-align: center; }
-.tb-scroll { overflow: auto; border: 1px solid var(--border); border-radius: 6px; min-height: 0; }
+.tb-scroll { overflow: clip; border: 1px solid var(--border); border-radius: 6px; min-height: 0; }
 .tb-table { width: 100%; border-collapse: collapse; font-size: calc(13px * var(--font-scale)); }
-.tb-table th { position: sticky; top: 0; background: var(--panel2); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); font-weight: 500; color: var(--muted); }
+.tb-table th { position: sticky; top: calc(var(--topbar-h, 49px) + var(--tb-toolbar-h, 44px)); z-index: 4; background: var(--panel2); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); font-weight: 500; color: var(--muted); }
 .tb-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .tb-table tr.selected td { background: var(--panel2); }
 .tb-ticket { min-width: 260px; }
@@ -746,10 +749,11 @@ span.rv-loc { color: var(--muted); cursor: default; }
 .tb-session button.link { background: none; border: none; padding: 0; color: var(--text); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
 .tb-session button.link:disabled { cursor: default; color: var(--muted); }
 .tb-launch { width: min(820px, 94vw); }
-.tb-service-filter { margin-top: 12px; width: 100%; }
+.tb-service-filter { width: 150px; padding: 2px 6px; font-size: calc(12px * var(--font-scale)); }
 .tb-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; max-height: 46vh; overflow-y: auto; }
 .tb-row { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
 .tb-row.off { opacity: .55; }
 .tb-row-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: normal; }
-.tb-services { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+.tb-services { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+.tb-services-head { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .tb-launch .modal-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }

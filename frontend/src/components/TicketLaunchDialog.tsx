@@ -25,7 +25,7 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
   const [botProfiles, setBotProfiles] = useState<BotProfile[]>([]);
   const [lastConfig, setLastConfig] = useState<Record<string, unknown>>({});
   const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(() => launchReviewDraft(null, []));
-  const [serviceFilter, setServiceFilter] = useState('');
+  const [serviceFilters, setServiceFilters] = useState<Record<string, string>>({});
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [included, setIncluded] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(tickets.map((t) => [t.ref, !hasOpenWork(t.ref, board.sessions, board.launches)])));
@@ -124,14 +124,11 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
             </div>
           </details>
         )}
-        {services.length > 0 && (
-          <input className="tb-service-filter" type="search" value={serviceFilter} onChange={(e) => setServiceFilter(e.target.value)}
-                 placeholder="Filter services…" title="show only the services whose name contains this text (picked services stay visible)" />
-        )}
         <div className="tb-rows">
           {tickets.map((t) => {
             const open = hasOpenWork(t.ref, board.sessions, board.launches);
             const list = picked[t.ref] ?? [];
+            const filter = serviceFilters[t.ref] ?? '';
             return (
               <div key={t.ref} className={`tb-row${included[t.ref] ? '' : ' off'}`}>
                 <label className="tb-row-head">
@@ -141,15 +138,24 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
                   <span className="chip">{launchKind(list) === 'development' ? 'development' : list.length === 0 ? 'aggregate · decides services' : `aggregate · ${list.length} services`}</span>
                 </label>
                 {included[t.ref] && (
+                  <>
+                  {services.length > 0 && (
+                    <div className="tb-services-head">
+                      <input className="tb-service-filter" type="search" value={filter} placeholder="Filter services…"
+                             onChange={(e) => setServiceFilters((c) => ({ ...c, [t.ref]: e.target.value }))}
+                             title="show only the services whose name contains this text (picked services stay visible)" />
+                    </div>
+                  )}
                   <div className="tb-services">
                     {services.length === 0 && <span className="rv-hint">no services found under the ecosystem root</span>}
-                    {services.filter((s) => serviceMatches(s.name, serviceFilter) || list.includes(s.path)).map((s) => (
+                    {services.filter((s) => serviceMatches(s.name, filter) || list.includes(s.path)).map((s) => (
                       <label key={s.path} className={`chip clickable${list.includes(s.path) ? ' selected' : ''}`} title={s.path}>
                         <input type="checkbox" hidden checked={list.includes(s.path)} onChange={() => toggleService(t.ref, s.path)} />
                         {s.name}
                       </label>
                     ))}
                   </div>
+                  </>
                 )}
               </div>
             );

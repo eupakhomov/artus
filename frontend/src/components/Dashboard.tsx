@@ -390,6 +390,12 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
 
   /** the one "take me to this session" path: sidebar rows, notification clicks, and `a` */
   const restoreAndFocus = useCallback((id: string) => {
+    // from the ticket board the target would be hidden behind it (the grid stays mounted underneath): leave the board first
+    setView((cur) => {
+      if (cur === 'sessions') return cur;
+      localStorage.setItem(VIEW_KEY, 'sessions');
+      return 'sessions';
+    });
     restore(id);
     // grid mode: a maximized widget would cover the target — hand maximize over to it
     setMaximizedId((cur) => (cur && cur !== id ? id : cur));
@@ -563,7 +569,7 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
       />
       {showBoard && (
         <div className="grid-wrap board-wrap">
-          <TicketBoard onOpenSession={(id) => { setView('sessions'); localStorage.setItem(VIEW_KEY, 'sessions'); restoreAndFocus(id); }} />
+          <TicketBoard onOpenSession={restoreAndFocus} />
         </div>
       )}
       <div className={`grid-wrap${layoutMode === 'focus' ? ' focus-mode' : ''}`} ref={gridWrapRef} style={showBoard ? { display: 'none' } : undefined}>

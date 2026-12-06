@@ -85,6 +85,21 @@ class TicketLaunchServiceTest {
 	}
 
 	@Test
+	void startingATicketAgainClearsItsEarlierFailedLaunchesOnly() {
+		Launch failedSame = new Launch(UUID.randomUUID(), "ENG-1", "Fix it", "ENG", List.of("/eco/orders"), null, null, null, null, mapper.readTree("{}"), null,
+				"failed", "boom", null, "boom", Instant.now(), Instant.now());
+		Launch failedOther = new Launch(UUID.randomUUID(), "ENG-9", "Else", "ENG", List.of("/eco/orders"), null, null, null, null, mapper.readTree("{}"), null,
+				"failed", "boom", null, "boom", Instant.now(), Instant.now());
+		when(repo.pending()).thenReturn(List.of(failedSame, failedOther));
+		when(repo.insert(eq("ENG-1"), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(launch(List.of("/eco/orders"), null, null, "{}"));
+
+		service.enqueue(List.of(new TicketLaunchService.Item("ENG-1", "Fix it", "ENG", List.of("/eco/orders"), null, null, null, null)), mapper.createObjectNode(), null);
+
+		verify(repo).delete(failedSame.id());
+		verify(repo, never()).delete(failedOther.id());
+	}
+
+	@Test
 	void atTheSessionCapTheLaunchWaitsAndTheRestOfThePassStops() {
 		when(sessionService.atSessionLimit()).thenReturn(true);
 		Launch l = launch(List.of("/eco/orders"), null, null, "{}");

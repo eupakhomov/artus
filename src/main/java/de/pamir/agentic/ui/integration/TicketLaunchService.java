@@ -71,8 +71,11 @@ public class TicketLaunchService {
 		}
 		// a ticket whose launch is still in flight is not queued twice (a double click, two tabs): its existing launch is returned
 		Map<String, Launch> inFlight = new LinkedHashMap<>();
+		List<Launch> failed = new ArrayList<>();
 		for (Launch l : launches.pending()) {
-			if (!TicketLaunchRepository.FAILED.equals(l.state())) {
+			if (TicketLaunchRepository.FAILED.equals(l.state())) {
+				failed.add(l);
+			} else {
 				inFlight.putIfAbsent(l.ticketRef(), l);
 			}
 		}
@@ -86,6 +89,8 @@ public class TicketLaunchService {
 				out.add(inFlight.get(ref));
 				continue;
 			}
+			// starting the ticket again supersedes its earlier failures: they would otherwise sit on the board until dismissed by hand
+			failed.stream().filter(f -> f.ticketRef().equals(ref)).forEach(f -> launches.delete(f.id()));
 			out.add(launches.insert(ref, item.title(), item.team(),
 					item.servicePaths() == null ? List.of() : item.servicePaths(), blank(item.baseBranch()), blank(item.branch()), blank(item.prompt()),
 					blank(item.model()), overrides, templateId));

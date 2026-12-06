@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../api/rest';
 import { Refresh, PullRequest } from '../icons';
 import { dotClass, stateLabel } from '../protocol';
@@ -22,6 +22,20 @@ export default function TicketBoard({ onOpenSession }: { onOpenSession: (id: str
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [launching, setLaunching] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+
+  // the toolbar wraps on narrow windows, so the column headers' sticky offset has to follow its real height
+  useLayoutEffect(() => {
+    const bar = toolbarRef.current;
+    const root = boardRef.current;
+    if (!bar || !root) return;
+    const sync = () => root.style.setProperty('--tb-toolbar-h', `${bar.offsetHeight}px`);
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, []);
 
   const load = useCallback((refresh: boolean) => {
     abort.current?.abort();
@@ -56,8 +70,8 @@ export default function TicketBoard({ onOpenSession }: { onOpenSession: (id: str
   const allShownSelected = shown.length > 0 && shown.every((t) => selected.has(t.ref));
 
   return (
-    <div className="ticket-board">
-      <div className="tb-toolbar">
+    <div className="ticket-board" ref={boardRef}>
+      <div className="tb-toolbar" ref={toolbarRef}>
         <input className="tb-search" placeholder="Filter tickets…" value={filter.text} onChange={(e) => setFilter({ ...filter, text: e.target.value })} />
         <select value={filter.state} onChange={(e) => setFilter({ ...filter, state: e.target.value })} title="ticket state">
           <option value="">all states</option>
