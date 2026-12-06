@@ -51,6 +51,11 @@ artus:
   #   allowed-hosts: ["localhost", "127.0.0.1", "[::1]"]
   #   allowed-origins: []
   linear-api-key: ${ARTUS_LINEAR_API_KEY:}
+  # Deterministic ticket-import branch names (no LLM): {{ticket}} = identifier from the Linear issue URL (TKT-530),
+  # {{description}} = the URL's slug. Blank = the model suggests the branch as before. Applies to the create dialogs
+  # and the ticket board.  e.g. "mustermann/{{ticket}}-{{description}}"
+  linear:
+    branch-template: ${ARTUS_LINEAR_BRANCH_TEMPLATE:}
   voyage-api-key: ${ARTUS_VOYAGE_API_KEY:}
   # Slack mirror (phase 18). Secrets and the allowlist are env vars only (or application-local.yaml
   # with SPRING_PROFILES_ACTIVE=local). Setup: docs/SLACK.md.

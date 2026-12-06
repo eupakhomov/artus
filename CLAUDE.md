@@ -761,6 +761,11 @@ effect on the next use with no backend restart.
   appended to the Haiku prompt that generates a ticket import's `branchName`/`prompt`,
   e.g. "keep the ticket number uppercase" or "format as feat(TICKET)-description /
   fix(TICKET)-description".
+- **Deterministic branch names** (`artus.linear.branch-template` / env `ARTUS_LINEAR_BRANCH_TEMPLATE`, blank = off) — a
+  template such as `mustermann/{{ticket}}-{{description}}` is filled from the Linear issue URL (`…/issue/TKT-530/the-slug`:
+  ticket = `TKT-530`, description = the slug; `LinearBranchNames`), from a pasted URL or the API's issue `url` for a bare
+  ref. Then the import turn no longer asks the model for `branchName` (it still writes the prompt/model), and the ticket
+  board's launches get the same name. No URL available (OAuth mode + bare ref) → the model suggests it as before.
 - **PR checks** (Settings dialog → "PR checks") — `enabled` (default on) and
   `poll-interval-seconds` (default 180, floor 30) for the background GitHub PR CI
   poller (`PrCheckPollingService`, ticks every 30s and re-reads both settings each

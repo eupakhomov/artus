@@ -9,6 +9,7 @@ import de.pamir.agentic.ui.session.SystemTurnLane;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
@@ -65,6 +66,14 @@ public class TicketImportService {
 	private final SettingsService settings;
 	private final TicketCache cache;
 	private final LinearApiClient linearApi; // null = no direct-API fast path (tests, or never wired)
+
+	/** {@code artus.linear.branch-template}; blank = the branch name comes from the LLM turn as before. */
+	@Value("${artus.linear.branch-template:}")
+	private String branchTemplate = "";
+
+	void setBranchTemplate(String template) {
+		this.branchTemplate = template == null ? "" : template;
+	}
 
 	// Explicit @Autowired: with the test-only constructor below also present, Spring can't apply
 	// its usual "exactly one constructor" auto-detection — see ProviderCatalog for the same pattern.
@@ -133,6 +142,10 @@ public class TicketImportService {
 				.filter(m -> !"extended".equals(m.tier())).toList();
 		Set<String> validModels = models.stream().map(ModelCatalog.ModelInfo::id).collect(Collectors.toSet());
 		LinearApiClient.Issue issue = fetchIssueDirect(ticketRef);
+		// Deterministic branch from the ticket URL (pasted, or the API's issue url) + the configured template.
+		String fixedBranch = LinearBranchNames.fromUrl(ticketRef.strip(), branchTemplate)
+				.or(() -> issue == null ? java.util.Optional.empty() : LinearBranchNames.fromUrl(issue.url(), branchTemplate))
+				.orElse(null);
 		if (issue != null) {
 			// API-key fast path: the issue and its comments are inlined, so this is a single LLM
 			// call with no MCP tool round trips. The canonical identifier is known, so set it
@@ -143,14 +156,12 @@ public class TicketImportService {
 					+ "be stale — and factor anything relevant into the prompt you write. "
 					+ "%s"
 					+ "Then respond with ONLY a single JSON object — no markdown fences, no commentary — "
-					+ "of the form: {\"branchName\": \"kebab-case-git-safe-branch-name\", \"prompt\": \"a clear, "
+					+ "of the form: {%s\"prompt\": \"a clear, "
 					+ "actionable initial instruction for an engineer/agent implementing this ticket, including its "
-					+ "key requirements\"%s}. branchName must be short, "
-					+ "kebab-case, git-ref-safe, and include the ticket identifier, e.g. \"ENG-123-fix-login-bug\" OR "
-					+ "\"eng-123-fix-login-bug\".%s")
-					.formatted(issue.identifier(), issue.render(MAX_INLINED_CHARS), guidance,
-							recommendedModelField(models), recommendedModelGuidance(models));
-			TicketImportResult parsed = parse(systemTurnClient.json(inlined, lane, TIMEOUT), validModels);
+					+ "key requirements\"%s}.%s%s")
+					.formatted(issue.identifier(), issue.render(MAX_INLINED_CHARS), guidance, branchField(fixedBranch),
+							recommendedModelField(models), branchRule(fixedBranch), recommendedModelGuidance(models));
+			TicketImportResult parsed = parse(systemTurnClient.json(inlined, lane, TIMEOUT), validModels, fixedBranch);
 			return new TicketImportResult(parsed.branchName(), parsed.prompt(), parsed.recommendedModel(),
 					issue.identifier().toUpperCase(Locale.ROOT));
 		}
@@ -161,13 +172,12 @@ public class TicketImportService {
 				+ "be stale — and factor anything relevant into the prompt you write. "
 				+ "%s"
 				+ "Then respond with ONLY a single JSON object — no markdown fences, no commentary — "
-				+ "of the form: {\"branchName\": \"kebab-case-git-safe-branch-name\", \"prompt\": \"a clear, "
+				+ "of the form: {%s\"prompt\": \"a clear, "
 				+ "actionable initial instruction for an engineer/agent implementing this ticket, including its "
-				+ "key requirements\"%s}. branchName must be short, "
-				+ "kebab-case, git-ref-safe, and include the ticket identifier, e.g. \"ENG-123-fix-login-bug\" OR "
-				+ "\"eng-123-fix-login-bug\".%s")
-				.formatted(ticketRef.strip(), guidance, recommendedModelField(models), recommendedModelGuidance(models));
-		return parse(systemTurnClient.json(prompt, lane, TIMEOUT), validModels);
+				+ "key requirements\"%s}.%s%s")
+				.formatted(ticketRef.strip(), guidance, branchField(fixedBranch), recommendedModelField(models),
+						branchRule(fixedBranch), recommendedModelGuidance(models));
+		return parse(systemTurnClient.json(prompt, lane, TIMEOUT), validModels, fixedBranch);
 	}
 
 	/** The issue via the direct Linear API, or null (OAuth mode / no client / API failure → system-turn path). */
@@ -181,6 +191,15 @@ public class TicketImportService {
 			log.warn("direct Linear API issue fetch failed, falling back to the system-turn path: {}", e.getMessage());
 			return null;
 		}
+	}
+
+	private static String branchField(String fixedBranch) {
+		return fixedBranch != null ? "" : "\"branchName\": \"kebab-case-git-safe-branch-name\", ";
+	}
+
+	private static String branchRule(String fixedBranch) {
+		return fixedBranch != null ? "" : " branchName must be short, kebab-case, git-ref-safe, and include the ticket "
+				+ "identifier, e.g. \"ENG-123-fix-login-bug\" OR \"eng-123-fix-login-bug\".";
 	}
 
 	private static String recommendedModelField(List<ModelCatalog.ModelInfo> models) {
@@ -261,7 +280,12 @@ public class TicketImportService {
 	}
 
 	static TicketImportResult parse(JsonNode node, Set<String> validModels) {
-		String branchName = sanitizeBranch(node.path("branchName").asText(""));
+		return parse(node, validModels, null);
+	}
+
+	/** @param fixedBranch a deterministic branch name; when set the model is not asked for {@code branchName} */
+	static TicketImportResult parse(JsonNode node, Set<String> validModels, String fixedBranch) {
+		String branchName = fixedBranch != null ? fixedBranch : sanitizeBranch(node.path("branchName").asText(""));
 		String promptText = node.path("prompt").asText("").strip();
 		if (branchName.isBlank() || promptText.isBlank()) {
 			throw new IllegalStateException("ticket import response missing branchName/prompt: " + node);

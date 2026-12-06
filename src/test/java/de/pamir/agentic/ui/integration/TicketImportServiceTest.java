@@ -144,6 +144,18 @@ class TicketImportServiceTest {
 	}
 
 	@Test
+	void branchComesFromTheTemplateWhenTheTicketIsAUrl() {
+		setUp();
+		cachingSvc.setBranchTemplate("me/{{ticket}}-{{description}}");
+		turnClient.enqueue("{\"prompt\":\"Do it\"}");
+
+		var result = cachingSvc.importTicket("https://linear.app/acme/issue/TKT-7/fix-the-thing");
+
+		assertThat(result.branchName()).isEqualTo("me/TKT-7-fix-the-thing");
+		assertThat(result.prompt()).isEqualTo("Do it");
+	}
+
+	@Test
 	void listMyTicketsServesFromCacheWithinTtl() {
 		setUp();
 		turnClient.enqueue(TICKETS_JSON);

@@ -35,7 +35,7 @@ public class LinearApiClient {
 			+ "filter: { state: { type: { nin: [\"completed\", \"canceled\"] } } }) "
 			+ "{ nodes { identifier title url priority priorityLabel updatedAt state { name type } team { key name } "
 			+ "project { name } labels { nodes { name } } } } } }";
-	private static final String ISSUE_QUERY = "query($id: String!) { issue(id: $id) { identifier title description "
+	private static final String ISSUE_QUERY = "query($id: String!) { issue(id: $id) { identifier title url description "
 			+ "state { name } labels { nodes { name } } "
 			+ "comments(first: 100) { nodes { body createdAt user { name } } } } }";
 
@@ -75,7 +75,12 @@ public class LinearApiClient {
 	}
 
 	public record Issue(String identifier, String title, String state, String description,
-						List<String> labels, List<Comment> comments) {
+						List<String> labels, List<Comment> comments, String url) {
+
+		public Issue(String identifier, String title, String state, String description,
+					 List<String> labels, List<Comment> comments) {
+			this(identifier, title, state, description, labels, comments, null);
+		}
 
 		/** Plain-text rendering for the import prompt; description + comments capped at {@code maxChars}. */
 		public String render(int maxChars) {
@@ -168,7 +173,8 @@ public class LinearApiClient {
 				c.path("user").path("name").asText("unknown"), c.path("createdAt").asText(""), c.path("body").asText(""))));
 		comments.sort(Comparator.comparing(Comment::createdAt)); // ISO-8601, lexicographic = chronological
 		return new Issue(issue.path("identifier").asText(m.group(1).toUpperCase()), issue.path("title").asText(""),
-				issue.path("state").path("name").asText(""), issue.path("description").asText(""), labels, comments);
+				issue.path("state").path("name").asText(""), issue.path("description").asText(""), labels, comments,
+				blankToNull(issue.path("url").asText(null)));
 	}
 
 	private JsonNode query(String query, JsonNode variables) {
