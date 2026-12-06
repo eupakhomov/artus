@@ -1,4 +1,4 @@
-import type { Envelope, AssetKind, AuthStatus, ChangeList, ChangedFileView, DiagramStatus, DiagramType, DiagramView, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ScanResult, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
+import type { Envelope, AssetKind, AuthStatus, ChangeList, ChangedFileView, DiagramStatus, DiagramType, ChildCloseResult, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ScanResult, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
 
 let authToken: string | null = localStorage.getItem('artus.token');
 
@@ -70,8 +70,9 @@ export const api = {
   duplicateSession: (id: string, body: { branch: string; name?: string; syncBaseBranch?: boolean }) =>
     request<SessionEntity>('POST', `/api/sessions/${id}/duplicate`, body),
   lastSessionConfig: () => request<Record<string, unknown>>('GET', '/api/sessions/last-config'),
-  closeSession: (id: string, dirty: string, commitMessage?: string) =>
-    request<null>('DELETE', `/api/sessions/${id}?dirty=${dirty}${commitMessage ? `&commitMessage=${encodeURIComponent(commitMessage)}` : ''}`),
+  /** `closeChildren` (aggregates only) also closes the children whose worktree is clean and returns what it did */
+  closeSession: (id: string, dirty: string, commitMessage?: string, closeChildren?: boolean) =>
+    request<ChildCloseResult | null>('DELETE', `/api/sessions/${id}?dirty=${dirty}${commitMessage ? `&commitMessage=${encodeURIComponent(commitMessage)}` : ''}${closeChildren ? '&closeChildren=true' : ''}`),
   deleteQueued: (id: string, pos: number) => request<null>('DELETE', `/api/sessions/${id}/queue/${pos}`),
   patchSession: (id: string, body: { costBudgetUsd?: number; name?: string; reflectionEnabled?: boolean; hidden?: boolean }) =>
     request<SessionEntity>('PATCH', `/api/sessions/${id}`, body),
@@ -107,6 +108,16 @@ export const api = {
   listRecentTickets: (refresh: boolean, signal?: AbortSignal) =>
     request<TicketList>('POST', `/api/tickets/recent?refresh=${refresh}`, undefined, signal),
   getSettings: () => request<Settings>('GET', '/api/settings'),
+  /** "which version was published?" — one entry per artifact; accepted from the moment the PR exists */
+  setTaskVersions: (sessionId: string, key: string, versions: Record<string, string>) =>
+    request<{ key: string; state: string }>('POST', `/api/sessions/${sessionId}/tasks/${encodeURIComponent(key)}/versions`, { versions }),
+  orchestrationSettings: () => request<{ maxChildren: number }>('GET', '/api/orchestration/settings'),
+  saveOrchestrationSettings: (body: { maxChildren: number }) => request<{ maxChildren: number }>('PUT', '/api/orchestration/settings', body),
+  dockerSettings: () => request<DockerSettings>('GET', '/api/docker/settings'),
+  /** partial: only the fields present change */
+  saveDockerSettings: (patch: Partial<DockerSettings>) => request<DockerSettings>('PUT', '/api/docker/settings', patch),
+  dockerStatus: (image?: string) =>
+    request<DockerStatus>('GET', `/api/docker/status${image ? `?image=${encodeURIComponent(image)}` : ''}`),
   toolCatalog: () => request<ToolCatalogRow[]>('GET', '/api/tools/catalog'),
   saveToolCatalog: (entries: ToolEntry[]) => request<ToolCatalogRow[]>('PUT', '/api/tools/catalog', entries),
   testTool: (name: string) => request<Record<string, ToolProbeResult>>('POST', '/api/tools/test', { name }),

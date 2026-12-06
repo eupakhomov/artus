@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * and is surfaced as {@link IllegalStateException}, and that a decided proposal frees the slot.
  */
 @Tag("integration")
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Transactional
 class MemoryProposalRepositoryDbTest {
 

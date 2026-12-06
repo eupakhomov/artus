@@ -50,9 +50,17 @@ public class AssetProvisioningService {
 	 * docs/plan/phase-11-monorepo.md) — this method itself is agnostic to which.
 	 */
 	public List<Warning> provision(Path assetsRoot, JsonNode skillSources, JsonNode agentSources) {
+		return provision(assetsRoot, skillSources, agentSources, false);
+	}
+
+	/**
+	 * @param copy copy the assets into the worktree instead of symlinking them — a Docker session (phase 27) cannot
+	 *             follow an absolute symlink into a host folder that is not mounted, and the copies need no mount.
+	 */
+	public List<Warning> provision(Path assetsRoot, JsonNode skillSources, JsonNode agentSources, boolean copy) {
 		List<Warning> warnings = new ArrayList<>();
-		materialize(resolveAll(skillSources, true, warnings, 0), assetsRoot.resolve(".claude/skills"), true, warnings);
-		materialize(resolveAll(agentSources, false, warnings, 0), assetsRoot.resolve(".claude/agents"), false, warnings);
+		materialize(resolveAll(skillSources, true, warnings, 0), assetsRoot.resolve(".claude/skills"), true, copy, warnings);
+		materialize(resolveAll(agentSources, false, warnings, 0), assetsRoot.resolve(".claude/agents"), false, copy, warnings);
 		return warnings;
 	}
 
@@ -156,7 +164,7 @@ public class AssetProvisioningService {
 
 	// --- materialization ---
 
-	private void materialize(List<Path> sources, Path targetRoot, boolean asSkillDirs, List<Warning> warnings) {
+	private void materialize(List<Path> sources, Path targetRoot, boolean asSkillDirs, boolean copy, List<Warning> warnings) {
 		if (sources.isEmpty()) {
 			return;
 		}
@@ -173,7 +181,7 @@ public class AssetProvisioningService {
 				warnings.add(new Warning("asset '" + name + "' already exists in the worktree; skipped " + source));
 				continue;
 			}
-			link(source, target, warnings);
+			link(source, target, copy, warnings);
 		}
 	}
 
@@ -186,8 +194,11 @@ public class AssetProvisioningService {
 		return source.getFileName().toString();
 	}
 
-	private void link(Path source, Path target, List<Warning> warnings) {
+	private void link(Path source, Path target, boolean copy, List<Warning> warnings) {
 		try {
+			if (copy) {
+				throw new UnsupportedOperationException("copy requested");
+			}
 			if (Files.isRegularFile(source) && source.getFileName().toString().equals("SKILL.md")) {
 				Files.createDirectories(target);
 				Files.createSymbolicLink(target.resolve("SKILL.md"), source.toAbsolutePath());

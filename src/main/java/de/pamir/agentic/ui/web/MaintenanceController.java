@@ -3,6 +3,7 @@ package de.pamir.agentic.ui.web;
 import de.pamir.agentic.ui.config.AppProperties;
 import de.pamir.agentic.ui.git.GitWorktreeService;
 import de.pamir.agentic.ui.integration.GraphifyService;
+import de.pamir.agentic.ui.process.DockerLauncher;
 import de.pamir.agentic.ui.session.SessionEntity;
 import de.pamir.agentic.ui.session.SessionRepository;
 import de.pamir.agentic.ui.session.SessionState;
@@ -35,9 +36,18 @@ public class MaintenanceController {
 	private final SessionRepository sessions;
 	private final GitWorktreeService worktrees;
 	private final GraphifyService graphify;
+	/** Null in tests built without it: no Docker homes to sweep. */
+	private final DockerLauncher docker;
 
 	public MaintenanceController(AppProperties props, SessionRepository sessions, GitWorktreeService worktrees,
 								 GraphifyService graphify) {
+		this(props, sessions, worktrees, graphify, null);
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired
+	public MaintenanceController(AppProperties props, SessionRepository sessions, GitWorktreeService worktrees,
+								 GraphifyService graphify, DockerLauncher docker) {
+		this.docker = docker;
 		this.props = props;
 		this.sessions = sessions;
 		this.worktrees = worktrees;
@@ -98,6 +108,9 @@ public class MaintenanceController {
 				.map(SessionEntity::id)
 				.collect(Collectors.toSet());
 		removed.addAll(graphify.cleanOrphanGraphs(activeIds));
+		if (docker != null) {
+			removed.addAll(docker.cleanOrphanHomes(activeIds)); // H7: per-session Docker homes (Codex: a copy of auth.json)
+		}
 		return removed;
 	}
 

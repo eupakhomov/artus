@@ -356,6 +356,70 @@ already has — `~/.claude.json` servers, installed Claude plugins, Codex plugin
 - **Codex sessions** get the same servers (a plugin's `.mcp.json` is carried as thread-scoped `mcp_servers`, nothing
   is installed into `~/.codex`), but no pre-approval — every call goes through the approval prompt.
 
+## 8g. Optional: run sessions in Docker (isolation)
+
+A Docker session runs its sidecar and agent inside a container, so `bypassPermissions` cannot reach the host
+(phase 27, `docs/plan/phase-27-docker-and-aggregate-sessions.md`). Needs a Docker engine reachable from the backend.
+
+1. **Build the image once:** `scripts/build-image.sh` (→ `artus-session:latest`: Node, git, gh, the Codex CLI and both
+   sidecars; the Claude binary comes with the Agent SDK). Rebuild after updating Artus. A project needing a JDK or
+   other toolchain extends it (`FROM artus-session:latest`, see the header of `docker/Dockerfile`) and selects that image
+   per session/template or in Settings → Docker.
+2. **Bind the backend to a non-loopback address** — `start.sh` already passes `--server.address=0.0.0.0`. A container
+   reaches Artus through the host gateway, never through `127.0.0.1`; with the default loopback bind a Docker session is
+   refused at creation (the memory/orchestration MCP tools would otherwise fail silently). Keep the access token on.
+3. **Give the container a model credential.** A container cannot read the macOS Keychain login. Export
+   `ANTHROPIC_AUTH_TOKEN` (+ `ANTHROPIC_BASE_URL` for a LiteLLM gateway; or `ANTHROPIC_API_KEY` /
+   `CLAUDE_CODE_OAUTH_TOKEN`) in the environment Artus runs in. Settings → Docker → *Env passthrough* lists the variable
+   **names** that are forwarded (default: the three above); values are never stored, logged or put on a command line. A
+   gateway on the host's `localhost` is rewritten to `host.docker.internal` automatically; use *Env overrides*
+   (`NAME=value`, no secrets) for anything else. Codex: `codex login` on the host — its `auth.json` is copied into the
+   session's home.
+4. **Turn it on:** Settings → Docker → *Default*, or the create dialog / template (the choice is baked into the session
+   and inherited by duplicate and quick session).
+
+What a container sees: its worktree (rw), the repo's `.git` (rw, with `hooks/` and `config` read-only), the ecosystem
+folder and context dirs (ro), the per-session MCP file (ro), and a per-session home under `~/agentic-docker-home/<id>`
+(removed on close; contains a generated `.gitconfig` with only `user.name`, `user.email`, `core.autocrlf`, `core.eol`).
+Not the host home, `~/.claude`, `~/.codex` or the Docker socket. The network is open. Inside the container the session talks
+to Artus' MCP server with a **per-session token** that is valid only on `/api/mcp/**` and only for its own session id —
+never the dashboard token.
+
+Not yet available in Docker sessions: code intelligence (Serena/graphify/CodeGraph), and catalog tools that start a local
+command unless their entry is marked *works in Docker* (a `url` server needs no mark). These are refused at creation with the reason.
+
+**Known limitations of git in a Docker session** (deliberate — the host's own git reads these files, so a container must not
+be able to change them):
+- The repository's git config is **read-only** inside the container: `git remote add`, `git config` (local),
+  `sparse-checkout` and `worktree add` fail there. Upstream tracking (`push -u`, `branch -u`, `checkout -b x origin/y`)
+  is worse: it exits 0 and may print "set up to track", but nothing is recorded (verified 2026-11-22). Committing, `checkout -b`, merging, rebasing, stashing, `log`/`diff` work. The agent is told
+  this in its system prompt. The container has no git credentials, so pushing always happens outside it: the Git panel, or
+  Artus itself for an aggregate's task (including the fix commits after red CI).
+- `.git/modules` (the main checkout's submodule gitdirs) is read-only too.
+- Artus runs its own git (Git panel, Changes panel, dirty checks, commits on close) in a Docker worktree through a guard
+  (`<worktree-root>/.git-guard/`, rebuilt on every backend start): it never runs git inside a nested repository there. So a
+  Docker session's **submodules are not recursed into** (their changes do not show), a nested repository the agent created
+  can make the Git panel report an error instead of a status, and a push to a *local-path* remote (`/path/to/repo.git`)
+  fails. If the guard cannot be set up (no `git --exec-path`, unwritable worktree root), Docker sessions are refused at
+  creation with the reason.
+- `POST /api/maintenance/orphans/clean` also removes the homes of sessions that are no longer active (a Codex home holds a
+  copy of `auth.json`).
+
+**Other things to know**
+- **System sessions** (ticket import, auto-title, commit/PR drafting, reflection, Visualize) run in Docker too when Settings →
+  Docker → "System sessions" is ticked — scratch folder only, the Settings image. It needs a model credential for the system
+  provider like any Docker session; without one those features fail with the reason (they never fall back to the host). A system
+  session keeps the provider it was created with.
+- **Aggregate sessions must be Claude** (Codex cannot block the aggregate's own tools nor read the ecosystem); their children may be
+  Codex. A Claude session in Docker needs `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`)
+  in Artus's environment — a `claude login` stored on the host is not visible to a container.
+- MCP servers reached over HTTP (Linear, catalog tools) are called **through Artus** (`/api/mcp/proxy/<name>`): their API keys
+  stay on the host and the tool allow-list is enforced there. A legacy `sse` server gets no credentials in a container.
+- The image must exist locally: Artus starts containers with `--pull never`, so after `docker rmi` a session reports "No such
+  image" until `scripts/build-image.sh` is run again.
+- A Codex session in Docker journals a harmless "Codex could not find bubblewrap on PATH" error at every start (the image has no
+  `bubblewrap`; Codex uses its bundled copy).
+
 ## 9. Updating
 
 ```bash

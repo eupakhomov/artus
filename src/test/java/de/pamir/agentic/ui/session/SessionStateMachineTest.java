@@ -133,6 +133,220 @@ class SessionStateMachineTest {
 	}
 
 	@Test
+	void anAggregateCannotBeSwitchedIntoBypassModeAtRuntime() {
+		SessionEntity agg = session(SessionState.IDLE).toBuilder().sessionType("aggregate").build();
+		sessions.seed(agg);
+		sidecars.spawn(agg, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+
+		assertThatThrownBy(() -> sessionService.setPermissionMode(agg.id(), "bypassPermissions"))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("bypassPermissions");
+		assertThat(sidecars.sentTo(agg.id())).isEmpty();
+		sessionService.setPermissionMode(agg.id(), "acceptEdits"); // other modes are fine
+		assertThat(sidecars.sentTo(agg.id())).hasSize(1);
+	}
+
+	// --- phase 27 track B: "close children too" ---
+
+	@Test
+	void closingAnAggregateClosesItsScratchDirAndLeavesItsChildrenOpen() {
+		SessionEntity agg = aggregateWithBudget("10.00");
+		SessionEntity child = childOf(agg);
+
+		sessionService.close(agg.id(), "fail", null);
+
+		assertThat(sessions.get(agg.id()).state()).isEqualTo(SessionState.CLOSED);
+		assertThat(sessions.get(child.id()).state()).isEqualTo(SessionState.IDLE);
+	}
+
+	@Test
+	void closeChildrenClosesTheCleanOnesAndKeepsTheDirtyOnesWithTheReason() {
+		SessionEntity agg = aggregateWithBudget("10.00");
+		SessionEntity clean = childOf(agg);
+		SessionEntity dirty = childOf(agg);
+		SessionEntity alreadyClosed = childOf(agg);
+		sessions.updateState(alreadyClosed.id(), SessionState.CLOSED, null);
+		worktrees.setDirtyFiles(java.nio.file.Path.of(dirty.worktreePath()), List.of("a.txt", "b.txt"));
+		sessionService.close(agg.id(), "fail", null);
+
+		SessionService.ChildCloseResult result = sessionService.closeChildren(agg.id());
+
+		assertThat(result.closed()).containsExactly(clean.name());
+		assertThat(result.kept()).singleElement().satisfies(k -> {
+			assertThat(k.id()).isEqualTo(dirty.id().toString());
+			assertThat(k.reason()).contains("2 file(s)").contains("uncommitted");
+		});
+		assertThat(sessions.get(clean.id()).state()).isEqualTo(SessionState.CLOSED);
+		assertThat(sessions.get(dirty.id()).state()).isEqualTo(SessionState.IDLE);   // nothing was committed, stashed or discarded for it
+		assertThat(sessions.get(dirty.id()).state()).isNotEqualTo(SessionState.CLOSING);
+		// the kept child says so in its own transcript (the aggregate's widget is gone by then)
+		assertThat(journal.firstEventOfType(dirty.id(), "warning").orElseThrow().payload().path("message").asText())
+				.contains("was closed, but this session stays open").contains("2 file(s)");
+		assertThat(journal.firstEventOfType(clean.id(), "warning")).isEmpty();
+	}
+
+	@Test
+	void closeChildrenWithNoChildrenIsAnEmptyResult() {
+		SessionEntity agg = aggregateWithBudget("10.00");
+		sessionService.close(agg.id(), "fail", null);
+		SessionService.ChildCloseResult result = sessionService.closeChildren(agg.id());
+		assertThat(result.closed()).isEmpty();
+		assertThat(result.kept()).isEmpty();
+	}
+
+	// --- phase 27 track B decision 9: an aggregate's budget covers the whole tree ---
+
+	private SessionEntity aggregateWithBudget(String budget) {
+		SessionEntity agg = session(SessionState.IDLE).toBuilder().sessionType("aggregate")
+				.costBudgetUsd(new BigDecimal(budget)).build();
+		sessions.seed(agg);
+		return agg;
+	}
+
+	private SessionEntity childOf(SessionEntity parent) {
+		SessionEntity child = session(SessionState.IDLE).toBuilder().parentSessionId(parent.id()).build();
+		sessions.seed(child);
+		sidecars.spawn(child, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		return child;
+	}
+
+	@Test
+	void aChildOfAnAggregateIsStoppedWhenTheTreeReachesTheAggregatesBudget() {
+		SessionEntity agg = aggregateWithBudget("10.00");
+		SessionEntity a = childOf(agg);
+		SessionEntity b = childOf(agg);
+		SessionEntity c = childOf(agg);
+		journal.setCostToDate(agg.id(), new BigDecimal("2.00"));
+		journal.setCostToDate(a.id(), new BigDecimal("4.00"));
+		journal.setCostToDate(b.id(), new BigDecimal("3.99"));
+		sessionService.sendUserMessage(a.id(), "9.99 of 10 spent across the tree: still allowed"); // must not throw
+
+		journal.setCostToDate(b.id(), new BigDecimal("4.00")); // 2 + 4 + 4 = 10.00 = the budget
+		// (a is RUNNING now and would only queue; b and c are idle, so the guard is what answers)
+		assertThatThrownBy(() -> sessionService.sendUserMessage(b.id(), "over"))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("budget exhausted").hasMessageContaining("10.00");
+		assertThatThrownBy(() -> sessionService.sendUserMessage(c.id(), "over"))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("budget exhausted");
+	}
+
+	@Test
+	void theAggregateItselfIsStoppedByTheTreeCostNotJustItsOwn() {
+		SessionEntity agg = aggregateWithBudget("5.00");
+		sidecars.spawn(agg, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		SessionEntity child = childOf(agg);
+		journal.setCostToDate(agg.id(), new BigDecimal("1.00"));
+		journal.setCostToDate(child.id(), new BigDecimal("4.50"));
+
+		assertThatThrownBy(() -> sessionService.sendUserMessage(agg.id(), "plan more"))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("budget exhausted");
+	}
+
+	@Test
+	void aChildOfAnOrdinaryParentKeepsItsOwnBudgetAndIsNotCountedAgainstTheParents() {
+		SessionEntity parent = session(SessionState.IDLE).toBuilder().costBudgetUsd(new BigDecimal("1.00")).build();
+		sessions.seed(parent);
+		SessionEntity child = childOf(parent); // a 7.4 child of a development session: no tree budget
+		journal.setCostToDate(parent.id(), new BigDecimal("0.10"));
+		journal.setCostToDate(child.id(), new BigDecimal("9.00"));
+
+		sessionService.sendUserMessage(child.id(), "fine: it has no budget and the parent's is its own business");
+		sidecars.spawn(parent, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		sessionService.sendUserMessage(parent.id(), "fine: the child's cost is not part of the parent's budget");
+	}
+
+	// --- phase 27 handover H4: an aggregate's update is held, never lost ---
+
+	@Test
+	void deliverOrHoldDispatchesLikeAUserMessageWhenTheSessionCanTakeIt() {
+		SessionEntity s = session(SessionState.IDLE);
+		sidecars.spawn(s, null, false, null, e -> { }, (h, c) -> { });
+		assertThat(sessionService.deliverOrHold(s.id(), "task lib is BLOCKED")).isTrue();
+		assertThat(sidecars.sentTo(s.id())).anyMatch(line -> line.contains("task lib is BLOCKED"));
+	}
+
+	@Test
+	void anInterruptedSessionHoldsTheUpdateInItsQueueForTheResume() {
+		SessionEntity s = session(SessionState.CRASHED); // e.g. interrupted by a backend restart
+		assertThat(sessionService.deliverOrHold(s.id(), "every task is done")).isFalse();
+		assertThat(sessions.queued(s.id())).extracting(SessionRepository.QueuedMessage::text).containsExactly("every task is done");
+	}
+
+	@Test
+	void anUpdateHeldByAnExhaustedBudgetIsDeliveredWhenTheBudgetIsRaised() {
+		SessionEntity agg = aggregateWithBudget("5.00");
+		sidecars.spawn(agg, null, false, null, e -> { }, (h, c) -> { });
+		journal.setCostToDate(agg.id(), new BigDecimal("5.00"));
+
+		assertThat(sessionService.deliverOrHold(agg.id(), "task app is FAILED")).isFalse();
+		assertThat(sidecars.sentTo(agg.id())).isEmpty();
+		assertThat(sessions.queued(agg.id())).hasSize(1);
+
+		sessionService.updateCostBudget(agg.id(), new BigDecimal("20.00"));
+		assertThat(sidecars.sentTo(agg.id())).anyMatch(line -> line.contains("task app is FAILED"));
+		assertThat(sessions.queued(agg.id())).isEmpty();
+	}
+
+	@Test
+	void aClosedSessionCannotHoldAnything() {
+		SessionEntity s = session(SessionState.CLOSED);
+		assertThatThrownBy(() -> sessionService.deliverOrHold(s.id(), "x")).isInstanceOf(IllegalStateException.class);
+	}
+
+	// --- phase 27 handover H5: a Stop or a compaction is not a child "settling" ---
+
+	@Test
+	void aChildTheUserStoppedIsNotChasedForAReport() {
+		SessionEntity parent = aggregateWithBudget("100.00");
+		SessionEntity child = childOf(parent);
+		sessionService.sendUserMessage(child.id(), "work"); // RUNNING
+		sessionService.interrupt(child.id());
+		sessionService.becomeIdleAndDrainQueue(child.id());
+		assertThat(publishedEvents).noneMatch(e -> e instanceof ChildTurnSettled);
+
+		sessionService.sendUserMessage(child.id(), "carry on");
+		sessionService.becomeIdleAndDrainQueue(child.id()); // an ordinary turn end: chased as before
+		assertThat(publishedEvents).filteredOn(e -> e instanceof ChildTurnSettled).hasSize(1);
+	}
+
+	@Test
+	void aCompactionTurnIsNotAChildSettling() {
+		SessionEntity parent = aggregateWithBudget("100.00");
+		SessionEntity child = childOf(parent);
+		sessionService.compact(child.id());
+		sessionService.becomeIdleAndDrainQueue(child.id());
+		assertThat(publishedEvents).noneMatch(e -> e instanceof ChildTurnSettled);
+	}
+
+	@Test
+	void stoppingAnIdleSessionDoesNotSilenceItsNextTurn() {
+		SessionEntity parent = aggregateWithBudget("100.00");
+		SessionEntity child = childOf(parent);
+		sessionService.interrupt(child.id());              // nothing in flight: no mark
+		sessionService.sendUserMessage(child.id(), "work");
+		sessionService.becomeIdleAndDrainQueue(child.id());
+		assertThat(publishedEvents).filteredOn(e -> e instanceof ChildTurnSettled).hasSize(1);
+	}
+
+	// --- phase 27 handover H7 ---
+
+	@Test
+	void closingADockerAggregateRemovesItsHome() throws Exception {
+		SessionEntity agg = aggregateWithBudget("1.00").toBuilder().dockerEnabled(true).build();
+		sessions.seed(agg);
+		java.nio.file.Files.createDirectories(Path.of(agg.worktreePath()));
+		sessionService.close(agg.id(), "fail", null);
+		assertThat(sessions.get(agg.id()).state()).isEqualTo(SessionState.CLOSED);
+		assertThat(sidecars.dockerFilesRemoved).contains(agg.id());
+	}
+
+	@Test
 	void sendUserMessageEnqueuesAndWakesAParkedSession() {
 		SessionEntity s = session(SessionState.PARKED);
 
@@ -633,7 +847,7 @@ class SessionStateMachineTest {
 	 * {@code excludeProvisionedAssets} can write its info/exclude line without a real git worktree.
 	 */
 	private SessionService reviewCapableSessionService() {
-		ProviderCatalog catalog = ProviderCatalog.fixedForTest(Map.of("claude", fullCapabilities()));
+		ProviderCatalog catalog = ProviderCatalog.fixedForTest(Map.of("claude", fullCapabilities(), "codex", fullCapabilities()));
 		SessionConfigFactory configFactory = new SessionConfigFactory(
 				new AppProperties(worktreeRoot.toString(), worktreeRoot.toString(), "/skills", "/memory", 4,
 						"authtoken", "", "", "logs", 30, 65536, 1048576, Map.of()),
@@ -652,6 +866,19 @@ class SessionStateMachineTest {
 		return new SessionService(props, fakeSettings(false, false), sessions, worktrees, fakeGit,
 				new AssetProvisioningService(null, null, mapper), sidecars, journal, journalPublisher, mapper,
 				publishedEvents::add, configFactory, systemSessionService, null, catalog, null, null);
+	}
+
+	@Test
+	void aDuplicateKeepsItsSourcesProvider() {
+		// found live (phase 27 script A step 5): a Codex duplicate used to come back as a Claude session
+		SessionEntity source = session(SessionState.IDLE).toBuilder().provider("codex").repoPath(System.getProperty("user.dir"))
+				.servicePath(System.getProperty("user.dir")).build();
+		sessions.seed(source);
+		worktrees.setRepoRootOfResult(Path.of(System.getProperty("user.dir")));
+
+		SessionEntity copy = reviewCapableSessionService().duplicate(source.id(), "feat-copy", "copy", false);
+
+		assertThat(copy.provider()).isEqualTo("codex");
 	}
 
 	@Test
@@ -731,6 +958,18 @@ class SessionStateMachineTest {
 				"{\"type\":\"system_init\",\"providerSessionId\":\"p\",\"model\":\"claude-sonnet-5\"}"));
 
 		assertThat(sessions.get(s.id()).state()).isEqualTo(SessionState.RUNNING);
+	}
+
+	@Test
+	void codexsOncePerThreadSystemInitAfterReadyLeavesTheSessionIdle() {
+		// found live (phase 27): Codex sends system_init once, right after `ready` — it opens no turn
+		SessionEntity s = session(SessionState.IDLE);
+		sessions.seed(s.toBuilder().provider("codex").build());
+
+		sessionService.onSidecarEvent(s.id(), mapper.readTree(
+				"{\"type\":\"system_init\",\"providerSessionId\":\"thread-1\",\"model\":\"gpt-6\"}"));
+
+		assertThat(sessions.get(s.id()).state()).isEqualTo(SessionState.IDLE);
 	}
 
 	@Test

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { needsFullCard, permissionResponseFor, permissionSummary, toolLabel } from './permissions';
+import { isAggregatePlan, needsFullCard, permissionResponseFor, permissionSummary, toolLabel } from './permissions';
 
 describe('permissionResponseFor', () => {
   it('plain tools get a plain allow/deny', () => {
@@ -57,5 +57,32 @@ describe('permissionSummary', () => {
     expect(out.startsWith('{"q":"aaa')).toBe(true);
     expect(out.endsWith('…')).toBe(true);
     expect(out.length).toBe(81);
+  });
+});
+
+describe('aggregate plan (phase 27 track B)', () => {
+  const input = { sessionId: 's', tasks: [{ key: 'lib' }, { key: 'app' }, { key: 'web' }] };
+
+  it('is recognised by its bare or MCP-prefixed tool name and nothing else', () => {
+    expect(isAggregatePlan('plan_children')).toBe(true);
+    expect(isAggregatePlan('mcp__memory__plan_children')).toBe(true);
+    expect(isAggregatePlan('mcp__memory__spawn_child_session')).toBe(false);
+    expect(isAggregatePlan('my_plan_children')).toBe(false);
+  });
+
+  it('can never be allowed blind from the sidebar', () => {
+    expect(needsFullCard('mcp__memory__plan_children', false)).toBe(true);
+    expect(needsFullCard('mcp__memory__report_result', false)).toBe(false);
+  });
+
+  it('has a readable label and summary instead of raw JSON', () => {
+    expect(toolLabel('mcp__memory__plan_children', false)).toBe('Aggregate plan');
+    expect(permissionSummary('mcp__memory__plan_children', input)).toBe('3 child sessions: lib, app, web');
+    expect(permissionSummary('plan_children', { tasks: [{ key: 'only' }] })).toBe('1 child session: only');
+  });
+
+  it('names what an amendment takes out of the plan first (S4)', () => {
+    const amend = { tasks: [{ key: 'lib2', supersedes: 'lib' }, { key: 'app' }], drop: ['web'] };
+    expect(permissionSummary('plan_children', amend)).toBe('drops web, lib; 2 child sessions: lib2, app');
   });
 });

@@ -13,7 +13,9 @@ import java.util.List;
  * only as {@code ${ENV_VAR}} references inside {@code server}.
  */
 public record ToolEntry(String name, String kind, String description, JsonNode server, List<String> enabledTools,
-						boolean preApprove, String source, String path) {
+						boolean preApprove, String source, String path,
+						/** Phase 27: the server's command exists inside the Docker image (a {@code url} entry needs no flag). */
+						boolean docker) {
 
 	public static final String MCP = "mcp";
 	public static final String PLUGIN = "plugin";

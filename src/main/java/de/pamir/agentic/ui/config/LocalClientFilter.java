@@ -47,6 +47,9 @@ public class LocalClientFilter extends OncePerRequestFilter {
 
 	@Override
 	protected boolean shouldNotFilter(HttpServletRequest request) {
+		if (request.getAttribute(McpScopeFilter.ATTRIBUTE) != null) {
+			return true; // a Docker session's scoped MCP token, already validated (path- and session-bound)
+		}
 		if (auth.required()) {
 			return true;
 		}

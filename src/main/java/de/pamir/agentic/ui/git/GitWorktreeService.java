@@ -103,6 +103,11 @@ public class GitWorktreeService {
 	}
 
 	/** Paths from `git status --porcelain`; empty = clean. */
+	/** Null when git in Docker sessions' worktrees can be guarded on this host (phase 27 H0), else why not. */
+	public String gitGuardProblem() {
+		return git.guardProblem();
+	}
+
 	public List<String> dirtyFiles(Path worktree) {
 		if (!Files.isDirectory(worktree)) {
 			return List.of();

@@ -110,6 +110,65 @@ export interface SessionView {
   liveTurn: LiveTurn | null;
   /** the provider's live background tasks (replace semantics, from `background_tasks`) */
   backgroundTasks: { taskId: string; kind: string; description: string }[];
+  /** phase 27 track B: an aggregate's plan and summary, folded from `aggregate_*` events; null for every other session */
+  aggregate: AggregateView | null;
+}
+
+export type AggregateTaskState = 'waiting' | 'running' | 'done' | 'blocked' | 'failed'
+  // publish chain (a `publishes` task): the child is done, its artifact is not out yet
+  | 'pushing' | 'awaiting_merge' | 'publishing' | 'awaiting_version'
+  // a failed/blocked task the aggregate took out of the plan (phase 27 S4) — kept for the record
+  | 'dropped';
+
+export interface AggregateTaskView {
+  key: string;
+  servicePath: string;
+  branch: string;
+  state: AggregateTaskState;
+  dependsOn: string[];
+  model: string | null;
+  childId: string | null;
+  childName: string | null;
+  /** the child's reported summary (or why it was blocked) */
+  summary: string | null;
+  /** phase 27 publish chain: this task's service publishes an artifact other tasks consume */
+  publishes: boolean;
+  /** names a version has to be given for (the artifacts the child listed, else a single `version`) */
+  artifacts: string[];
+  /** versions the user has typed in so far, by artifact name */
+  versions: Record<string, string>;
+  prUrl: string | null;
+  /** the user has to act: merge the PR, or name the published version */
+  needsYou: boolean;
+  /** a dropped task (S4): the key of the task that replaced it, or null for a plain drop */
+  droppedBy: string | null;
+}
+
+export interface AggregateView {
+  tasks: AggregateTaskView[];
+  /** the aggregate's own `record_summary` (latest wins) */
+  summary: string | null;
+}
+
+/** An `aggregate_plan` task as journaled (state is always `waiting`/`running` there, never a result). */
+function taskFromPlan(raw: Record<string, unknown>): AggregateTaskView {
+  return {
+    key: String(raw['key'] ?? ''),
+    servicePath: String(raw['servicePath'] ?? ''),
+    branch: String(raw['branch'] ?? ''),
+    state: (raw['state'] as AggregateTaskState) ?? 'waiting',
+    dependsOn: Array.isArray(raw['dependsOn']) ? (raw['dependsOn'] as unknown[]).map(String) : [],
+    model: typeof raw['model'] === 'string' ? raw['model'] as string : null,
+    childId: typeof raw['childId'] === 'string' ? raw['childId'] as string : null,
+    childName: null,
+    summary: null,
+    publishes: raw['publishes'] === true,
+    artifacts: [],
+    versions: {},
+    prUrl: null,
+    needsYou: false,
+    droppedBy: typeof raw['droppedBy'] === 'string' ? raw['droppedBy'] as string : null,
+  };
 }
 
 export interface CodeIntelStatus {
@@ -154,6 +213,7 @@ const emptyView = (): SessionView => ({
   parentSessionId: null,
   liveTurn: null,
   backgroundTasks: [],
+  aggregate: null,
 });
 
 function last<T>(arr: T[]): T | undefined {
@@ -408,6 +468,53 @@ function reduce(view: SessionView, e: Envelope): SessionView {
       break;
     case 'background_tasks':
       v.backgroundTasks = (p['tasks'] as SessionView['backgroundTasks']) ?? [];
+      break;
+    case 'aggregate_plan': {
+      // the whole plan as stored: replaces the task list, keeps what the tasks already reported
+      const raw = Array.isArray(p['tasks']) ? (p['tasks'] as Record<string, unknown>[]) : [];
+      const known = new Map((view.aggregate?.tasks ?? []).map((x) => [x.key, x]));
+      v.aggregate = {
+        summary: view.aggregate?.summary ?? null,
+        tasks: raw.map((r) => {
+          const fresh = taskFromPlan(r);
+          const old = known.get(fresh.key);
+          return old ? { ...fresh, childName: old.childName, summary: old.summary, artifacts: old.artifacts, versions: old.versions, prUrl: old.prUrl, needsYou: old.needsYou } : fresh;
+        }),
+      };
+      t.push({ kind: 'note', level: 'info', text: `plan stored: ${raw.length} task(s) — ${raw.map((r) => String(r['key'])).join(', ')}` });
+      break;
+    }
+    case 'aggregate_task_changed': {
+      const key = String(p['key'] ?? '');
+      const state = p['state'] as AggregateTaskState;
+      const base = view.aggregate ?? { tasks: [], summary: null };
+      const exists = base.tasks.some((x) => x.key === key);
+      const patch = (x: AggregateTaskView): AggregateTaskView => ({
+        ...x, state,
+        childId: typeof p['childId'] === 'string' ? p['childId'] as string : x.childId,
+        childName: typeof p['childName'] === 'string' ? p['childName'] as string : x.childName,
+        summary: typeof p['summary'] === 'string' ? p['summary'] as string : x.summary,
+        publishes: p['publishes'] === true ? true : x.publishes,
+        artifacts: Array.isArray(p['artifacts']) ? (p['artifacts'] as unknown[]).map(String) : x.artifacts,
+        versions: p['versions'] && typeof p['versions'] === 'object' ? p['versions'] as Record<string, string> : x.versions,
+        prUrl: typeof p['prUrl'] === 'string' ? p['prUrl'] as string : x.prUrl,
+        needsYou: p['needsYou'] === true,
+      });
+      v.aggregate = {
+        ...base,
+        tasks: exists ? base.tasks.map((x) => (x.key === key ? patch(x) : x))
+          : [...base.tasks, patch({ key, servicePath: '', branch: '', state, dependsOn: [], model: null, childId: null, childName: null, summary: null,
+            publishes: false, artifacts: [], versions: {}, prUrl: null, needsYou: false, droppedBy: null })],
+      };
+      t.push({
+        kind: 'note', level: state === 'blocked' || state === 'failed' || p['needsYou'] === true ? 'warn' : 'info',
+        text: `task ${key}: ${state}${typeof p['summary'] === 'string' && p['summary'] ? ` — ${String(p['summary']).slice(0, 160)}` : ''}`,
+      });
+      break;
+    }
+    case 'aggregate_summary':
+      v.aggregate = { tasks: view.aggregate?.tasks ?? [], summary: typeof p['summary'] === 'string' ? p['summary'] as string : null };
+      t.push({ kind: 'note', level: 'info', text: 'cross-service summary recorded' });
       break;
     case 'thinking_progress': {
       // No parentToolUseId is available for this event type (the underlying SDK message

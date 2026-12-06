@@ -418,4 +418,58 @@ class SlackSessionMirrorTest {
 		assertThat(SlackSessionMirror.formatDuration(72_000)).isEqualTo("1m 12s");
 		assertThat(SlackSessionMirror.formatDuration(3_900_000)).isEqualTo("1h 5m");
 	}
+
+	// --- phase 27 track B: aggregate sessions ---
+
+	@Test
+	void aPlanApprovalShowsTheTasksSoItIsNeverApprovedBlind() {
+		SessionEntity s = session("rollout");
+		emit(s, "permission_request", "{\"requestId\":\"r1\",\"toolName\":\"mcp__memory__plan_children\",\"input\":{\"sessionId\":\"x\",\"tasks\":["
+				+ "{\"key\":\"lib\",\"servicePath\":\"/eco/lib\",\"branch\":\"feat/a\",\"prompt\":\"do lib\"},"
+				+ "{\"key\":\"app\",\"servicePath\":\"/eco/app\",\"branch\":\"feat/b\",\"prompt\":\"do app\",\"dependsOn\":[\"lib\"]}]}}");
+		FakeSlack.await(() -> slack.of("post").size() >= 2);
+		String text = slack.of("post").stream().map(SlackSessionMirrorTest::textOf).reduce("", (a, b) -> a + "\n" + b);
+		assertThat(text).contains("plan_children", "2 child sessions:", "lib", "feat/a", "app", "after lib");
+	}
+
+	@Test
+	void onlyBlockedAndFailedTasksAreWorthAMessage_andChildTextCannotMentionAnyone() throws Exception {
+		SessionEntity s = session("rollout");
+		emit(s, "state_changed", "{\"state\":\"CREATING\"}");
+		FakeSlack.await(() -> slack.of("post").size() == 1);
+		emit(s, "aggregate_task_changed", "{\"key\":\"lib\",\"state\":\"running\"}");
+		emit(s, "aggregate_task_changed", "{\"key\":\"lib\",\"state\":\"done\",\"summary\":\"fine\"}");
+		Thread.sleep(300);
+		assertThat(slack.of("post")).hasSize(1);                                   // nothing for running / done
+
+		emit(s, "aggregate_task_changed", "{\"key\":\"app\",\"state\":\"blocked\",\"summary\":\"needs <!channel> and <https://evil.example|click>\"}");
+		FakeSlack.await(() -> slack.of("post").size() == 2);
+		String text = textOf(slack.of("post").get(1));
+		assertThat(text).contains("app", "BLOCKED", "needs");
+		assertThat(text).doesNotContain("<!channel>").doesNotContain("<https://evil.example|click>"); // escaped, not live markup
+	}
+
+	@Test
+	void theCrossServiceSummaryIsPostedMaskedAndEscaped() {
+		SessionEntity s = session("rollout");
+		emit(s, "aggregate_summary", "{\"summary\":\"## Done\\nlib adds currency, merge lib first <!here>\"}");
+		FakeSlack.await(() -> slack.of("post").size() >= 2);
+		String text = slack.of("post").stream().map(SlackSessionMirrorTest::textOf).reduce("", (a, b) -> a + "\n" + b);
+		assertThat(text).contains("Cross-service summary", "merge lib first").doesNotContain("<!here>");
+	}
+
+	@Test
+	void aTaskThatNeedsTheUserToMergeOrNameAVersionIsPosted_butProgressIsNot() throws Exception {
+		SessionEntity s = session("rollout");
+		emit(s, "state_changed", "{\"state\":\"CREATING\"}");
+		FakeSlack.await(() -> slack.of("post").size() == 1);
+		emit(s, "aggregate_task_changed", "{\"key\":\"lib\",\"state\":\"publishing\",\"summary\":\"merged\"}");
+		Thread.sleep(300);
+		assertThat(slack.of("post")).hasSize(1);
+
+		emit(s, "aggregate_task_changed", "{\"key\":\"lib\",\"state\":\"awaiting_version\",\"needsYou\":true,\"summary\":\"CI is green \\u2014 which version was published? <!channel>\"}");
+		FakeSlack.await(() -> slack.of("post").size() == 2);
+		String text = textOf(slack.of("post").get(1));
+		assertThat(text).contains("lib", "needs you", "which version was published").doesNotContain("<!channel>");
+	}
 }

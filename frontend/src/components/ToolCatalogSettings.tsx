@@ -190,6 +190,12 @@ export default function ToolCatalogSettings() {
                        onChange={(e) => setDraft({ ...draft, entry: { ...draft.entry, preApprove: e.target.checked } })} />
                 skip the approval prompt for this server's tools (Claude only — Codex has no pre-approval)
               </label>
+              <label>Docker</label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 'normal' }}>
+                <input type="checkbox" checked={draft.entry.docker ?? false}
+                       onChange={(e) => setDraft({ ...draft, entry: { ...draft.entry, docker: e.target.checked } })} />
+                works in Docker — the command exists in the session image (a URL server needs no flag)
+              </label>
             </>
           )}
           <div className="actions" style={{ gridColumn: '1 / -1' }}>

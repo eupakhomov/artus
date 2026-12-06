@@ -6,14 +6,21 @@ import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
 export default function CloseDialog({
   sessionId,
   sessionType,
+  openChildren = 0,
   onClosed,
   onCancel,
 }: {
   sessionId: string;
   sessionType: SessionType;
+  /** an aggregate's children that are still open — enables the "close them too" option */
+  openChildren?: number;
   onClosed: () => void;
   onCancel: () => void;
 }) {
+  // closing an aggregate removes nothing of the children's work: only clean worktrees are closed, the rest stay open
+  // (a child with uncommitted changes stays open and says so in its own transcript — this dialog is gone by then,
+  // because the aggregate's widget unmounts as soon as the aggregate is closed)
+  const [closeChildren, setCloseChildren] = useState(true);
   const [dirtyFiles, setDirtyFiles] = useState<string[] | null>(null);
   const [commitMessage, setCommitMessage] = useState('');
   const [error, setError] = useState('');
@@ -23,7 +30,8 @@ export default function CloseDialog({
     setError('');
     setBusy(true);
     try {
-      await api.closeSession(sessionId, dirty, dirty === 'commit' ? commitMessage : undefined);
+      await api.closeSession(sessionId, dirty, dirty === 'commit' ? commitMessage : undefined,
+        sessionType === 'aggregate' && openChildren > 0 && closeChildren);
       onClosed();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && Array.isArray(e.body?.['dirtyFiles'])) {
@@ -45,8 +53,16 @@ export default function CloseDialog({
         {dirtyFiles === null ? (
           <>
             <p style={{ color: 'var(--muted)' }}>
-              Ends the agent session and removes the worktree. Uncommitted changes will be detected first.
+              {sessionType === 'aggregate'
+                ? 'Ends the aggregate session. It has no worktree of its own, so there is nothing to commit or discard here.'
+                : 'Ends the agent session and removes the worktree. Uncommitted changes will be detected first.'}
             </p>
+            {sessionType === 'aggregate' && openChildren > 0 && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '6px 0' }}>
+                <input type="checkbox" checked={closeChildren} onChange={(e) => setCloseChildren(e.target.checked)} />
+                Also close its {openChildren} open child session{openChildren === 1 ? '' : 's'} — only those without uncommitted changes; the rest stay open
+              </label>
+            )}
             {error && <div className="error-text">{error}</div>}
             <div className="actions">
               <button onClick={onCancel}>Cancel</button>

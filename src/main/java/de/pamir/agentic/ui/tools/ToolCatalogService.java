@@ -78,6 +78,25 @@ public class ToolCatalogService {
 		return ToolCatalog.missingVars(e.server(), env);
 	}
 
+	/**
+	 * Names among {@code selected} that cannot run in a Docker session (phase 27 decision 13): a plugin, or an
+	 * {@code mcp} entry started by a {@code command}, whose entry is not flagged {@code docker}. {@code url}
+	 * entries always work (a loopback URL is rewritten to the host gateway when the config is written).
+	 */
+	public List<String> dockerIncompatible(List<String> selected) {
+		List<ToolEntry> all = entries();
+		List<String> out = new ArrayList<>();
+		for (String name : selected) {
+			all.stream().filter(e -> e.name().equals(name)).findFirst().ifPresent(e -> {
+				boolean stdio = e.isPlugin() || (e.server() != null && e.server().hasNonNull("command"));
+				if (stdio && !e.docker()) {
+					out.add(name);
+				}
+			});
+		}
+		return out;
+	}
+
 	public ToolCatalog.Resolution resolve(List<String> selected, boolean pluginDirsSupported, boolean allowedToolsSupported) {
 		return ToolCatalog.resolve(selected, entries(), pluginDirsSupported, allowedToolsSupported, env, mapper);
 	}

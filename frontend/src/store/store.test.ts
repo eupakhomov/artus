@@ -563,3 +563,104 @@ describe('child session notes', () => {
     expect(notes[1]).toMatchObject({ level: 'warn', text: expect.stringContaining('waiting for approval') });
   });
 });
+
+describe('aggregate events (phase 27 track B)', () => {
+  const plan = {
+    tasks: [
+      { key: 'lib', servicePath: '/eco/lib', branch: 'feat/a', state: 'waiting', dependsOn: [], model: null },
+      { key: 'app', servicePath: '/eco/app', branch: 'feat/b', state: 'waiting', dependsOn: ['lib'], model: 'opus' },
+    ],
+  };
+
+  it('is null for an ordinary session', () => {
+    useStore.getState().apply(SID, env('state_changed', { state: 'IDLE' }));
+    expect(useStore.getState().views[SID]?.aggregate).toBeNull();
+  });
+
+  it('folds the plan into a task list with dependencies', () => {
+    useStore.getState().apply(SID, env('aggregate_plan', plan));
+    const agg = useStore.getState().views[SID]?.aggregate;
+    expect(agg?.tasks.map((t) => [t.key, t.state, t.dependsOn])).toEqual([['lib', 'waiting', []], ['app', 'waiting', ['lib']]]);
+    expect(agg?.tasks[1]?.model).toBe('opus');
+    expect(agg?.summary).toBeNull();
+  });
+
+  it('follows task transitions and keeps the child and its reported summary', () => {
+    useStore.getState().apply(SID, env('aggregate_plan', plan, 1));
+    useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'lib', state: 'running', childId: 'c1', childName: 'lib: feat/a' }, 2));
+    useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'lib', state: 'done', summary: 'added currency' }, 3));
+    const lib = useStore.getState().views[SID]?.aggregate?.tasks.find((t) => t.key === 'lib');
+    expect(lib).toMatchObject({ state: 'done', childId: 'c1', childName: 'lib: feat/a', summary: 'added currency' });
+    expect(useStore.getState().views[SID]?.aggregate?.tasks.find((t) => t.key === 'app')?.state).toBe('waiting');
+  });
+
+  it('keeps a dropped task (S4) with the key of its replacement', () => {
+    const amended = { tasks: [
+      { key: 'lib', servicePath: '/eco/lib', branch: 'feat/a', state: 'dropped', dependsOn: [], droppedBy: 'lib2' },
+      { key: 'lib2', servicePath: '/eco/lib', branch: 'feat/b', state: 'waiting', dependsOn: [] },
+    ] };
+    useStore.getState().apply(SID, env('aggregate_plan', amended, 1));
+    const lib = useStore.getState().views[SID]?.aggregate?.tasks.find((t) => t.key === 'lib');
+    expect(lib).toMatchObject({ state: 'dropped', droppedBy: 'lib2' });
+  });
+
+  it('flags a blocked task in the transcript as a warning', () => {
+    useStore.getState().apply(SID, env('aggregate_plan', plan, 1));
+    useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'lib', state: 'blocked', summary: 'needs the schema' }, 2));
+    const notes = useStore.getState().views[SID]?.transcript.filter((i) => i.kind === 'note') ?? [];
+    expect(notes.at(-1)).toMatchObject({ level: 'warn' });
+    expect(JSON.stringify(notes.at(-1))).toContain('needs the schema');
+  });
+
+  it('a re-plan keeps what the surviving tasks already reported, and the summary survives', () => {
+    useStore.getState().apply(SID, env('aggregate_plan', plan, 1));
+    useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'lib', state: 'done', childName: 'lib: feat/a', summary: 'ok' }, 2));
+    useStore.getState().apply(SID, env('aggregate_summary', { summary: '## done' }, 3));
+    useStore.getState().apply(SID, env('aggregate_plan', { tasks: [
+      { key: 'lib', servicePath: '/eco/lib', branch: 'feat/a', state: 'done', dependsOn: [] },
+      { key: 'web', servicePath: '/eco/web', branch: 'feat/c', state: 'waiting', dependsOn: ['lib'] },
+    ] }, 4));
+    const agg = useStore.getState().views[SID]?.aggregate;
+    expect(agg?.tasks.map((t) => t.key)).toEqual(['lib', 'web']);
+    expect(agg?.tasks[0]).toMatchObject({ childName: 'lib: feat/a', summary: 'ok' });
+    expect(agg?.summary).toBe('## done');
+  });
+
+  it('records the summary and tolerates a task event that arrives before any plan (late replay)', () => {
+    useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'x', state: 'running', childId: 'c' }, 1));
+    expect(useStore.getState().views[SID]?.aggregate?.tasks[0]).toMatchObject({ key: 'x', state: 'running' });
+    useStore.getState().apply(SID, env('aggregate_summary', { summary: 'S' }, 2));
+    expect(useStore.getState().views[SID]?.aggregate?.summary).toBe('S');
+  });
+});
+
+describe('aggregate publish chain (phase 27 decision 5a)', () => {
+  it('carries the PR, the artifacts to name, the versions typed so far and whether the user must act', () => {
+    useStore.getState().apply(SID, env('aggregate_plan', { tasks: [
+      { key: 'lib', servicePath: '/eco/lib', branch: 'feat/a', state: 'waiting', dependsOn: [], publishes: true },
+      { key: 'app', servicePath: '/eco/app', branch: 'feat/b', state: 'waiting', dependsOn: ['lib'], publishes: false },
+    ] }, 1));
+    expect(useStore.getState().views[SID]?.aggregate?.tasks.map((t) => t.publishes)).toEqual([true, false]);
+
+    useStore.getState().apply(SID, env('aggregate_task_changed', {
+      key: 'lib', state: 'awaiting_merge', publishes: true, artifacts: ['orders-client', 'orders-api'], prUrl: 'https://gh/o/lib/pull/9',
+      summary: 'CI is green — ready to merge', needsYou: true,
+    }, 2));
+    let lib = useStore.getState().views[SID]?.aggregate?.tasks.find((t) => t.key === 'lib');
+    expect(lib).toMatchObject({ state: 'awaiting_merge', artifacts: ['orders-client', 'orders-api'], prUrl: 'https://gh/o/lib/pull/9', needsYou: true });
+
+    useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'lib', state: 'awaiting_merge', versions: { 'orders-client': '2.4.0' } }, 3));
+    lib = useStore.getState().views[SID]?.aggregate?.tasks.find((t) => t.key === 'lib');
+    expect(lib?.versions).toEqual({ 'orders-client': '2.4.0' });
+    expect(lib?.needsYou).toBe(false);                    // an event without needsYou clears it: nothing is asked of the user now
+    expect(lib?.artifacts).toEqual(['orders-client', 'orders-api']);   // kept when an event does not repeat them
+    expect(lib?.prUrl).toBe('https://gh/o/lib/pull/9');
+  });
+
+  it('keeps the chain fields when the plan is stored again', () => {
+    useStore.getState().apply(SID, env('aggregate_plan', { tasks: [{ key: 'lib', servicePath: '/e/lib', branch: 'b', state: 'waiting', dependsOn: [], publishes: true }] }, 1));
+    useStore.getState().apply(SID, env('aggregate_task_changed', { key: 'lib', state: 'awaiting_version', artifacts: ['x'], versions: { x: '1' }, prUrl: 'u', needsYou: true }, 2));
+    useStore.getState().apply(SID, env('aggregate_plan', { tasks: [{ key: 'lib', servicePath: '/e/lib', branch: 'b', state: 'awaiting_version', dependsOn: [], publishes: true }] }, 3));
+    expect(useStore.getState().views[SID]?.aggregate?.tasks[0]).toMatchObject({ artifacts: ['x'], versions: { x: '1' }, prUrl: 'u', needsYou: true });
+  });
+});

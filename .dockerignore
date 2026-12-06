@@ -1,0 +1,10 @@
+# the image build only needs scripts/gen-provider-capabilities.mjs and the two sidecar packages' sources
+**/node_modules
+**/dist
+.git
+target
+logs
+frontend
+docs
+src
+**/*.log

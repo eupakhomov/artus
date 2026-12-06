@@ -78,11 +78,16 @@ public class SessionController {
 	@PostMapping
 	@ResponseStatus(HttpStatus.CREATED)
 	public SessionEntity create(@RequestBody CreateSessionRequest request) {
-		if (request.name() == null || request.branch() == null || request.baseBranch() == null) {
-			throw new IllegalArgumentException("name, branch and baseBranch are required");
+		// phase 27 track B: an aggregate has no checkout, so no branch to name
+		boolean aggregate = SessionEntity.SESSION_TYPE_AGGREGATE.equals(request.sessionType());
+		if (request.name() == null || (!aggregate && (request.branch() == null || request.baseBranch() == null))) {
+			throw new IllegalArgumentException(aggregate ? "name is required"
+					: "name, branch and baseBranch are required");
 		}
-		SessionService.CreateOptions options = new SessionService.CreateOptions(request.name(), request.branch(),
-				request.baseBranch(), request.repoPath(), request.templateId(), request.overrides(),
+		SessionService.CreateOptions options = new SessionService.CreateOptions(request.name(),
+				request.branch() == null ? "(aggregate)" : request.branch(),
+				request.baseBranch() == null ? "(aggregate)" : request.baseBranch(),
+				request.repoPath(), request.templateId(), request.overrides(),
 				request.kickoffValues(), Boolean.TRUE.equals(request.syncBaseBranch()))
 				.withContinuedFrom(request.continuedFromId())
 				.withServicePath(request.servicePath())
@@ -208,11 +213,19 @@ public class SessionController {
 	}
 
 	@DeleteMapping("/{id}")
-	public ResponseEntity<Void> close(@PathVariable UUID id,
-									  @RequestParam(defaultValue = "fail") String dirty,
-									  @RequestParam(required = false) String commitMessage) {
+	public ResponseEntity<?> close(@PathVariable UUID id,
+								   @RequestParam(defaultValue = "fail") String dirty,
+								   @RequestParam(required = false) String commitMessage,
+								   @RequestParam(defaultValue = "false") boolean closeChildren) {
+		if (closeChildren && !sessions.get(id).isAggregate()) {
+			throw new IllegalArgumentException("closeChildren is only for aggregate sessions");
+		}
 		service.close(id, dirty, commitMessage);
-		return ResponseEntity.noContent().build();
+		if (!closeChildren) {
+			return ResponseEntity.noContent().build();
+		}
+		// the aggregate is closed first so its scheduler cannot start another child while these are being closed
+		return ResponseEntity.ok(service.closeChildren(id));
 	}
 
 	@PostMapping("/{id}/reflect")

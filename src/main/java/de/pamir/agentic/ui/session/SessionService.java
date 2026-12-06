@@ -25,6 +25,7 @@ import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -73,6 +74,11 @@ public class SessionService {
 	 * {@link #becomeIdleAndDrainQueue} sees the freshly-spawned sidecar report ready, ahead of
 	 * any queued text turn. */
 	private final Set<UUID> pendingCompactAfterWake = ConcurrentHashMap.newKeySet();
+	/**
+	 * Phase 27 H5: sessions whose current turn was stopped by the user or is a compaction. Its end is not the child
+	 * "settling" — an aggregate must not nudge (and so restart) a child the user just stopped.
+	 */
+	private final Set<UUID> quietTurn = ConcurrentHashMap.newKeySet();
 	/** Live provider background tasks per session, from the latest {@code background_tasks} event (phase 25). */
 	private final Map<UUID, Integer> backgroundTaskCounts = new ConcurrentHashMap<>();
 	/** Per child: the state its parent was last told about ({@code child_attention}), until the child's turn settles (phase 25). */
@@ -183,10 +189,17 @@ public class SessionService {
 
 		try {
 			transition(id, SessionState.PROVISIONING);
-			if (options.syncBaseBranch()) {
+			if (options.syncBaseBranch() && !entity.isAggregate()) {
 				worktrees.syncBaseBranch(Path.of(entity.repoPath()), options.baseBranch());
 			}
-			if ("review".equals(entity.sessionType())) {
+			if (entity.isAggregate()) {
+				// phase 27 track B: no checkout — the "worktree" is just a scratch dir for the aggregate's own notes
+				try {
+					Files.createDirectories(worktree);
+				} catch (IOException e) {
+					throw new IllegalStateException("cannot create the aggregate's scratch dir " + worktree + ": " + e.getMessage(), e);
+				}
+			} else if ("review".equals(entity.sessionType())) {
 				// proposal 5: a detached checkout of the reviewed branch's tip — sidesteps "already
 				// checked out elsewhere" (the likely reviewer scenario: a live dev session owns the
 				// branch) and makes "the branch ref is never moved" structural, not just promised.
@@ -202,7 +215,9 @@ public class SessionService {
 			// cwd, which equals the worktree root for a polyrepo session (servicePath == repoPath) —
 			// byte-identical to before this phase for every existing session.
 			Path assetsRoot = Path.of(entity.cwdPath());
-			excludeProvisionedAssets(worktree, assetsRoot);
+			if (!entity.isAggregate()) {
+				excludeProvisionedAssets(worktree, assetsRoot); // writes into the checkout's git info/exclude
+			}
 			for (var warning : assets.provision(assetsRoot, entity.skillSources(), entity.agentSources())) {
 				record(id, "warning", mapper.createObjectNode().put("message", warning.message()));
 			}
@@ -286,6 +301,67 @@ public class SessionService {
 		sessions.updateCostBudget(id, budget);
 		record(id, "budget_updated", mapper.createObjectNode()
 				.put("costBudgetUsd", budget == null ? null : budget.toPlainString()));
+		// messages held while the budget was exhausted (an aggregate's update, H4) are delivered now. An aggregate's budget
+		// covers its whole tree, so its children's held messages go too.
+		releaseHeld(id);
+		for (SessionEntity child : sessions.findByParent(id)) {
+			releaseHeld(child.id());
+		}
+	}
+
+	/** Delivers what waits in an IDLE/PARKED session's queue once its budget allows it again. Best effort. */
+	private void releaseHeld(UUID id) {
+		try {
+			synchronized (lock(id)) {
+				SessionEntity session = sessions.get(id);
+				if (sessions.queued(id).isEmpty() || budgetExhausted(session)) {
+					return;
+				}
+				if (session.state() == SessionState.IDLE && sidecars.hasLiveHandle(id)) {
+					drainQueue(id);
+				} else if (session.state() == SessionState.PARKED) {
+					wake(session); // drains once it reports ready
+				}
+			}
+		} catch (RuntimeException e) {
+			log.warn("session {}: could not deliver held messages after a budget change: {}", id, e.getMessage());
+		}
+	}
+
+	/**
+	 * Phase 27 H4: a backend-generated message (an aggregate's update) that must not be lost. Delivered like {@link
+	 * #sendUserMessage} when the session can take it; when it cannot take a turn right now — interrupted or crashed (it
+	 * drains on resume), budget exhausted (drains when raised), no live sidecar — it is held in the persisted queue.
+	 *
+	 * @return true when delivered or queued behind running work, false when held
+	 * @throws IllegalStateException for a closed/closing/failed session: nobody is left to read it
+	 */
+	public boolean deliverOrHold(UUID id, String text) {
+		synchronized (lock(id)) {
+			SessionEntity session = sessions.get(id);
+			SessionState state = session.state();
+			if (state == SessionState.CLOSED || state == SessionState.CLOSING || state == SessionState.FAILED) {
+				throw new IllegalStateException("session is " + state + " and does not accept messages");
+			}
+			boolean held = state == SessionState.CRASHED
+					|| (state == SessionState.IDLE && !sidecars.hasLiveHandle(id))
+					|| ((state == SessionState.IDLE || state == SessionState.PARKED) && budgetExhausted(session));
+			if (!held) {
+				try {
+					sendUserMessage(id, text);
+					return true;
+				} catch (RuntimeException e) {
+					// a PARKED wake that failed after queueing (the session is CRASHED now): queued, it drains on resume
+					if (sessions.queued(id).stream().anyMatch(q -> text.equals(q.text()))) {
+						return false;
+					}
+					throw e;
+				}
+			}
+			sessions.enqueue(id, text);
+			recordQueue(id);
+			return false;
+		}
 	}
 
 	public void rename(UUID id, String name) {
@@ -354,10 +430,17 @@ public class SessionService {
 
 	public void interrupt(UUID id) {
 		record(id, "interrupt", mapper.createObjectNode());
+		SessionState state = sessions.get(id).state();
+		if (state == SessionState.RUNNING || state == SessionState.WAITING_INPUT) {
+			quietTurn.add(id); // only a turn in flight ends because of this; an idle session would carry the mark to the next one
+		}
 		sidecars.handle(id).send("{\"type\":\"interrupt\"}");
 	}
 
 	public void setPermissionMode(UUID id, String mode) {
+		if ("bypassPermissions".equals(mode) && sessions.get(id).isAggregate()) {
+			throw new IllegalArgumentException("aggregate sessions cannot run in bypassPermissions mode");
+		}
 		sidecars.handle(id).send(mapper.createObjectNode()
 				.put("type", "set_permission_mode").put("mode", mode).toString());
 	}
@@ -376,6 +459,7 @@ public class SessionService {
 			SessionEntity session = sessions.get(id);
 			SessionState state = session.state();
 			if (state == SessionState.IDLE && sidecars.hasLiveHandle(id)) {
+				quietTurn.add(id);
 				sidecars.handle(id).send(mapper.createObjectNode().put("type", "compact").toString());
 			} else if (state == SessionState.PARKED) {
 				pendingCompactAfterWake.add(id);
@@ -413,8 +497,24 @@ public class SessionService {
 				sidecars.terminate(id);
 				deleteRecursively(Path.of(session.worktreePath()));
 				deleteGraph(id);
+				sidecars.removeDockerFiles(session);
 				transition(id, SessionState.CLOSED);
 				releaseSessionState(id);
+				return;
+			}
+			if (session.isAggregate()) {
+				// no worktree, nothing dirty to commit: stop the sidecar and drop the scratch dir (children stay open)
+				if (!retry) {
+					transition(id, SessionState.CLOSING);
+				}
+				sidecars.terminate(id);
+				deleteRecursively(Path.of(session.worktreePath()));
+				sidecars.removeDockerFiles(session); // H7: a Docker aggregate's home (Codex: a copy of auth.json)
+				transition(id, SessionState.CLOSED);
+				releaseSessionState(id);
+				if (session.reflectionEnabled()) {
+					events.publishEvent(new ReflectionRequested(id));
+				}
 				return;
 			}
 			Path worktree = Path.of(session.worktreePath());
@@ -444,8 +544,10 @@ public class SessionService {
 			}
 			worktrees.removeWorktree(Path.of(session.repoPath()), worktree);
 			deleteGraph(id);
+			sidecars.removeDockerFiles(session);
 			transition(id, SessionState.CLOSED);
 			releaseSessionState(id);
+			publishChildEnded(session, "closed");
 			if (session.reflectionEnabled()) {
 				events.publishEvent(new ReflectionRequested(id));
 			}
@@ -453,6 +555,45 @@ public class SessionService {
 				events.publishEvent(new ServiceDiscoveryRequested(id, session.servicePath(), session.repoPath()));
 			}
 		}
+	}
+
+	/** A child left open by {@link #closeChildren}, and why. */
+	public record KeptChild(String id, String name, String reason) {
+	}
+
+	/** What {@link #closeChildren} did: names of the children closed, and the ones that stay open. */
+	public record ChildCloseResult(List<String> closed, List<KeptChild> kept) {
+	}
+
+	/**
+	 * Phase 27 track B "close children too": closes every still-open child of an aggregate whose worktree is clean.
+	 * A child with uncommitted changes (or any other problem) is left open and listed with the reason — closing here
+	 * never commits, stashes or discards anything on the user's behalf. Meant to run <em>after</em> the aggregate itself
+	 * is closed, so its scheduler cannot start another child meanwhile.
+	 */
+	public ChildCloseResult closeChildren(UUID aggregateId) {
+		List<String> closed = new ArrayList<>();
+		List<KeptChild> kept = new ArrayList<>();
+		String aggregateName = sessions.find(aggregateId).map(SessionEntity::name).orElse("its aggregate");
+		for (SessionEntity child : sessions.findByParent(aggregateId)) {
+			if (child.state() == SessionState.CLOSED) {
+				continue;
+			}
+			try {
+				close(child.id(), "fail", null);
+				closed.add(child.name());
+			} catch (RuntimeException e) {
+				String reason = e instanceof DirtyWorktreeException dirty
+						? dirty.dirtyFiles().size() + " file(s) with uncommitted changes"
+						: (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+				kept.add(new KeptChild(child.id().toString(), child.name(), reason));
+				// The aggregate's widget is gone the moment it closes, so an answer in its dialog would never be seen:
+				// say it where the user will act on it, in the kept child's own transcript.
+				record(child.id(), "warning", mapper.createObjectNode().put("message", "The aggregate \"" + aggregateName
+						+ "\" was closed, but this session stays open: " + reason + ". Commit, stash or discard, then close it."));
+			}
+		}
+		return new ChildCloseResult(closed, kept);
 	}
 
 	/** Best-effort: a failed graph-dir removal is logged inside, never blocks a close. */
@@ -512,9 +653,12 @@ public class SessionService {
 				sessions.updateModel(id, event.path("model").asText());
 				// system_init opens every turn. Arriving while IDLE, nobody sent a message: the
 				// provider started the turn itself, e.g. to read a finished background task's
-				// result (phase 25 step 4) — so the session is running again.
+				// result (phase 25 step 4) — so the session is running again. Claude only: the Codex
+				// adapter sends system_init once per thread, right after `ready` (often after the session
+				// already went IDLE), so there it opens no turn and would pin the session in RUNNING.
 				synchronized (lock(id)) {
-					if (sessions.get(id).state() == SessionState.IDLE) {
+					SessionEntity current = sessions.get(id);
+					if (current.state() == SessionState.IDLE && "claude".equals(current.provider())) {
 						transition(id, SessionState.RUNNING);
 					}
 				}
@@ -565,6 +709,7 @@ public class SessionService {
 	// package-private (not private): unit-tested directly — see docs/plan/phase-9-production-hardening.md T2
 	void onSidecarExit(UUID id, int code, List<String> stderrTail, boolean shutdownRequested) {
 		pendingPermissions.clear(id);
+		quietTurn.remove(id); // the turn it marked died with the process
 		backgroundTaskCounts.remove(id); // they died with the process
 		synchronized (lock(id)) {
 			SessionEntity session = sessions.find(id).orElse(null);
@@ -584,6 +729,7 @@ public class SessionService {
 			payload.set("stderrTail", mapper.valueToTree(stderrTail));
 			record(id, "error", payload);
 			transition(id, SessionState.CRASHED);
+			publishChildEnded(session, "crashed");
 			systemSessionService.failTurn(id, new IllegalStateException("system session crashed (exit " + code + ")"));
 		}
 	}
@@ -622,7 +768,9 @@ public class SessionService {
 			return;
 		}
 		transition(id, SessionState.IDLE);
+		boolean quiet = quietTurn.remove(id); // the turn that just ended was a Stop or a compaction (H5)
 		if (pendingCompactAfterWake.remove(id)) {
+			quietTurn.add(id);
 			sidecars.handle(id).send(mapper.createObjectNode().put("type", "compact").toString());
 			return; // its own turn_complete re-enters here to drain anything queued behind it
 		}
@@ -633,6 +781,16 @@ public class SessionService {
 			}
 			return; // queued messages stay queued until the budget is raised
 		}
+		if (session.parentSessionId() != null && !quiet && sessions.peekQueue(id).isEmpty()) {
+			// phase 27 track B: a child whose turn ended with nothing queued — did it report? (Not after a Stop or a
+			// compaction: the user stopped it on purpose, and a compaction is not the child's work ending.)
+			events.publishEvent(new ChildTurnSettled(id, session.parentSessionId()));
+		}
+		drainQueue(id);
+	}
+
+	/** Sends the oldest queued message, if any. Caller holds the session lock and the session is IDLE with a live sidecar. */
+	private void drainQueue(UUID id) {
 		// peek (not pop): only removed from the queue once dispatch actually succeeds, so a
 		// dead sidecar handle or transient send failure can't silently drop the message
 		sessions.peekQueue(id).ifPresent(next -> {
@@ -704,23 +862,54 @@ public class SessionService {
 		return backgroundTaskCounts.containsKey(id);
 	}
 
+	/**
+	 * Phase 27 track B decision 9: an aggregate's budget covers the whole tree (its own turns plus every child's);
+	 * children carry no budget of their own and are stopped by their aggregate's. Everyone else owns their budget.
+	 */
+	private SessionEntity budgetOwner(SessionEntity session) {
+		if (session.parentSessionId() == null) {
+			return session;
+		}
+		return sessions.find(session.parentSessionId()).filter(SessionEntity::isAggregate).orElse(session);
+	}
+
+	private java.math.BigDecimal spentUnder(SessionEntity owner) {
+		java.math.BigDecimal spent = journal.costToDate(owner.id());
+		if (owner.isAggregate()) {
+			for (SessionEntity child : sessions.findByParent(owner.id())) {
+				spent = spent.add(journal.costToDate(child.id()));
+			}
+		}
+		return spent;
+	}
+
 	private boolean budgetExhausted(SessionEntity session) {
-		return session.costBudgetUsd() != null
-				&& journal.costToDate(session.id()).compareTo(session.costBudgetUsd()) >= 0;
+		SessionEntity owner = budgetOwner(session);
+		return owner.costBudgetUsd() != null && spentUnder(owner).compareTo(owner.costBudgetUsd()) >= 0;
+	}
+
+	/** Tells {@link AggregateService} a child stopped for good; no-op for a session that is not a child. */
+	private void publishChildEnded(SessionEntity session, String how) {
+		if (session.parentSessionId() != null) {
+			events.publishEvent(new ChildSessionEnded(session.id(), session.parentSessionId(), how));
+		}
 	}
 
 	private void requireBudget(SessionEntity session) {
 		if (budgetExhausted(session)) {
 			record(session.id(), "budget_exhausted", budgetPayload(session));
-			throw new IllegalStateException("cost budget exhausted ($" + session.costBudgetUsd()
+			SessionEntity owner = budgetOwner(session);
+			throw new IllegalStateException("cost budget exhausted ($" + owner.costBudgetUsd()
+					+ (owner.id().equals(session.id()) ? "" : " for the whole aggregate \"" + owner.name() + "\"")
 					+ "); raise the budget to continue");
 		}
 	}
 
 	private ObjectNode budgetPayload(SessionEntity session) {
+		SessionEntity owner = budgetOwner(session);
 		return mapper.createObjectNode()
-				.put("costBudgetUsd", session.costBudgetUsd().toPlainString())
-				.put("costToDate", journal.costToDate(session.id()).toPlainString());
+				.put("costBudgetUsd", owner.costBudgetUsd().toPlainString())
+				.put("costToDate", spentUnder(owner).toPlainString());
 	}
 
 	/** Package-private: also called by {@link SystemSessionService#createSystemSession} and {@link SessionHousekeeping}. */
@@ -738,6 +927,10 @@ public class SessionService {
 			sessions.markClosed(id);
 		} else {
 			sessions.updateState(id, state, crashReason);
+		}
+		if (state == SessionState.CRASHED && CRASH_BACKEND_RESTART.equals(crashReason)) {
+			// phase 27 track B: an interrupted child is resumable, not failed — but its aggregate should hear about it
+			sessions.find(id).ifPresent(s -> publishChildEnded(s, "interrupted"));
 		}
 		ObjectNode event = mapper.createObjectNode().put("state", state.name());
 		if (state == SessionState.CRASHED && crashReason != null) {
@@ -814,6 +1007,11 @@ public class SessionService {
 	 * concurrent sessions reached" outright whenever the user already has the configured number
 	 * of regular sessions open — i.e. during completely normal use.
 	 */
+	/** True when no further user session may start right now (phase 27: the aggregate scheduler queues instead of failing). */
+	boolean atSessionLimit() {
+		return sessions.countByStates(List.copyOf(SessionState.LIVE)) >= props.maxSessions();
+	}
+
 	void enforceSessionLimit(String kind) {
 		if ("system".equals(kind)) {
 			return;
@@ -845,6 +1043,9 @@ public class SessionService {
 			throw new IllegalArgumentException("cannot duplicate a system session");
 		}
 		ObjectNode overrides = configFactory.configOverridesFrom(source);
+		// a duplicate is the same kind of session: keep its provider (configOverridesFrom leaves it out because a quick
+		// session follows the default provider) — without it a Codex duplicate became a Claude session with a Codex model
+		overrides.put("provider", source.provider());
 		String sessionName = name != null && !name.isBlank() ? name : branch;
 		// sessionType is identity, not tunable config (proposal 7) — carried explicitly here rather
 		// than through configOverridesFrom, same as name/branch/repo; a duplicate of a review session
@@ -942,6 +1143,7 @@ public class SessionService {
 	 * that object's monitor until the block exits.
 	 */
 	private void releaseSessionState(UUID id) {
+		quietTurn.remove(id);
 		locks.remove(id);
 		journal.release(id);
 	}

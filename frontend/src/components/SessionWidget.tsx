@@ -16,6 +16,8 @@ import Transcript from './Transcript';
 import CloseDialog from './CloseDialog';
 import DuplicateDialog from './DuplicateDialog';
 import GitPanel from './GitPanel';
+import AggregateStrip from './AggregateStrip';
+import { isAggregatePlan } from '../permissions';
 import { appendToComposer } from '../changes/selection';
 const ChangesPanel = lazy(() => import('./ChangesPanel'));
 const DiagramDialog = lazy(() => import('../diagram/DiagramDialog'));
@@ -203,8 +205,9 @@ export default function SessionWidget({
   useEffect(() => {
     registerWidget(sessionId, {
       focusComposer: () => composerRef.current?.focus(),
-      toggleGit: () => setShowGit((v) => !v),
-      toggleChanges: () => setShowChanges((v) => !v),
+      // an aggregate has no checkout: no Git or Changes panel (the endpoints would answer 409)
+      toggleGit: () => { if (entity?.sessionType !== 'aggregate') setShowGit((v) => !v); },
+      toggleChanges: () => { if (entity?.sessionType !== 'aggregate') setShowChanges((v) => !v); },
       respondPermission: (requestId, response) => send({ type: 'permission_response', requestId, ...response }),
     });
     return () => unregisterWidget(sessionId);
@@ -298,11 +301,13 @@ export default function SessionWidget({
   // the header badge and the open panel follow the branch: re-list whenever a turn is over (not
   // while it runs — the agent is mid-edit), and every few seconds while the panel is open
   const isSystem = entity?.kind === 'system';
+  // an aggregate has no checkout — nothing to diff (the endpoint would answer 409 on every poll)
+  const isAggregate = entity?.sessionType === 'aggregate';
   const settled = state === 'IDLE' || state === 'PARKED' || state === 'WAITING_INPUT';
   useEffect(() => {
-    if (isSystem || !entity || !settled) return;
+    if (isSystem || isAggregate || !entity || !settled) return;
     void refreshChanges();
-  }, [isSystem, entity, settled, refreshChanges]);
+  }, [isSystem, isAggregate, entity, settled, refreshChanges]);
   // Visualize (phase 22): the button's outdated dot, only for a session that already has a diagram
   // and only once its turn is over (the diff is in flux while it runs)
   const diagramSeq = view?.diagram?.seq ?? null;
@@ -373,7 +378,10 @@ export default function SessionWidget({
                 {entity.servicePath.split('/').pop()}
               </span>
             )}
-            {entity?.kind !== 'system' && <span className="chip" title="branch">{entity?.branch}</span>}
+            {entity?.kind !== 'system' && entity?.sessionType !== 'aggregate' && <span className="chip" title="branch">{entity?.branch}</span>}
+            {entity?.sessionType === 'aggregate' && (
+              <span className="chip" title="aggregate session — plans and coordinates child sessions across services; it has no code or branch of its own">aggregate</span>
+            )}
             {entity?.sessionType === 'review' && (
               <span className="chip" title="review session — commit/push disabled">review</span>
             )}
@@ -404,6 +412,9 @@ export default function SessionWidget({
             <span className={codeIntelChipClass(view?.codeIntelStatus ?? null)} title={codeIntelChipTitle(entity.codeIntel, view?.codeIntelStatus ?? null)}>
               {entity.codeIntel}
             </span>
+          )}
+          {entity?.dockerEnabled && (
+            <span className="chip" title={`runs in a Docker container (${entity.dockerImage ?? 'default image'}) — only the worktree is writable`}>docker</span>
           )}
           {entity?.tools && entity.tools.length > 0 && (
             <span className="chip" title={`catalog tools: ${entity.tools.join(', ')}`}>
@@ -517,7 +528,7 @@ export default function SessionWidget({
           onClick={onToggleMinimize}
           title="minimize (x)"
         ><MinimizeToDock /></button>
-        {entity?.kind !== 'system' && (
+        {entity?.kind !== 'system' && entity?.sessionType !== 'aggregate' && (
           <button
             className={`icon-btn${showGit ? ' active' : ''}`}
             onMouseDown={(e) => e.stopPropagation()}
@@ -525,7 +536,7 @@ export default function SessionWidget({
             title="git panel (g)"
           ><GitPanelIcon /></button>
         )}
-        {entity?.kind !== 'system' && (
+        {entity?.kind !== 'system' && entity?.sessionType !== 'aggregate' && (
           <button
             className={`icon-btn with-badge${showChanges ? ' active' : ''}`}
             onMouseDown={(e) => e.stopPropagation()}
@@ -536,7 +547,7 @@ export default function SessionWidget({
             {changes && changes.files.length > 0 && <span className="count-badge">{changes.files.length}</span>}
           </button>
         )}
-        {entity?.kind !== 'system' && (
+        {entity?.kind !== 'system' && entity?.sessionType !== 'aggregate' && (
           <button
             className="icon-btn with-badge"
             disabled={running}
@@ -632,6 +643,12 @@ export default function SessionWidget({
             onPrCreated={(url) => seed(sessionId, (v) => ({ ...v, prUrl: url, prCheckStatus: 'PENDING' }))}
           />
         )}
+        {entity?.sessionType === 'aggregate' && <AggregateStrip
+          sessionId={sessionId}
+          aggregate={view.aggregate}
+          onOpen={onOpenSession}
+          awaitingApproval={!!view.pendingPermission && isAggregatePlan(view.pendingPermission.toolName)}
+        />}
         {view.backgroundTasks.length > 0 && (
           <div className="bg-tasks" title="the agent started these and they are still running — it picks their results up when they finish">
             <BackgroundTasks size={13} />
@@ -736,6 +753,7 @@ export default function SessionWidget({
         <CloseDialog
           sessionId={sessionId}
           sessionType={entity?.sessionType ?? 'development'}
+          openChildren={children.filter((c) => c.state !== 'CLOSED').length}
           onClosed={onClosed}
           onCancel={() => setClosing(false)}
         />

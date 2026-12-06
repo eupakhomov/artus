@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * nothing here touches the persistent dev database.
  */
 @Tag("integration")
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Transactional
 class SessionRepositoryDbTest {
 

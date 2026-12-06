@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** {@link BlockMarkService} validation + journaling against a live Postgres (phase 21 decision 3). Rolled back per test. */
 @Tag("integration")
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Transactional
 class BlockMarkServiceDbTest {
 

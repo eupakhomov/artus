@@ -646,3 +646,33 @@ html[data-demo] .sidebar { height: calc(100vh - var(--topbar-h, 49px) - var(--de
 .demo-link { color: var(--accent); font-size: calc(13px * var(--font-scale)); text-decoration: none; white-space: nowrap; margin-left: 4px; }
 .demo-link:hover { text-decoration: underline; }
 @media (max-width: 640px) { .demo-note { display: none; } }
+
+/* phase 27 track B: an aggregate's plan strip + summary card. Colour only for state (the dot); tokens only. */
+.agg-strip { border-bottom: 1px solid var(--border); padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; }
+.agg-empty { color: var(--muted); font-size: calc(12.5px * var(--font-scale)); }
+.agg-head { display: flex; justify-content: space-between; color: var(--muted); font-size: calc(11.5px * var(--font-scale)); text-transform: uppercase; letter-spacing: 0.04em; padding-bottom: 2px; }
+.agg-row { display: flex; align-items: center; gap: 8px; padding: 3px 4px; border-radius: 6px; font-size: calc(12.5px * var(--font-scale)); min-width: 0; }
+.agg-row.clickable { cursor: pointer; }
+.agg-row.clickable:hover { background: var(--panel2); }
+.agg-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.agg-key { font-weight: 600; flex: none; }
+.agg-row.dropped .agg-key, .agg-row.dropped .agg-meta { text-decoration: line-through; color: var(--muted); }
+.plan-drops { color: var(--muted); font-size: calc(12px * var(--font-scale)); }
+.agg-meta { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+.agg-state { color: var(--muted); flex: none; font-size: calc(11.5px * var(--font-scale)); }
+.agg-cost { color: var(--muted); flex: none; font-size: calc(11.5px * var(--font-scale)); }
+.agg-summary { margin-top: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel2); }
+.agg-summary-head { width: 100%; text-align: left; background: none; border: none; color: var(--text); padding: 5px 8px; font-size: calc(12.5px * var(--font-scale)); cursor: pointer; }
+.agg-toggle { color: var(--muted); font-size: calc(11.5px * var(--font-scale)); }
+.agg-summary-body { padding: 2px 10px 8px; max-height: 260px; overflow: auto; }
+.plan-table { width: 100%; border-collapse: collapse; font-size: calc(12.5px * var(--font-scale)); margin: 4px 0; }
+.plan-table th { text-align: left; color: var(--muted); font-weight: 500; font-size: calc(11.5px * var(--font-scale)); padding: 3px 6px; border-bottom: 1px solid var(--border); }
+.plan-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.plan-table td.prompt { color: var(--muted); max-width: 320px; }
+
+.agg-version { margin: 2px 0 6px 20px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel2); font-size: calc(12.5px * var(--font-scale)); display: flex; flex-direction: column; gap: 4px; }
+.agg-version a { color: var(--accent); word-break: break-all; }
+.agg-hint { color: var(--muted); font-size: calc(11.5px * var(--font-scale)); }
+.agg-version-row { display: flex; align-items: center; gap: 6px; }
+.agg-version-row label { color: var(--text); flex: none; }
+.agg-version-row input { width: 130px; }

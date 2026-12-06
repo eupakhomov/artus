@@ -1,0 +1,204 @@
+package de.pamir.agentic.ui.session;
+
+import de.pamir.agentic.ui.git.GitOpsService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Cross-linked pull requests for an aggregate (docs/plan/phase-27-docker-and-aggregate-sessions.md decision 8): one PR per
+ * finished child that has commits, then every PR body gets a "Related pull requests" section with the merge order. Re-runnable:
+ * a child that already has a PR keeps it (only its body is refreshed), and one child's failure never stops the others. Uses the
+ * host's ambient {@code gh}/git auth through {@link GitOpsService} — the token never enters a container.
+ */
+@Service
+public class AggregatePrService {
+
+	private static final Logger log = LoggerFactory.getLogger(AggregatePrService.class);
+	private static final int MAX_TEXT = 3000;
+
+	/** {@code status}: {@code opened}, {@code existing}, {@code skipped} or {@code failed}. */
+	public record PrResult(String key, String status, String url, String reason) {
+	}
+
+	private final AggregateTaskRepository tasks;
+	private final SessionRepository sessions;
+	private final GitOpsService gitOps;
+
+	public AggregatePrService(AggregateTaskRepository tasks, SessionRepository sessions, GitOpsService gitOps) {
+		this.tasks = tasks;
+		this.sessions = sessions;
+		this.gitOps = gitOps;
+	}
+
+	public List<PrResult> openPrs(UUID aggregateId, String title) {
+		SessionEntity aggregate = sessions.get(aggregateId);
+		if (!aggregate.isAggregate()) {
+			throw new IllegalStateException("this session is not an aggregate session");
+		}
+		if (title == null || title.isBlank()) {
+			throw new IllegalArgumentException("a title is required");
+		}
+		List<AggregateTask> all = tasks.findByAggregate(aggregateId);
+		List<PrResult> results = new ArrayList<>();
+		Map<String, String> urls = new LinkedHashMap<>();   // task key -> PR url, in merge order below
+		for (AggregateTask task : inMergeOrder(all)) {
+			results.add(openOne(aggregate, task, title, urls));
+		}
+		if (urls.size() >= 2) {
+			refreshBodies(aggregate, all, urls, results);
+		}
+		return inTaskOrder(results, all);
+	}
+
+	/** Publish chain (decision 5a): the PR of one {@code publishes} task, titled after the aggregate. Same rules as {@link #openPrs}. */
+	public PrResult openForTask(SessionEntity aggregate, AggregateTask task) {
+		return openOne(aggregate, task, aggregate.name(), new LinkedHashMap<>());
+	}
+
+	private PrResult openOne(SessionEntity aggregate, AggregateTask task, String title, Map<String, String> urls) {
+		if (!AggregateTask.DONE.equals(task.state()) && !task.inPublishChain()) {
+			return new PrResult(task.key(), "skipped", null, "the task is " + task.state() + ", not done");
+		}
+		SessionEntity child = task.childId() == null ? null : sessions.find(task.childId()).orElse(null);
+		if (child == null || child.state() == SessionState.CLOSED) {
+			return new PrResult(task.key(), "skipped", null, "its child session is closed (the worktree is gone)");
+		}
+		Path worktree = Path.of(child.worktreePath());
+		if (child.prUrl() != null && !child.prUrl().isBlank()) {
+			urls.put(task.key(), child.prUrl());
+			return pushNewCommits(aggregate, task, child, worktree);
+		}
+		try {
+			if (gitOps.status(worktree, child.baseBranch()).aheadOfBase() <= 0) {
+				return new PrResult(task.key(), "skipped", null, "no commits on the branch beyond " + child.baseBranch());
+			}
+			String serviceName = Path.of(task.servicePath()).getFileName().toString();
+			String url = gitOps.createPullRequest(worktree, child.branch(), title + " (" + serviceName + ")",
+					body(aggregate, task, null, null));
+			sessions.attachPr(child.id(), url, gitOps.headSha(worktree)); // the CI poller tracks it from here on
+			urls.put(task.key(), url);
+			return new PrResult(task.key(), "opened", url, null);
+		} catch (RuntimeException e) {
+			log.warn("aggregate {}: PR for {} failed: {}", aggregate.id(), task.key(), e.getMessage());
+			return new PrResult(task.key(), "failed", null, e.getMessage());
+		}
+	}
+
+	/**
+	 * The PR exists, but the child may have committed since — a CI fix, most often. A Docker child has no git credentials
+	 * (its container never sees the user's auth), so the backend pushes for it, then re-arms the CI poller on the new head
+	 * (handover H1). A no-op push ("Everything up-to-date") is harmless when the child pushed by itself.
+	 */
+	private PrResult pushNewCommits(SessionEntity aggregate, AggregateTask task, SessionEntity child, Path worktree) {
+		try {
+			String head = gitOps.headSha(worktree);
+			if (java.util.Objects.equals(head, child.prHeadSha())) {
+				return new PrResult(task.key(), "existing", child.prUrl(), null);
+			}
+			gitOps.push(worktree, child.branch());
+			sessions.attachPr(child.id(), child.prUrl(), head); // new head: CI status back to PENDING
+			return new PrResult(task.key(), "existing", child.prUrl(), "pushed the new commits to the existing pull request");
+		} catch (RuntimeException e) {
+			log.warn("aggregate {}: pushing {}'s new commits failed: {}", aggregate.id(), task.key(), e.getMessage());
+			return new PrResult(task.key(), "failed", child.prUrl(), "the pull request exists, but pushing the new commits failed: " + e.getMessage());
+		}
+	}
+
+	/** Second pass: every PR body lists all the PRs and the order to merge them in. */
+	private void refreshBodies(SessionEntity aggregate, List<AggregateTask> all, Map<String, String> urls, List<PrResult> results) {
+		List<AggregateTask> ordered = inMergeOrder(all).stream().filter(t -> urls.containsKey(t.key())).toList();
+		for (AggregateTask task : ordered) {
+			SessionEntity child = sessions.find(task.childId()).orElse(null);
+			if (child == null) {
+				continue;
+			}
+			try {
+				gitOps.editPullRequestBody(Path.of(child.worktreePath()), urls.get(task.key()), body(aggregate, task, ordered, urls));
+			} catch (RuntimeException e) {
+				log.warn("aggregate {}: could not update the body of {}: {}", aggregate.id(), urls.get(task.key()), e.getMessage());
+				results.replaceAll(r -> r.key().equals(task.key())
+						? new PrResult(r.key(), r.status(), r.url(), "the PR exists, but linking it to the others failed: " + e.getMessage())
+						: r);
+			}
+		}
+	}
+
+	/** Dependencies first (stable for independent tasks) — the order the PRs should be merged in. */
+	static List<AggregateTask> inMergeOrder(List<AggregateTask> all) {
+		List<AggregateTask> out = new ArrayList<>();
+		java.util.Set<String> placed = new java.util.HashSet<>();
+		List<AggregateTask> rest = new ArrayList<>(all);
+		while (!rest.isEmpty()) {
+			boolean progressed = false;
+			for (var it = rest.iterator(); it.hasNext(); ) {
+				AggregateTask t = it.next();
+				if (placed.containsAll(t.dependsOn())) {
+					out.add(t);
+					placed.add(t.key());
+					it.remove();
+					progressed = true;
+				}
+			}
+			if (!progressed) { // cannot happen for a validated plan; never loop forever on a damaged one
+				out.addAll(rest);
+				break;
+			}
+		}
+		return out;
+	}
+
+	private static List<PrResult> inTaskOrder(List<PrResult> results, List<AggregateTask> all) {
+		List<PrResult> out = new ArrayList<>();
+		for (AggregateTask t : all) {
+			results.stream().filter(r -> r.key().equals(t.key())).findFirst().ifPresent(out::add);
+		}
+		return out;
+	}
+
+	/** The PR description: the child's own report (defanged), then the cross-links. */
+	static String body(SessionEntity aggregate, AggregateTask task, List<AggregateTask> ordered, Map<String, String> urls) {
+		StringBuilder sb = new StringBuilder();
+		JsonNode h = task.handover();
+		sb.append(field(h, "summary", null));
+		sb.append(field(h, "contractChanges", "Contract changes"));
+		sb.append(field(h, "openIssues", "Open issues"));
+		sb.append(field(h, "testStatus", "Tests"));
+		sb.append("\n---\nPart of the cross-service change **").append(defang(aggregate.name())).append("** (an Artus aggregate session).\n");
+		if (ordered != null && urls != null) {
+			sb.append("\n### Related pull requests — merge in this order\n");
+			int n = 1;
+			for (AggregateTask t : ordered) {
+				String service = Path.of(t.servicePath()).getFileName().toString();
+				sb.append(n++).append(". ").append(service).append(" — ").append(urls.get(t.key()))
+						.append(t.key().equals(task.key()) ? "  ← this PR" : "").append('\n');
+			}
+		}
+		return sb.toString();
+	}
+
+	private static String field(JsonNode handover, String name, String heading) {
+		if (handover == null || !handover.hasNonNull(name) || handover.get(name).asText().isBlank()) {
+			return "";
+		}
+		String text = defang(handover.get(name).asText());
+		return heading == null ? text + "\n" : "\n**" + heading + ":** " + text + "\n";
+	}
+
+	/**
+	 * Child-written text ends up in a pull request created with the user's GitHub account: an {@code @mention} in it would
+	 * notify someone as the user. A zero-width space breaks the mention without changing how it reads.
+	 */
+	static String defang(String text) {
+		String capped = text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) + "…" : text;
+		return capped.replaceAll("(?<![\\w@])@(?=[A-Za-z0-9])", "@​");
+	}
+}

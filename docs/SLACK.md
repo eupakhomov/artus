@@ -315,6 +315,12 @@ for some starts, use a template that sets `permissionMode` (`dev-with`, `review-
 
 ## Operating it
 
+- **Aggregate sessions** (phase 27, `sessionType: aggregate`). The approval message for the aggregate's plan
+  (`plan_children`) lists every task — key, service, branch, what it waits for, the model and the start of its prompt — so
+  the plan is read before Allow is pressed (the dashboard's sidebar offers only *Open* for it). Only a task that is
+  **blocked or failed** posts a message; starts and completions stay on the dashboard's plan strip. The aggregate's
+  cross-service summary is posted when it is recorded. Everything a child wrote (reports, summaries) is untrusted: it is
+  masked, truncated and escaped, so it can neither mention anyone nor inject a link.
 - **Reconnects.** Slack recycles Socket Mode connections every few hours; the client reconnects on
   its own and drops duplicates. If the machine sleeps or the network drops, events sent meanwhile
   are **not replayed**; the parent message's **Status** button is the recovery path (a private reply

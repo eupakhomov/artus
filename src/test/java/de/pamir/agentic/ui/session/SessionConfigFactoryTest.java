@@ -693,6 +693,52 @@ class SessionConfigFactoryTest {
 	}
 
 	@Test
+	void aDockerSessionIsToldItsRepoGitConfigIsReadOnlyButAnAggregateIsNot() {
+		// D1: told up front instead of discovered through failing `git push -u` / `git remote add`
+		SessionConfigFactory factory = factoryWith(new AppProperties("/repo", "/wt", "/skills", "/memory", 4, "t", "", "", "logs",
+				30, 65536, 1048576, Map.of()), fakeSettings(false, false, false));
+		SessionEntity docker = SessionEntity.builder().id(UUID.randomUUID()).name("d").provider("claude").repoPath("/repo")
+				.branch("b").baseBranch("main").worktreePath("/wt").contextDirs(List.of()).allowedTools(List.of())
+				.disallowedTools(List.of()).state(SessionState.IDLE).kind("user").dockerEnabled(true).build();
+		assertThat(factory.extraSystemPrompt(docker)).contains("git config is read-only", "do not push");
+		assertThat(factory.extraSystemPrompt(docker.toBuilder().dockerEnabled(false).build())).isNull();
+		assertThat(factory.dockerSystemPromptBlock(docker.toBuilder().sessionType("aggregate").build())).isNull();
+	}
+
+	@Test
+	void systemSessionsRunInDockerOnlyWithTheFlagOnAndNeverFallBackToTheHost() {
+		// decision 14 (docker.system-sessions)
+		var dockerSettings = org.mockito.Mockito.mock(de.pamir.agentic.ui.docker.DockerSettingsService.class);
+		var engine = org.mockito.Mockito.mock(de.pamir.agentic.ui.docker.DockerEngine.class);
+		AppProperties props = new AppProperties("/repo", "/wt", "/skills", "/memory", 4, "t", "", "", "logs", 30, 65536, 1048576, Map.of());
+		SessionConfigFactory factory = new SessionConfigFactory(props, fakeSettings(false, false, false), null, mapper, null, 8080,
+				null, null, null, null, null, null, dockerSettings, engine);
+		var off = de.pamir.agentic.ui.docker.DockerSettings.defaults();
+		var on = new de.pamir.agentic.ui.docker.DockerSettings(false, "artus-session:7", "", List.of(), List.of(),
+				List.of("ANTHROPIC_API_KEY=x"), "bridge", "", "", true);
+
+		org.mockito.Mockito.when(dockerSettings.current()).thenReturn(off);
+		assertThat(factory.systemDockerImage("claude")).isNull();
+
+		org.mockito.Mockito.when(dockerSettings.current()).thenReturn(on);
+		assertThat(factory.systemDockerImage("claude")).isEqualTo("artus-session:7");
+
+		org.mockito.Mockito.when(engine.problemWith("artus-session:7")).thenReturn("image artus-session:7 not found");
+		org.assertj.core.api.Assertions.assertThatThrownBy(() -> factory.systemDockerImage("claude"))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("Settings → Docker").hasMessageContaining("not found");
+	}
+
+	@Test
+	void aDockerSystemSessionGetsNoGitNote() {
+		SessionConfigFactory factory = factoryWith(new AppProperties("/repo", "/wt", "/skills", "/memory", 4, "t", "", "", "logs",
+				30, 65536, 1048576, Map.of()), fakeSettings(false, false, false));
+		SessionEntity system = SessionEntity.builder().id(UUID.randomUUID()).name("system-background").provider("claude")
+				.repoPath("(system)").branch("(system)").baseBranch("(system)").worktreePath("/wt/_system/x").contextDirs(List.of())
+				.allowedTools(List.of()).disallowedTools(List.of()).state(SessionState.IDLE).kind("system").dockerEnabled(true).build();
+		assertThat(factory.dockerSystemPromptBlock(system)).isNull();
+	}
+
+	@Test
 	void extraSystemPromptCarriesTheGraphifyBlockForEveryProviderWhileSerenasStaysClaudeOnly() {
 		SessionConfigFactory factory = graphifyFactory("graphify", fakeSerena(true, "/serena", "uv", "SERENA OVERRIDE TEXT"),
 				fakeGraphify(true, "/graphify", "uv"));
@@ -995,5 +1041,143 @@ class SessionConfigFactoryTest {
 		SessionConfigFactory factory = trimFactory("claude");
 
 		assertThat(factory.linearMcpServer().path("linear").has("enabledTools")).isFalse();
+	}
+
+
+	// --- phase 27 track B: aggregate sessions ---
+
+	private SessionConfigFactory aggregateFactory(boolean memory, boolean discovery) {
+		return new SessionConfigFactory(propsWithLinearKey("", "authtoken"), fakeSettings(false, memory, discovery), null,
+				mapper, org.mockito.Mockito.mock(de.pamir.agentic.ui.memory.MemoryEpisodeRepository.class), 8080,
+				fakeCatalog(Map.of("claude", fullCapabilities())), null, null, null, null);
+	}
+
+	private SessionConfigFactory.Prepared prepareAggregate(SessionConfigFactory factory, ObjectNode overrides) {
+		SessionService.CreateOptions options = new SessionService.CreateOptions("agg", "", "", null, null, overrides,
+				Map.of(), false).withSessionType("aggregate");
+		return factory.prepare(UUID.randomUUID(), Path.of("/scratch/agg"), options);
+	}
+
+	@Test
+	void aProviderThatCannotBlockToolsOrReadTheEcosystemCannotRunAnAggregateButMayRunItsChildren() {
+		// found live (phase 27): a Codex aggregate had disallowedTools [] and no ecosystem
+		SessionConfigFactory factory = new SessionConfigFactory(propsWithLinearKey("", "authtoken"), fakeSettings(false, true, true),
+				null, mapper, org.mockito.Mockito.mock(de.pamir.agentic.ui.memory.MemoryEpisodeRepository.class), 8080,
+				fakeCatalog(Map.of("claude", fullCapabilities(), "codex", codexLikeCapabilities())), null, null, null, null);
+		ObjectNode codex = mapper.createObjectNode().put("provider", "codex").put("ecosystemPath", "/eco");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(factory, codex)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("cannot run an aggregate session");
+
+		ObjectNode claudeWithCodexChildren = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		claudeWithCodexChildren.putObject("childConfig").put("provider", "codex");
+		assertThat(prepareAggregate(factory, claudeWithCodexChildren).entity().childConfig().path("provider").asText()).isEqualTo("codex");
+	}
+
+	@Test
+	void anAggregateNeedsAnEcosystemFolder() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), overrides)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ecosystem");
+	}
+
+	@Test
+	void anAggregateHasNoRepoAndWorksInItsScratchDirWithTheEcosystemAsIdentity() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco")
+				.put("codeIntelEnabled", true); // meaningless without a checkout: ignored, not a "not configured" 400
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+
+		assertThat(e.sessionType()).isEqualTo("aggregate");
+		assertThat(e.isAggregate()).isTrue();
+		assertThat(e.repoPath()).isEqualTo("(aggregate)");
+		assertThat(e.servicePath()).isEqualTo("/eco");
+		assertThat(e.ecosystemPath()).isEqualTo("/eco");
+		assertThat(e.cwdPath()).isEqualTo("/scratch/agg");
+		assertThat(e.worktreePath()).isEqualTo("/scratch/agg");
+		assertThat(e.codeIntel()).isNull();
+		assertThat(e.dockerEnabled()).isFalse();
+		assertThat(e.childConfig().path("dockerEnabled").asBoolean(true)).isFalse();
+	}
+
+	@Test
+	void anAggregateGetsTheReadAndMessageToolsPreApprovedButNeverThePlanOrSpawn() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+
+		assertThat(e.allowedTools()).contains("mcp__memory__plan_status", "mcp__memory__message_child",
+				"mcp__memory__read_child_changes", "mcp__memory__record_summary", "mcp__memory__list_services");
+		// plan_children starts sessions, open_child_prs pushes and posts to GitHub as the user: both wait for the user's approval
+		assertThat(e.allowedTools()).doesNotContain("mcp__memory__plan_children", "mcp__memory__open_child_prs",
+				"mcp__memory__spawn_child_session", "mcp__memory");
+	}
+
+	@Test
+	void anAggregateIsRefusedWhenNeitherMemoryNorDiscoveryAttachTheMcpServer() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(false, false), overrides)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Memory or Service discovery");
+	}
+
+	@Test
+	void childDefaultsAreValidatedAndStored() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		overrides.putObject("childConfig").put("model", "sonnet").put("effort", "low").put("permissionMode", "acceptEdits");
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+		assertThat(e.childConfig().path("model").asText()).isEqualTo("sonnet");
+		assertThat(e.childConfig().path("effort").asText()).isEqualTo("low");
+
+		ObjectNode unknownKey = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		unknownKey.putObject("childConfig").put("costBudgetUsd", 5);
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), unknownKey)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("childConfig.costBudgetUsd");
+
+		ObjectNode unknownProvider = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		unknownProvider.putObject("childConfig").put("provider", "nonesuch");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), unknownProvider)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nonesuch");
+	}
+
+	@Test
+	void theAggregateModelIsToldHowToPlanAndNotToSpawn() {
+		SessionConfigFactory factory = aggregateFactory(true, true);
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		SessionEntity e = prepareAggregate(factory, overrides).entity();
+
+		assertThat(factory.extraSystemPrompt(e)).contains("AGGREGATE", e.id().toString(), "plan_children", "dependsOn",
+				"record_summary", "open_child_prs", "Never use spawn_child_session");
+	}
+
+	@Test
+	void duplicatingAnAggregateHandsTheChildDefaultsAndTheirDockerChoiceBack() throws Exception {
+		SessionConfigFactory factory = aggregateFactory(true, true);
+		SessionEntity source = SessionEntity.builder().id(UUID.randomUUID()).name("agg").provider("claude")
+				.sessionType("aggregate").repoPath("(aggregate)").servicePath("/eco").ecosystemPath("/eco")
+				.worktreePath("/scratch/agg").branch("").baseBranch("").permissionMode("acceptEdits").contextDirs(List.of())
+				.allowedTools(List.of()).disallowedTools(List.of()).tools(List.of()).pluginDirs(List.of())
+				.childConfig(mapper.readTree("{\"model\":\"sonnet\",\"dockerEnabled\":true,\"dockerImage\":\"img:1\"}")).build();
+
+		ObjectNode overrides = factory.configOverridesFrom(source);
+
+		assertThat(overrides.path("childConfig").path("model").asText()).isEqualTo("sonnet");
+		assertThat(overrides.path("childConfig").has("dockerEnabled")).isFalse(); // childConfig only allows the other keys
+		assertThat(overrides.path("dockerEnabled").asBoolean()).isTrue();         // ...the Docker choice travels top-level
+		assertThat(overrides.path("dockerImage").asText()).isEqualTo("img:1");
+	}
+
+	@Test
+	void anAggregateCannotRunCommandsOrEditFilesAndNeverRunsInBypassMode() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+		assertThat(e.disallowedTools()).contains("Bash", "Write", "Edit", "NotebookEdit", "Task", "Agent")
+				.contains("WebFetch", "WebSearch"); // the usual defaults stay blocked too
+
+		// an explicit list of its own cannot lift the restriction
+		ObjectNode explicit = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		explicit.putArray("disallowedTools");
+		assertThat(prepareAggregate(aggregateFactory(true, true), explicit).entity().disallowedTools()).contains("Bash", "Write", "Edit");
+
+		ObjectNode bypass = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco")
+				.put("permissionMode", "bypassPermissions");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), bypass)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("bypassPermissions");
 	}
 }

@@ -95,7 +95,14 @@ public record SessionEntity(
 		/** Phase 26: plugin directories passed to a Claude sidecar's SDK {@code plugins} option. */
 		List<String> pluginDirs,
 		/** Why a CRASHED session crashed when benign ({@code backend_restart}); null for a real crash or any other state. */
-		String crashReason
+		String crashReason,
+		/** Phase 27: the sidecar runs in a Docker container (baked at creation). */
+		boolean dockerEnabled,
+		/** Phase 27: image this session runs in; null when {@link #dockerEnabled()} is false. */
+		String dockerImage,
+		/** Phase 27 track B: an aggregate's defaults for its child sessions (provider/model/effort/permissionMode/
+		 * template/tools/dockerEnabled/dockerImage); null for every other session. */
+		JsonNode childConfig
 ) {
 
 	/**
@@ -122,6 +129,9 @@ public record SessionEntity(
 	 */
 	@JsonProperty("cwdPath")
 	public String cwdPath() {
+		if (isAggregate()) {
+			return worktreePath; // an aggregate has no checkout: its cwd is its own scratch dir
+		}
 		String service = servicePath();
 		if (service.equals(repoPath)) {
 			return worktreePath;
@@ -129,6 +139,14 @@ public record SessionEntity(
 		Path relative = Path.of(repoPath).relativize(Path.of(service));
 		return Path.of(worktreePath).resolve(relative).toString();
 	}
+
+	/** Phase 27 track B: a worktree-less orchestrator over child sessions (see AggregateService). */
+	@JsonProperty("aggregate")
+	public boolean isAggregate() {
+		return SESSION_TYPE_AGGREGATE.equals(sessionType);
+	}
+
+	public static final String SESSION_TYPE_AGGREGATE = "aggregate";
 
 	public static Builder builder() {
 		return new Builder();
@@ -150,7 +168,8 @@ public record SessionEntity(
 				.codeIntel(codeIntel).contextTokens(contextTokens).contextWindow(contextWindow)
 				.slackEnabled(slackEnabled).slackChannel(slackChannel).slackThreadTs(slackThreadTs)
 				.createdAt(createdAt).updatedAt(updatedAt).closedAt(closedAt).hidden(hidden)
-				.tools(tools).pluginDirs(pluginDirs).crashReason(crashReason);
+				.tools(tools).pluginDirs(pluginDirs).crashReason(crashReason)
+				.dockerEnabled(dockerEnabled).dockerImage(dockerImage).childConfig(childConfig);
 	}
 
 	/**
@@ -218,6 +237,9 @@ public record SessionEntity(
 		private List<String> tools = List.of();
 		private List<String> pluginDirs = List.of();
 		private String crashReason;
+		private boolean dockerEnabled;
+		private String dockerImage;
+		private JsonNode childConfig;
 
 		private Builder() {
 		}
@@ -275,6 +297,9 @@ public record SessionEntity(
 		public Builder tools(List<String> v) { this.tools = v; return this; }
 		public Builder pluginDirs(List<String> v) { this.pluginDirs = v; return this; }
 		public Builder crashReason(String v) { this.crashReason = v; return this; }
+		public Builder dockerEnabled(boolean v) { this.dockerEnabled = v; return this; }
+		public Builder dockerImage(String v) { this.dockerImage = v; return this; }
+		public Builder childConfig(JsonNode v) { this.childConfig = v; return this; }
 
 		public SessionEntity build() {
 			return new SessionEntity(id, name, provider, providerConfig, repoPath, servicePath, ecosystemPath, contextDirs,
@@ -282,7 +307,8 @@ public record SessionEntity(
 					allowedTools, disallowedTools, mcpConfig, envVars, skillSources, agentSources, instructions,
 					thinking, effort, maxTurns, fallbackModel, costBudgetUsd, kickoffPrompt, state, kind, sessionType,
 					ticketRef, continuedFromId, parentSessionId, prUrl, prHeadSha, prCheckStatus, prCheckedAt,
-					reflectionEnabled, reflectedSeq, codeIntel, contextTokens, contextWindow, slackEnabled, slackChannel, slackThreadTs, createdAt, updatedAt, closedAt, hidden, tools, pluginDirs, crashReason);
+					reflectionEnabled, reflectedSeq, codeIntel, contextTokens, contextWindow, slackEnabled, slackChannel, slackThreadTs, createdAt, updatedAt, closedAt, hidden, tools, pluginDirs, crashReason,
+					dockerEnabled, dockerImage, childConfig);
 		}
 	}
 }

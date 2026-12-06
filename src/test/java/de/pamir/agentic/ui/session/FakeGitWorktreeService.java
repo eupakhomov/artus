@@ -15,6 +15,7 @@ import java.util.Optional;
 final class FakeGitWorktreeService extends GitWorktreeService {
 
 	private List<String> dirty = List.of();
+	private final java.util.Map<Path, List<String>> dirtyByWorktree = new java.util.HashMap<>();
 	private Path repoRootOfResult;
 	private List<GitWorktreeService.ServiceInfo> knownServices = List.of();
 	private String lastReviewWorktreeBranch;
@@ -32,6 +33,11 @@ final class FakeGitWorktreeService extends GitWorktreeService {
 		return createWorktreeCalled;
 	}
 
+	/** Per-worktree override (phase 27: closing an aggregate's children — some clean, some not). */
+	void setDirtyFiles(Path worktree, List<String> files) {
+		dirtyByWorktree.put(worktree, files);
+	}
+
 	void setDirtyFiles(List<String> dirty) {
 		this.dirty = dirty;
 	}
@@ -46,7 +52,7 @@ final class FakeGitWorktreeService extends GitWorktreeService {
 
 	@Override
 	public List<String> dirtyFiles(Path worktree) {
-		return dirty;
+		return dirtyByWorktree.getOrDefault(worktree, dirty);
 	}
 
 	@Override
