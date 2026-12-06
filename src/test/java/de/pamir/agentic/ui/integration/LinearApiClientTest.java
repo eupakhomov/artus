@@ -111,4 +111,22 @@ class LinearApiClientTest {
 		assertThat(new LinearApiClient((a, b) -> null, "", mapper).configured()).isFalse();
 		assertThat(client().configured()).isTrue();
 	}
+
+	@Test
+	void theBoardFieldsAreParsedAndAnAbsentPriorityAndMissingTeamAreNull() {
+		respond(200, "{\"data\":{\"viewer\":{\"assignedIssues\":{\"nodes\":["
+				+ "{\"identifier\":\"OPS-7\",\"title\":\"Fix\",\"url\":\"https://linear.app/x/issue/OPS-7\",\"priority\":2,\"priorityLabel\":\"High\","
+				+ "\"updatedAt\":\"2026-12-01T10:00:00Z\",\"state\":{\"name\":\"Todo\",\"type\":\"unstarted\"},\"team\":{\"key\":\"OPS\",\"name\":\"Ops\"},"
+				+ "\"project\":{\"name\":\"Q4\"},\"labels\":{\"nodes\":[{\"name\":\"bug\"}]}},"
+				+ "{\"identifier\":\"X-1\",\"title\":\"Bare\",\"priority\":0,\"priorityLabel\":\"No priority\",\"state\":{\"name\":\"Todo\",\"type\":\"unstarted\"}}]}}}}");
+
+		var list = client().listAssigned();
+
+		assertThat(list.get(0)).isEqualTo(new LinearApiClient.Summary("OPS-7", "Fix", "Todo", "https://linear.app/x/issue/OPS-7", "High", "OPS", "Q4",
+				List.of("bug"), "2026-12-01T10:00:00Z"));
+		assertThat(list.get(1).priority()).isNull();
+		assertThat(list.get(1).team()).isNull();
+		assertThat(list.get(1).labels()).isEmpty();
+		assertThat(bodies.get(bodies.size() - 1)).contains("first: 100"); // more than the old 20
+	}
 }

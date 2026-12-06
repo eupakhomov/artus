@@ -1180,4 +1180,143 @@ class SessionConfigFactoryTest {
 		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareAggregate(aggregateFactory(true, true), bypass)))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("bypassPermissions");
 	}
+
+	// --- phase 28 track R: the review block ---
+
+	private SessionConfigFactory reviewFactory() {
+		return new SessionConfigFactory(propsWithLinearKey("", "authtoken"), fakeSettings(false, true, false), null,
+				mapper, org.mockito.Mockito.mock(de.pamir.agentic.ui.memory.MemoryEpisodeRepository.class), 8080, fakeCatalog(Map.of("claude", fullCapabilities())), null, null, null, null);
+	}
+
+	private SessionEntity prepareDevWithReview(SessionConfigFactory factory, String reviewJson, String sessionType) {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude");
+		overrides.set("review", mapper.readTree(reviewJson));
+		SessionService.CreateOptions options = new SessionService.CreateOptions("s", "branch", "main",
+				System.getProperty("user.dir"), null, overrides, Map.of(), false);
+		if (sessionType != null) {
+			options = options.withSessionType(sessionType);
+		}
+		return factory.prepare(UUID.randomUUID(), Path.of("/worktree"), options).entity();
+	}
+
+	@Test
+	void aReviewBlockIsNormalisedStoredAndCarriedByDuplicateAndQuickSession() {
+		SessionEntity e = prepareDevWithReview(reviewFactory(),
+				"{\"self\":{\"enabled\":true,\"model\":\"sonnet\",\"effort\":\"high\"},\"pauseBeforeFix\":true}", null);
+
+		assertThat(e.reviewConfig().path("self").path("enabled").asBoolean()).isTrue();
+		assertThat(e.reviewConfig().path("self").path("maxRounds").asInt()).isEqualTo(2);
+		assertThat(e.reviewConfig().path("pauseBeforeFix").asBoolean()).isTrue();
+		assertThat(e.reviewOf()).isNull();
+
+		ObjectNode carried = reviewFactory().configOverridesFrom(e);
+		assertThat(carried.path("review")).isEqualTo(e.reviewConfig());
+	}
+
+	@Test
+	void noReviewBlockOrAllOffStoresNothingAndCarriesNothing() {
+		SessionEntity off = prepareDevWithReview(reviewFactory(), "{\"self\":{\"enabled\":false}}", null);
+		assertThat(off.reviewConfig()).isNull();
+		assertThat(reviewFactory().configOverridesFrom(off).has("review")).isFalse();
+	}
+
+	@Test
+	void anUnknownReviewModelProviderOrTemplateIsA400AtCreation() {
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(reviewFactory(),
+				"{\"self\":{\"enabled\":true,\"model\":\"gpt-nonesuch\"}}", null)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("review.self.model");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(reviewFactory(),
+				"{\"self\":{\"enabled\":true,\"provider\":\"nonesuch\"}}", null)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("review.self.provider");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(reviewFactory(),
+				"{\"self\":{\"enabled\":true,\"templateId\":\"not-a-uuid\"}}", null)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("review.self.templateId");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(reviewFactory(),
+				"{\"self\":{\"enabled\":true,\"permissionMode\":\"plan\",\"typo\":1}}", null)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("review.self.typo");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(reviewFactory(),
+				"{\"self\":{\"enabled\":true,\"permissionMode\":\"bypassPermissions\"}}", null)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("never runs with bypassPermissions");
+	}
+
+	@Test
+	void aBotProfileThatDoesNotExistIsRefused() {
+		SessionConfigFactory factory = reviewFactory();
+		var settings = org.mockito.Mockito.mock(de.pamir.agentic.ui.review.ReviewSettingsService.class);
+		org.mockito.Mockito.when(settings.profile("moss-review")).thenReturn(Optional.of(de.pamir.agentic.ui.review.BotProfile.mossReview()));
+		org.mockito.Mockito.when(settings.profile("ghost")).thenReturn(Optional.empty());
+		factory.setReviewSettings(settings);
+
+		assertThat(prepareDevWithReview(factory, "{\"bot\":{\"enabled\":true,\"profile\":\"moss-review\"}}", null).reviewConfig()).isNotNull();
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(factory,
+				"{\"bot\":{\"enabled\":true,\"profile\":\"ghost\"}}", null)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ghost");
+	}
+
+	@Test
+	void onlyADevelopmentSessionKeepsAReviewBlock() {
+		// a quick session / duplicate may carry the last session's block into another type: dropped, not a 400
+		SessionEntity review = prepareDevWithReview(reviewFactory(), "{\"self\":{\"enabled\":true}}", "review");
+		assertThat(review.reviewConfig()).isNull();
+	}
+
+	@Test
+	void aChildSessionAndAReviewerAreNeverOfferedTheReviewLoop() {
+		SessionConfigFactory factory = reviewFactory();
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude");
+		overrides.set("review", mapper.readTree("{\"self\":{\"enabled\":true}}"));
+		SessionService.CreateOptions base = new SessionService.CreateOptions("s", "branch", "main", System.getProperty("user.dir"), null, overrides, Map.of(), false);
+
+		SessionEntity plain = factory.prepare(UUID.randomUUID(), Path.of("/worktree"), base).entity();
+		assertThat(plain.reviewConfig()).isNotNull();
+		assertThat(plain.allowedTools()).contains("mcp__memory__request_review");
+
+		// an aggregate's child / a 7.4 child: its coordinator's review covers its code (decision 16); with only self-review configured
+		// there is nothing left for it, so no loop and no tool
+		SessionEntity child = factory.prepare(UUID.randomUUID(), Path.of("/worktree"), base.withParent(UUID.randomUUID())).entity();
+		assertThat(child.reviewConfig()).isNull();
+		assertThat(child.allowedTools()).doesNotContain("mcp__memory__request_review");
+
+		// ...but a child keeps the PR-bot / CI part (self-review forced off) and may call request_review to answer them
+		ObjectNode withBot = mapper.createObjectNode().put("provider", "claude");
+		withBot.set("review", mapper.readTree("{\"self\":{\"enabled\":true},\"bot\":{\"enabled\":true,\"profile\":\"p\"}}"));
+		SessionConfigFactory botFactory = reviewFactory();
+		var settings = org.mockito.Mockito.mock(de.pamir.agentic.ui.review.ReviewSettingsService.class);
+		org.mockito.Mockito.when(settings.profile("p")).thenReturn(Optional.of(de.pamir.agentic.ui.review.BotProfile.mossReview()));
+		botFactory.setReviewSettings(settings);
+		SessionEntity botChild = botFactory.prepare(UUID.randomUUID(), Path.of("/worktree"), new SessionService.CreateOptions("s", "branch", "main",
+				System.getProperty("user.dir"), null, withBot, Map.of(), false).withParent(UUID.randomUUID())).entity();
+		assertThat(botChild.reviewConfig().path("self").path("enabled").asBoolean(true)).isFalse();
+		assertThat(botChild.reviewConfig().path("bot").path("enabled").asBoolean()).isTrue();
+		assertThat(botChild.allowedTools()).contains("mcp__memory__request_review");
+		assertThat(botFactory.extraSystemPrompt(botChild)).contains("report_result", "request_review");
+
+		// a loop's reviewer gets submit_review and nothing of the loop config
+		SessionEntity reviewer = factory.prepare(UUID.randomUUID(), Path.of("/worktree"), base.withSessionType("review").withReviewOf(UUID.randomUUID(), "abc1234")).entity();
+		assertThat(reviewer.reviewConfig()).isNull();
+		assertThat(reviewer.allowedTools()).contains("mcp__memory__submit_review").doesNotContain("mcp__memory__request_review");
+		assertThat(reviewer.reflectionEnabled()).isFalse();
+		// unattended: it is told not to run what would stop at an approval prompt
+		assertThat(factory.extraSystemPrompt(reviewer)).contains("detached checkout", "denied automatically").doesNotContain("run builds or tests if useful");
+		// a snapshot-set reviewer has no git at all and is told so
+		SessionEntity snapshots = reviewer.toBuilder().repoPath(SessionEntity.SNAPSHOT_SET_REPO).build();
+		assertThat(factory.extraSystemPrompt(snapshots)).contains("INDEX.md", "git does not work here").doesNotContain("detached checkout");
+		// a reviewer is never offered the orchestration tools, though it inherits its subject's ecosystem (found live: a group reviewer's
+		// prompt listed spawn_child_session); the same session without review_of is
+		SessionEntity inEcosystem = snapshots.toBuilder().ecosystemPath("/eco").build();
+		assertThat(factory.extraSystemPrompt(inEcosystem)).doesNotContain("spawn_child_session");
+		assertThat(factory.extraSystemPrompt(reviewer.toBuilder().ecosystemPath("/eco").build())).doesNotContain("spawn_child_session");
+		assertThat(factory.extraSystemPrompt(inEcosystem.toBuilder().reviewOf(null).sessionType("development").build())).contains("spawn_child_session");
+	}
+
+	@Test
+	void anAggregateMayCarryAReviewBlockButIsNeverToldToCallRequestReview() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		overrides.set("review", mapper.readTree("{\"self\":{\"enabled\":true,\"maxRounds\":2},\"bot\":{\"enabled\":false}}"));
+		SessionEntity e = prepareAggregate(aggregateFactory(true, true), overrides).entity();
+
+		assertThat(e.reviewConfig().path("self").path("enabled").asBoolean()).isTrue();
+		assertThat(e.allowedTools()).doesNotContain("mcp__memory__request_review");
+		assertThat(aggregateFactory(true, true).extraSystemPrompt(e)).contains("TOGETHER", "message_child").doesNotContain("call `request_review`");
+	}
 }

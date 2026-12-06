@@ -132,4 +132,17 @@ class OrchestrationMcpToolsTest {
 		assertThat(reportEvent.payload().path("service").asText()).isEqualTo("bar");
 		assertThat(sidecars.sentTo(parent.id())).anyMatch(line -> line.contains("/ bar]") && line.contains("finished the bar work"));
 	}
+
+	@Test
+	void aReviewLoopReviewerCannotSpawnChildren() {
+		SessionRepository sessions = org.mockito.Mockito.mock(SessionRepository.class);
+		SessionEntity reviewer = SessionEntity.builder().id(UUID.randomUUID()).name("review: x").provider("claude").repoPath("(snapshots)")
+				.worktreePath("/scratch").state(SessionState.RUNNING).sessionType("review").reviewOf(UUID.randomUUID()).build();
+		org.mockito.Mockito.when(sessions.get(reviewer.id())).thenReturn(reviewer);
+		OrchestrationMcpTools tools = new OrchestrationMcpTools(fakeSettings("/eco"), sessions, null, null, null, null, new JsonMapper());
+
+		org.assertj.core.api.Assertions.assertThatThrownBy(() -> tools.spawnChildSession(reviewer.id().toString(), "/eco/svc", "feat/x", "do it", null))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("reviewer");
+		org.mockito.Mockito.verify(sessions, org.mockito.Mockito.never()).countChildren(org.mockito.ArgumentMatchers.any());
+	}
 }

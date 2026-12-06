@@ -31,6 +31,8 @@ export {
   // grid glyph: one would sit next to Expose (LayoutGrid) and read the same at 16px
   PanelLeft as SidebarToggle,
   RectangleHorizontal as FocusMode,
+  // the ticket board (phase 28 track T): a checklist, distinct from the single-ticket glyph in a session header
+  ListChecks as Tickets,
   BellDot as NeedsYou,
 
   // session widget header
@@ -97,4 +99,8 @@ export {
   Archive as HideFromDashboard,
   ArchiveRestore as HiddenSessions,
   Activity as LiveActivity,
+
+  // phase 28 — review loops: the chip / ⋯ menu entries, and "retry" on a stalled round
+  ScanSearch as ReviewLoop,
+  RotateCw as Retry,
 } from 'lucide-react';

@@ -211,7 +211,7 @@ class AggregatePrServiceTest {
 
 	@Test
 	void childWrittenMentionsAreDefangedBecauseThePrIsPostedAsTheUser() throws Exception {
-		assertThat(AggregatePrService.defang("ping @someone and @org/team, mail a@b.com, @@x")).isEqualTo("ping @\u200bsomeone and @\u200borg/team, mail a@b.com, @@x");
+		assertThat(AggregatePrService.defang("ping @someone and @org/team, mail a@b.com, @@x")).isEqualTo("ping @\u200bsomeone and @\u200borg/team, mail a@b.com, @@\u200bx"); // @@x too: defanging is never harmful
 		SessionEntity lib = child("lib", null, SessionState.IDLE);
 		done("lib", "lib", lib, "thanks @octocat");
 		aheadOfBase(lib, 1);
@@ -241,5 +241,57 @@ class AggregatePrServiceTest {
 		when(sessions.get(notAggregate.id())).thenReturn(notAggregate);
 		assertThatThrownBy(() -> service.openPrs(notAggregate.id(), "T")).isInstanceOf(IllegalStateException.class);
 		assertThatThrownBy(() -> service.openPrs(aggId, " ")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("title");
+	}
+
+	// ---- phase 28 track X
+
+	@Test
+	void everyPrItOpensStartsItsChildsPrBotLoopAndAFailureThereNeverFailsThePr() throws Exception {
+		ReviewLoopService loop = mock(ReviewLoopService.class);
+		service.setReview(loop);
+		SessionEntity lib = child("lib", null, SessionState.IDLE);
+		SessionEntity app = child("app", null, SessionState.IDLE);
+		done("lib", "lib", lib, "Adds the field");
+		done("app", "app", app, "Uses it");
+		aheadOfBase(lib, 1);
+		aheadOfBase(app, 1);
+		when(gitOps.createPullRequest(any(), anyString(), anyString(), anyString())).thenReturn("https://gh/o/x/pull/1");
+		when(gitOps.headSha(any())).thenReturn("abc");
+		org.mockito.Mockito.doThrow(new IllegalStateException("no bot configured")).when(loop).startStageB(app.id());
+
+		List<AggregatePrService.PrResult> results = service.openPrs(aggId, "Add currency");
+
+		verify(loop).startStageB(lib.id());
+		verify(loop).startStageB(app.id());
+		assertThat(results).extracting(AggregatePrService.PrResult::status).containsOnly("opened");
+	}
+
+	@Test
+	void anAlreadyOpenPrDoesNotStartAnotherLoop() throws Exception {
+		ReviewLoopService loop = mock(ReviewLoopService.class);
+		service.setReview(loop);
+		SessionEntity lib = child("lib", "https://gh/o/lib/pull/1", SessionState.IDLE);
+		done("lib", "lib", lib, "Adds the field");
+		when(gitOps.headSha(any())).thenReturn("abc");
+		service.openPrs(aggId, "t");
+		verify(loop, never()).startStageB(any());
+	}
+
+	@Test
+	void theOutstandingFindingsOfACappedReviewAreListedPerServiceWithTheCrossServiceOnesInEveryPr() throws Exception {
+		SessionEntity lib = child("lib", null, SessionState.IDLE);
+		SessionEntity app = child("app", null, SessionState.IDLE);
+		AggregateTask libTask = done("lib", "lib", lib, "Adds the field");
+		AggregateTask appTask = done("app", "app", app, "Uses it");
+		var outstanding = mapper.readTree("[{\"id\":\"R2-1\",\"service\":\"lib\",\"severity\":\"major\",\"path\":\"A.java\",\"line\":4,\"body\":\"hi @octocat\"},"
+				+ "{\"id\":\"R2-2\",\"service\":\"cross-service\",\"severity\":\"blocker\",\"body\":\"cents vs euros\"},"
+				+ "{\"id\":\"R2-3\",\"service\":\"app\",\"severity\":\"minor\",\"body\":\"app only\"}]");
+
+		String libBody = AggregatePrService.body(aggregate, libTask, null, null, outstanding);
+		String appBody = AggregatePrService.body(aggregate, appTask, null, null, outstanding);
+
+		assertThat(libBody).contains("Cross-service review — not re-reviewed", "R2-1", "`A.java:4`", "R2-2", "cents vs euros").doesNotContain("R2-3", "@octocat");
+		assertThat(appBody).contains("R2-2", "R2-3").doesNotContain("R2-1");
+		assertThat(AggregatePrService.body(aggregate, libTask, null, null, null)).doesNotContain("not re-reviewed");
 	}
 }

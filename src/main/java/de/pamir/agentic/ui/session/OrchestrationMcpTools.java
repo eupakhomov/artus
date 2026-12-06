@@ -116,6 +116,9 @@ public class OrchestrationMcpTools {
 		if (parent.parentSessionId() != null) {
 			throw new IllegalStateException("child sessions cannot spawn their own children (depth 1 only)");
 		}
+		if (parent.reviewOf() != null) {
+			throw new IllegalStateException("a review-loop reviewer only reads and reports with submit_review — it cannot spawn sessions");
+		}
 		int maxChildren = limits == null ? OrchestrationSettingsService.DEFAULT_MAX_CHILDREN : limits.maxChildren();
 		if (sessions.countChildren(parent.id()) >= maxChildren) {
 			throw new IllegalStateException(
@@ -150,6 +153,11 @@ public class OrchestrationMcpTools {
 			overrides.put("ecosystemPath", parent.ecosystemPath());
 		}
 		overrides.put("kickoffPrompt", childPrompt);
+		// phase 28 track X4: the parent's group review covers the child's code; the child only answers its own PR's bot / CI findings
+		ObjectNode childReview = de.pamir.agentic.ui.review.ReviewConfig.childLoopBlock(parent.reviewConfig(), false);
+		if (childReview != null) {
+			overrides.set("review", childReview);
+		}
 		String childName = service.getFileName() + ": " + branch;
 		SessionEntity child = sessionService.create(new SessionService.CreateOptions(childName, branch, baseBranch,
 				repoRoot.toString(), null, overrides, null, false).withParent(parent.id()).withServicePath(servicePath));

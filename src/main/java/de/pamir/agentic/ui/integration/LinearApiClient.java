@@ -31,9 +31,10 @@ public class LinearApiClient {
 	private static final Duration TIMEOUT = Duration.ofSeconds(10);
 	private static final Pattern IDENTIFIER = Pattern.compile("([A-Za-z][A-Za-z0-9]*-\\d+)");
 
-	private static final String LIST_QUERY = "query { viewer { assignedIssues(first: 20, orderBy: updatedAt, "
+	private static final String LIST_QUERY = "query { viewer { assignedIssues(first: 100, orderBy: updatedAt, "
 			+ "filter: { state: { type: { nin: [\"completed\", \"canceled\"] } } }) "
-			+ "{ nodes { identifier title state { name type } } } } }";
+			+ "{ nodes { identifier title url priority priorityLabel updatedAt state { name type } team { key name } "
+			+ "project { name } labels { nodes { name } } } } } }";
 	private static final String ISSUE_QUERY = "query($id: String!) { issue(id: $id) { identifier title description "
 			+ "state { name } labels { nodes { name } } "
 			+ "comments(first: 100) { nodes { body createdAt user { name } } } } }";
@@ -61,7 +62,13 @@ public class LinearApiClient {
 		}
 	}
 
-	public record Summary(String identifier, String title, String state) {
+	/** {@code priority}: Linear's label ("Urgent", "High"…, "No priority" = null); everything after {@code state} is board-only detail. */
+	public record Summary(String identifier, String title, String state, String url, String priority, String team, String project,
+						  List<String> labels, String updatedAt) {
+
+		public Summary(String identifier, String title, String state) {
+			this(identifier, title, state, null, null, null, null, List.of(), null);
+		}
 	}
 
 	public record Comment(String author, String createdAt, String body) {
@@ -130,9 +137,18 @@ public class LinearApiClient {
 			if (id.isBlank() || title.isBlank()) {
 				continue;
 			}
-			out.add(new Summary(id, title, n.path("state").path("name").asText("").strip()));
+			List<String> labels = new ArrayList<>();
+			n.path("labels").path("nodes").forEach(l -> labels.add(l.path("name").asText()));
+			String priority = n.path("priority").asInt(0) == 0 ? null : n.path("priorityLabel").asText(null);
+			out.add(new Summary(id, title, n.path("state").path("name").asText("").strip(), blankToNull(n.path("url").asText(null)), priority,
+					blankToNull(n.path("team").path("key").asText(null)), blankToNull(n.path("project").path("name").asText(null)), labels,
+					blankToNull(n.path("updatedAt").asText(null))));
 		}
 		return out;
+	}
+
+	private static String blankToNull(String s) {
+		return s == null || s.isBlank() ? null : s.strip();
 	}
 
 	/** @param ref a short identifier (ENG-123) or a Linear issue URL */

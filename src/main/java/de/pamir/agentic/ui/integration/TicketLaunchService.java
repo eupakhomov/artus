@@ -1,0 +1,311 @@
+package de.pamir.agentic.ui.integration;
+
+import de.pamir.agentic.ui.config.SettingsRepository;
+import de.pamir.agentic.ui.config.SettingsService;
+import de.pamir.agentic.ui.git.GitWorktreeService;
+import de.pamir.agentic.ui.integration.TicketLaunchRepository.Launch;
+import de.pamir.agentic.ui.session.SessionEntity;
+import de.pamir.agentic.ui.session.SessionLimitException;
+import de.pamir.agentic.ui.session.SessionService;
+import de.pamir.agentic.ui.session.SystemTurnLane;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Phase 28 track T: the ticket board's launch queue. {@code POST /api/tickets/launch} stores rows; this service works them off one at a time —
+ * import the ticket (branch + prompt, on the BACKGROUND system lane so the quick dialogs stay free), then create the session — while there is
+ * room under {@code ARTUS_MAX_SESSIONS}; at the cap the rest wait. One service → a development session (Track R loop from the shared config's
+ * {@code review} block); several, or none ("let the aggregate decide") → an aggregate session (Track X). Rows are in the DB, so a restart resumes.
+ */
+@Service
+public class TicketLaunchService {
+
+	private static final Logger log = LoggerFactory.getLogger(TicketLaunchService.class);
+	static final String TEAM_SERVICES_KEY = "ticket.team-services";
+	static final String WAITING_FOR_SLOT = "waiting for a free session slot";
+	private static final List<String> CHILD_KEYS = List.of("provider", "model", "effort", "permissionMode", "tools");
+
+	public record Item(String ticketRef, String title, String team, List<String> servicePaths, String baseBranch, String branch, String prompt, String model) {
+	}
+
+	private final TicketLaunchRepository launches;
+	private final TicketImportService imports;
+	private final SessionService sessionService;
+	private final GitWorktreeService worktrees;
+	private final SettingsService settings;
+	private final SettingsRepository settingsStore;
+	private final ObjectMapper mapper;
+	private final AtomicBoolean running = new AtomicBoolean();
+	private volatile boolean recovered;
+
+	public TicketLaunchService(TicketLaunchRepository launches, TicketImportService imports, SessionService sessionService, GitWorktreeService worktrees,
+							   SettingsService settings, SettingsRepository settingsStore, ObjectMapper mapper) {
+		this.launches = launches;
+		this.imports = imports;
+		this.sessionService = sessionService;
+		this.worktrees = worktrees;
+		this.settings = settings;
+		this.settingsStore = settingsStore;
+		this.mapper = mapper;
+	}
+
+	// ------------------------------------------------------------------ requests
+
+	public List<Launch> enqueue(List<Item> items, JsonNode overrides, UUID templateId) {
+		if (items == null || items.isEmpty()) {
+			throw new IllegalArgumentException("nothing to launch");
+		}
+		// a ticket whose launch is still in flight is not queued twice (a double click, two tabs): its existing launch is returned
+		Map<String, Launch> inFlight = new LinkedHashMap<>();
+		for (Launch l : launches.pending()) {
+			if (!TicketLaunchRepository.FAILED.equals(l.state())) {
+				inFlight.putIfAbsent(l.ticketRef(), l);
+			}
+		}
+		List<Launch> out = new ArrayList<>();
+		for (Item item : items) {
+			if (item.ticketRef() == null || item.ticketRef().isBlank()) {
+				throw new IllegalArgumentException("every item needs a ticketRef");
+			}
+			String ref = item.ticketRef().strip().toUpperCase(java.util.Locale.ROOT);
+			if (inFlight.containsKey(ref)) {
+				out.add(inFlight.get(ref));
+				continue;
+			}
+			out.add(launches.insert(ref, item.title(), item.team(),
+					item.servicePaths() == null ? List.of() : item.servicePaths(), blank(item.baseBranch()), blank(item.branch()), blank(item.prompt()),
+					blank(item.model()), overrides, templateId));
+		}
+		kick();
+		return out;
+	}
+
+	public Launch retry(UUID id) {
+		if (!launches.transition(id, TicketLaunchRepository.FAILED, TicketLaunchRepository.QUEUED, null, null)) {
+			throw new IllegalStateException("only a failed launch can be retried");
+		}
+		kick();
+		return launches.get(id);
+	}
+
+	public void dismiss(UUID id) {
+		Launch l = launches.get(id);
+		if (TicketLaunchRepository.IMPORTING.equals(l.state()) || TicketLaunchRepository.STARTING.equals(l.state())) {
+			throw new IllegalStateException("the launch is running right now");
+		}
+		launches.delete(id);
+	}
+
+	public List<Launch> pending() {
+		return launches.pending();
+	}
+
+	public Map<String, List<String>> teamServices() {
+		Map<String, List<String>> out = new LinkedHashMap<>();
+		settingsStore.get(TEAM_SERVICES_KEY).filter(s -> !s.isBlank()).ifPresent(s -> {
+			try {
+				mapper.readTree(s).properties().forEach(e -> {
+					List<String> paths = new ArrayList<>();
+					e.getValue().forEach(p -> paths.add(p.asText()));
+					out.put(e.getKey(), paths);
+				});
+			} catch (RuntimeException e) {
+				log.warn("ignoring an unreadable {} setting", TEAM_SERVICES_KEY);
+			}
+		});
+		return out;
+	}
+
+	// ------------------------------------------------------------------ the queue
+
+	/** Starts a pass right away on its own virtual thread (the periodic tick is the safety net). */
+	public void kick() {
+		Thread.ofVirtual().name("ticket-launch").start(this::tick);
+	}
+
+	@Scheduled(fixedDelay = 30_000, initialDelay = 20_000)
+	public void tick() {
+		if (!running.compareAndSet(false, true)) {
+			return;
+		}
+		try {
+			recoverOnce();
+			for (Launch next : launches.inState(TicketLaunchRepository.QUEUED)) {
+				if (!process(next)) {
+					break; // no free slot: the rest wait their turn
+				}
+			}
+		} catch (RuntimeException e) {
+			log.warn("ticket launch pass failed: {}", e.getMessage());
+		} finally {
+			running.set(false);
+		}
+	}
+
+	/** After a restart nothing is in flight: an import is simply redone, a half-started session is not guessed at (Retry). */
+	private void recoverOnce() {
+		if (recovered) {
+			return;
+		}
+		recovered = true;
+		for (Launch l : launches.inState(TicketLaunchRepository.IMPORTING)) {
+			launches.transition(l.id(), TicketLaunchRepository.IMPORTING, TicketLaunchRepository.QUEUED, null, null);
+		}
+		for (Launch l : launches.inState(TicketLaunchRepository.STARTING)) {
+			launches.transition(l.id(), TicketLaunchRepository.STARTING, TicketLaunchRepository.FAILED, null,
+					"interrupted by a restart while the session was being created — check the dashboard, then Retry or Dismiss");
+		}
+	}
+
+	/** @return false when the pass should stop (no free session slot) */
+	boolean process(Launch launch) {
+		if (sessionService.atSessionLimit()) {
+			launches.setNote(launch.id(), WAITING_FOR_SLOT);
+			return false;
+		}
+		if (!launches.transition(launch.id(), TicketLaunchRepository.QUEUED, TicketLaunchRepository.IMPORTING, null, null)) {
+			return true; // somebody else moved it
+		}
+		Launch current = launch;
+		try {
+			if (blank(launch.branch()) == null || blank(launch.prompt()) == null) {
+				TicketImportService.TicketImportResult imported = imports.importTicket(launch.ticketRef(), SystemTurnLane.BACKGROUND);
+				String model = blank(launch.model()) != null ? launch.model() : imported.recommendedModel();
+				launches.fill(launch.id(), blank(launch.branch()) != null ? launch.branch() : imported.branchName(),
+						blank(launch.prompt()) != null ? launch.prompt() : imported.prompt(), model);
+				current = launches.get(launch.id());
+			}
+			launches.transition(launch.id(), TicketLaunchRepository.IMPORTING, TicketLaunchRepository.STARTING, null, null);
+			SessionEntity session = create(current);
+			launches.started(launch.id(), session.id());
+			rememberServices(current);
+			log.info("ticket {} launched as session {}", launch.ticketRef(), session.id());
+		} catch (RuntimeException e) {
+			String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+			String from = launches.find(launch.id()).map(Launch::state).orElse(TicketLaunchRepository.IMPORTING);
+			if (e instanceof SessionLimitException) { // lost the race for the last slot: wait, do not fail
+				launches.transition(launch.id(), from, TicketLaunchRepository.QUEUED, WAITING_FOR_SLOT, null);
+				return false;
+			}
+			log.warn("ticket {}: launch failed: {}", launch.ticketRef(), message);
+			launches.transition(launch.id(), from, TicketLaunchRepository.FAILED, null, message);
+		}
+		return true;
+	}
+
+	// ------------------------------------------------------------------ creating the session
+
+	SessionEntity create(Launch l) {
+		ObjectNode overrides = l.overrides() instanceof ObjectNode o ? o.deepCopy() : mapper.createObjectNode();
+		overrides.put("ticketRef", l.ticketRef());
+		if (blank(l.model()) != null && blank(overrides.path("model").asText(null)) == null) {
+			overrides.put("model", l.model());
+		}
+		if (l.servicePaths().size() == 1) {
+			return createDevelopment(l, overrides);
+		}
+		return createAggregate(l, overrides);
+	}
+
+	private SessionEntity createDevelopment(Launch l, ObjectNode overrides) {
+		Path service = Path.of(l.servicePaths().get(0)).toAbsolutePath().normalize();
+		Path repo = worktrees.repoRootOf(service).orElseThrow(() -> new IllegalArgumentException("not a git service: " + service));
+		String base = blank(l.baseBranch()) != null ? l.baseBranch() : worktrees.defaultBranch(repo);
+		overrides.put("kickoffPrompt", l.prompt());
+		return sessionService.create(new SessionService.CreateOptions(l.ticketRef(), l.branch(), base, repo.toString(), l.templateId(), overrides, null, false)
+				.withServicePath(service.toString()));
+	}
+
+	/**
+	 * Several services (or "let the aggregate decide"): an aggregate on Claude plans one child per service. The shared config becomes the
+	 * children's (a Codex last-session config keeps its provider/model for them); the aggregate itself runs on Claude's default model.
+	 */
+	private SessionEntity createAggregate(Launch l, ObjectNode overrides) {
+		ObjectNode childConfig = mapper.createObjectNode();
+		for (String key : CHILD_KEYS) {
+			if (overrides.hasNonNull(key)) {
+				childConfig.set(key, overrides.get(key));
+			}
+		}
+		if (l.templateId() != null) {
+			childConfig.put("templateId", l.templateId().toString());
+		}
+		String provider = overrides.path("provider").asText("claude");
+		if (!"claude".equals(provider)) {
+			// the aggregate itself must be Claude; the other provider's model and effort scale stay with the children (childConfig)
+			overrides.put("provider", "claude");
+			overrides.remove(List.of("model", "effort"));
+		}
+		if ("bypassPermissions".equals(overrides.path("permissionMode").asText())) {
+			overrides.put("permissionMode", "default"); // an aggregate cannot bypass permissions; its children keep the choice
+		}
+		overrides.set("childConfig", childConfig);
+		if (blank(overrides.path("ecosystemPath").asText(null)) == null) {
+			String ecosystem = blank(settings.current().ecosystemRoot()) != null ? settings.current().ecosystemRoot() : commonParent(l.servicePaths());
+			if (ecosystem != null) {
+				overrides.put("ecosystemPath", ecosystem);
+			}
+		}
+		StringBuilder prompt = new StringBuilder(l.prompt());
+		if (l.servicePaths().isEmpty()) {
+			prompt.append("\n\nWhich services this ticket touches is for you to decide: use list_services, then plan the work with plan_children.");
+		} else {
+			prompt.append("\n\nThe services involved: ").append(String.join(", ", l.servicePaths())).append(". Plan one task per service with plan_children.");
+		}
+		prompt.append(" Use the branch name `").append(l.branch()).append("` for every child.");
+		overrides.put("kickoffPrompt", prompt.toString());
+		overrides.remove("tools");
+		return sessionService.create(new SessionService.CreateOptions(l.ticketRef(), "(aggregate)", "(aggregate)", null, null, overrides, null, false)
+				.withSessionType("aggregate"));
+	}
+
+	/** With no ecosystem root configured, the folder that holds every chosen service is the natural one; null when there are none to go by. */
+	static String commonParent(List<String> servicePaths) {
+		Path common = null;
+		for (String p : servicePaths) {
+			Path parent = Path.of(p).toAbsolutePath().normalize().getParent();
+			while (common != null && parent != null && !parent.startsWith(common)) {
+				common = common.getParent();
+			}
+			common = common == null ? parent : common;
+		}
+		return common == null ? null : common.toString();
+	}
+
+	/** The team's last-used services seed the next launch for the same team (the picker pre-ticks them). */
+	private void rememberServices(Launch l) {
+		if (blank(l.team()) == null || l.servicePaths().isEmpty()) {
+			return;
+		}
+		try {
+			ObjectNode all = mapper.createObjectNode();
+			teamServices().forEach((team, paths) -> {
+				ArrayNode a = all.putArray(team);
+				paths.forEach(a::add);
+			});
+			ArrayNode mine = all.putArray(l.team());
+			l.servicePaths().forEach(mine::add);
+			settingsStore.set(TEAM_SERVICES_KEY, all.toString());
+		} catch (RuntimeException e) {
+			log.warn("could not remember the services for team {}: {}", l.team(), e.getMessage());
+		}
+	}
+
+	private static String blank(String s) {
+		return s == null || s.isBlank() ? null : s.strip();
+	}
+}

@@ -68,7 +68,9 @@ public class SlackSessionMirror {
 	private static final Set<String> HANDLED = Set.of(
 			"state_changed", "user_message", "assistant_message", "permission_request", "permission_response",
 			"turn_complete", "error", "budget_exhausted", "pr_status_changed", "session_renamed", "slack_input", "interrupt",
-			"aggregate_task_changed", "aggregate_summary");
+			"aggregate_task_changed", "aggregate_summary",
+			// phase 28: one line per review round, the PR the loop opened, what waits for the user
+			"review_completed", "review_held", "review_pr_opened", "ci_failure_delivered", "review_attention");
 
 	record ThreadRef(String channel, String ts) {
 	}
@@ -175,6 +177,7 @@ public class SlackSessionMirror {
 				case "pr_status_changed" -> onPrStatus(st, p);
 				case "aggregate_task_changed" -> onAggregateTask(st, p);
 				case "aggregate_summary" -> onAggregateSummary(st, p);
+				case "review_completed", "review_held", "review_pr_opened", "ci_failure_delivered", "review_attention" -> onReview(st, event.type(), p);
 				case "session_renamed" -> scheduleParentUpdate(rootOf(st));
 				case "slack_input" -> onSlackInput(st, p);
 				case "interrupt" -> st.interruptRequested = true;
@@ -434,6 +437,43 @@ public class SlackSessionMirror {
 		if (!summary.isBlank()) {
 			notice(st, "cross-service summary", ":clipboard: *Cross-service summary*\n" + summary);
 		}
+	}
+
+	/**
+	 * Phase 28 (docs/plan/phase-28 proposal 21): one short line per review round — verdict and finding count, never the findings
+	 * themselves (they are agent/bot-written text; the dashboard shows them). A held round and a blocked reviewer say where to go.
+	 * Releasing a held round stays dashboard-only. Only the developer's thread gets these: a loop's reviewer is never mirrored.
+	 */
+	private void onReview(State st, String type, JsonNode p) {
+		switch (type) {
+			case "review_completed" -> {
+				int findings = p.path("findings").size();
+				String stage = p.path("stage").asText();
+				if ("A".equals(stage) || "I".equals(stage) || stage.startsWith("K:")) {
+					String verdict = p.path("verdict").asText("").replace('_', ' ');
+					String what = "A".equals(stage) ? "Self-review" : "I".equals(stage) ? "Integration review"
+							: "Contract review (" + SlackBlocks.esc(stage.substring(2)) + ")";
+					notice(st, "review round", ":mag: *" + what + " round " + p.path("round").asInt() + "*: " + SlackBlocks.esc(verdict) + ", "
+							+ findings + " finding" + (findings == 1 ? "" : "s"));
+				} else {
+					notice(st, "bot review", ":robot_face: *PR bot review received*: " + (findings == 0 ? "nothing to fix"
+							: findings + " comment" + (findings == 1 ? "" : "s") + " sent to the agent"));
+				}
+			}
+			case "review_held" -> notice(st, "review held", ":pause_button: *Review round " + p.path("round").asInt()
+					+ " is held* \u2014 trim it and send it to the agent from the dashboard.");
+			case "review_pr_opened" -> {
+				String url = p.path("url").asText("");
+				if (p.path("opened").asBoolean(false) && !url.isBlank()) {
+					notice(st, "PR opened", ":twisted_rightwards_arrows: *Pull request opened by the review loop*: <" + url + "|" + SlackBlocks.esc(url) + ">");
+				}
+			}
+			case "ci_failure_delivered" -> notice(st, "CI failing", ":x: *CI is failing* \u2014 the failed checks were sent to the agent to fix.");
+			case "review_attention" -> notice(st, "reviewer needs you", ":warning: *The reviewer is waiting for an approval* ("
+					+ SlackBlocks.esc(p.path("state").asText("")) + ") \u2014 the review will not finish until someone answers in the dashboard.");
+			default -> { }
+		}
+		scheduleParentUpdate(rootOf(st));
 	}
 
 	private void onPrStatus(State st, JsonNode p) {

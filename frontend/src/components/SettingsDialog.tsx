@@ -6,6 +6,7 @@ import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
 import ToolCatalogSettings from './ToolCatalogSettings';
 import DockerSettingsPanel from './DockerSettingsPanel';
 import OrchestrationSettingsPanel from './OrchestrationSettingsPanel';
+import ReviewSettingsPanel from './ReviewSettingsPanel';
 
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [theme, setThemeState] = useState<Theme>(getTheme());
@@ -608,6 +609,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
             <ToolCatalogSettings />
 
             <DockerSettingsPanel />
+            <ReviewSettingsPanel />
 
             <OrchestrationSettingsPanel />
 
