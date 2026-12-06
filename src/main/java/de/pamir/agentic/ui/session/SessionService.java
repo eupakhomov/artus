@@ -899,6 +899,11 @@ public class SessionService {
 
 	/** Package-private: also called by {@link SystemSessionService#createSystemSession}. */
 	void spawn(SessionEntity session, boolean resume) {
+		if (resume) {
+			// wake / resume reuse the file written at creation, whose bearer token is stale after any backend restart
+			// (it rotates unless ARTUS_TOKEN is pinned): without this the session's memory/review/orchestration tools 401
+			writeMcpConfig(session);
+		}
 		String extraSystemPrompt = configFactory.extraSystemPrompt(session);
 		sidecars.spawn(session, mcpConfigPath(session.id()), resume, extraSystemPrompt,
 				event -> onSidecarEvent(session.id(), event),
