@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -188,6 +189,13 @@ public final class ToolCatalog {
 	 */
 	public static Resolution resolve(List<String> selected, List<ToolEntry> catalog, boolean pluginDirsSupported,
 									 boolean allowedToolsSupported, Function<String, String> env, ObjectMapper mapper) {
+		return resolve(selected, catalog, pluginDirsSupported, allowedToolsSupported, env, mapper, UnaryOperator.identity());
+	}
+
+	/** As above; {@code pluginPath} maps a stored plugin path to where the plugin lives now ({@link PluginPaths#current}). */
+	public static Resolution resolve(List<String> selected, List<ToolEntry> catalog, boolean pluginDirsSupported,
+									 boolean allowedToolsSupported, Function<String, String> env, ObjectMapper mapper,
+									 UnaryOperator<String> pluginPath) {
 		Map<String, ToolEntry> byName = new LinkedHashMap<>();
 		catalog.forEach(e -> byName.put(e.name(), e));
 		ObjectNode servers = mapper.createObjectNode();
@@ -199,12 +207,13 @@ public final class ToolCatalog {
 				throw new IllegalArgumentException("unknown tool '" + name + "' (not in the tool catalog — Settings → Tools)");
 			}
 			if (e.isPlugin()) {
-				Path dir = Path.of(e.path());
+				String current = pluginPath.apply(e.path());
+				Path dir = Path.of(current);
 				if (!Files.isDirectory(dir)) {
 					throw new IllegalArgumentException("tool '" + name + "': plugin directory not found: " + e.path());
 				}
 				if (pluginDirsSupported) {
-					pluginDirs.add(e.path());
+					pluginDirs.add(current);
 					continue;
 				}
 				for (var s : pluginServers(dir, mapper).properties()) {

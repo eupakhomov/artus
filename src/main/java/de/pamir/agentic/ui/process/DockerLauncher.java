@@ -19,6 +19,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import de.pamir.agentic.ui.tools.PluginPaths;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -40,6 +41,8 @@ import java.util.function.Supplier;
  */
 @Component
 public class DockerLauncher {
+
+	private static final Path USER_HOME = Path.of(System.getProperty("user.home"));
 
 	private static final Logger log = LoggerFactory.getLogger(DockerLauncher.class);
 
@@ -139,7 +142,7 @@ public class DockerLauncher {
 		}
 		addIfPresent(readOnly, s.ecosystemPath());
 		s.contextDirs().forEach(dir -> addIfPresent(readOnly, dir));
-		s.pluginDirs().forEach(dir -> addIfPresent(readOnly, dir));
+		s.pluginDirs().forEach(dir -> addIfPresent(readOnly, PluginPaths.current(dir, USER_HOME)));
 
 		// an aggregate has no checkout: just its scratch dir (rw) and the ecosystem (ro, mounted above) — no git plumbing;
 		// a system session (decision 14) has only its scratch dir

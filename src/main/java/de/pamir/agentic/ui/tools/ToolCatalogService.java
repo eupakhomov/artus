@@ -98,7 +98,8 @@ public class ToolCatalogService {
 	}
 
 	public ToolCatalog.Resolution resolve(List<String> selected, boolean pluginDirsSupported, boolean allowedToolsSupported) {
-		return ToolCatalog.resolve(selected, entries(), pluginDirsSupported, allowedToolsSupported, env, mapper);
+		return ToolCatalog.resolve(selected, entries(), pluginDirsSupported, allowedToolsSupported, env, mapper,
+				stored -> PluginPaths.current(stored, home));
 	}
 
 	/** Starts one catalog server and lists its tools; a plugin tests each of its servers. */
@@ -110,7 +111,7 @@ public class ToolCatalogService {
 		if (e.isPlugin()) {
 			ObjectNode servers;
 			try {
-				servers = ToolCatalog.pluginServers(Path.of(e.path()), mapper);
+				servers = ToolCatalog.pluginServers(Path.of(PluginPaths.current(e.path(), home)), mapper);
 			} catch (IllegalArgumentException ex) {
 				out.put(e.name(), new McpProbe.Result(false, List.of(), ex.getMessage()));
 				return out;
@@ -122,7 +123,7 @@ public class ToolCatalogService {
 				return out;
 			}
 			for (var s : servers.properties()) {
-				out.put(s.getKey(), probeExpanded(probe, s.getValue(), Path.of(e.path())));
+				out.put(s.getKey(), probeExpanded(probe, s.getValue(), Path.of(PluginPaths.current(e.path(), home))));
 			}
 			return out;
 		}

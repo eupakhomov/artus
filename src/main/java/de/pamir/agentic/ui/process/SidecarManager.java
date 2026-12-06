@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import de.pamir.agentic.ui.tools.PluginPaths;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,6 +32,8 @@ import java.util.stream.Stream;
 /** Spawns and tracks one sidecar per session, building CLI args from the session row. */
 @Component
 public class SidecarManager {
+
+	private static final Path USER_HOME = Path.of(System.getProperty("user.home"));
 
 	private static final Logger log = LoggerFactory.getLogger(SidecarManager.class);
 
@@ -286,7 +289,7 @@ public class SidecarManager {
 		}
 		if (caps.supports("pluginDirs")) {
 			for (String dir : s.pluginDirs()) {
-				args.addAll(List.of("--plugin-dir", dir));
+				args.addAll(List.of("--plugin-dir", PluginPaths.current(dir, USER_HOME)));
 			}
 		}
 		if (mcpConfigFile != null && Files.exists(mcpConfigFile)) {
