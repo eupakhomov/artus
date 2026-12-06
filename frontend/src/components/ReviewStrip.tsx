@@ -74,6 +74,7 @@ export default function ReviewStrip({ sessionId, summary, onOpenFile, onClose }:
         </span>
       </div>
       {error && <div className="error-text">{error}</div>}
+      {loop?.waitingOn && <div className="rv-hint" title="what the review loop is waiting for">waiting on — {loop.waitingOn}</div>}
       {!loop && !error && <div className="rv-empty">loading…</div>}
       {loop && loop.rounds.length === 0 && <div className="rv-empty">no round yet — the agent asks for one with request_review (or use ⋯ → Request review now)</div>}
       {held && held.heldFindings && (

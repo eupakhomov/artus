@@ -334,7 +334,7 @@ approval round-trip. Full mapping tables and rationale:
   (`stage` `A` = the reviewer session — `verdict` `approve|changes_requested`; `B` = the PR bot, no verdict, `source: bot|ci`; a CI-only round
   is stored as stage `C` and announced by `ci_failure_delivered`), `review_held {stage, round}` / `review_released {stage, round, delivered}`
   (`review.pauseBeforeFix`), `review_pr_opened {url, opened}` (`opened:false` = an existing PR was adopted; `state` = `MERGED|CLOSED` when the
-  loop ended because of it), `bot_review_triggered {comment?}`, `ci_failure_delivered {round, sha}` and `review_attention {reviewerId,
+  loop ended because of it), `bot_review_triggered {comment?}`, `ci_failure_delivered {round, sha}`, `ci_report_only {checks, sha}` (only vulnerability/compliance gates are red: reported to the agent, loop done) and `review_attention {reviewerId,
   reviewerName, state}` (the reviewer is `WAITING_INPUT`/`CRASHED`). Review rounds are `review_round` rows (V28), read through
   `GET /api/sessions/{id}/review` → `{state, config, rounds[{stage, round, state, sha, verdict, summary, answer, reviewerId, findings, heldFindings}]}`.
   Finding ids: `R<round>-<n>` (reviewer), `gh-<comment id>` / `review-<id>` / `comment-<id>` / `summary-<comment id>-<n>` (bot), `ci-<n>` (CI).

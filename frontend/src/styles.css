@@ -746,6 +746,7 @@ span.rv-loc { color: var(--muted); cursor: default; }
 .tb-sessions { min-width: 260px; }
 .tb-session { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 3px; }
 .tb-review-note { flex-basis: 100%; color: var(--amber); font-size: calc(12px * var(--font-scale)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+.tb-review-note.info { color: var(--muted); }
 .tb-session.closed { opacity: .6; }
 .tb-session button.link { background: none; border: none; padding: 0; color: var(--text); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
 .tb-session button.link:disabled { cursor: default; color: var(--muted); }

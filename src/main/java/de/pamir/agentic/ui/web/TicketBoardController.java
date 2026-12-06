@@ -19,7 +19,9 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 
+import de.pamir.agentic.ui.review.ReviewConfig;
 import de.pamir.agentic.ui.review.ReviewRoundRepository;
+import de.pamir.agentic.ui.review.ReviewWait;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -79,12 +81,19 @@ public class TicketBoardController {
 				journal.costToDate(s.id()), s.closedAt(), s.hidden(), reviewNote(s));
 	}
 
-	/** A loop that waits for the user because a round failed says why (e.g. the reviewer's provider hit a spend cap). */
+	/**
+	 * One line on the board under the review chip: why the loop waits for the user when a round failed, or what a loop in
+	 * bot_waiting is waiting on ("bot: done (found nothing) · CI: running").
+	 */
 	private String reviewNote(SessionEntity s) {
-		if (!"awaiting_user".equals(s.reviewState())) {
-			return null;
+		if ("awaiting_user".equals(s.reviewState())) {
+			return rounds.latestAny(s.id()).filter(r -> ReviewRoundRepository.FAILED.equals(r.state())).map(r -> r.summary()).orElse(null);
 		}
-		return rounds.latestAny(s.id()).filter(r -> ReviewRoundRepository.FAILED.equals(r.state())).map(r -> r.summary()).orElse(null);
+		if ("bot_waiting".equals(s.reviewState()) && s.reviewConfig() != null) {
+			return ReviewWait.describe(rounds.listStage(s.id(), ReviewRoundRepository.STAGE_BOT), ReviewConfig.botEnabled(s.reviewConfig()),
+					ReviewConfig.ciFix(s.reviewConfig()), s.prCheckStatus());
+		}
+		return null;
 	}
 
 	@PostMapping("/launch")

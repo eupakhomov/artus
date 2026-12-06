@@ -248,6 +248,9 @@ public class SessionService {
 		SessionConfigFactory.Prepared prepared = configFactory.prepare(id, worktree, options);
 		SessionEntity entity = prepared.entity();
 		enforceSessionLimitAndInsert(entity);
+		if (startsHidden(entity)) {
+			setHidden(id, true); // journaled, so open tabs drop the window; the sidebar's "Hidden" section still lists it
+		}
 		record(id, "state_changed", mapper.createObjectNode().put("state", "CREATING"));
 		for (String warning : prepared.warnings()) {
 			record(id, "warning", mapper.createObjectNode().put("message", warning));
@@ -1119,6 +1122,15 @@ public class SessionService {
 		} else if (state != SessionState.RUNNING) {
 			childAttentionNoted.remove(id); // RUNNING keeps it: several prompts in one turn are one stall
 		}
+	}
+
+	/**
+	 * A review-loop reviewer works on its own and reports through a tool: with several tickets in flight its window is noise, so
+	 * it starts hidden (reachable from the sidebar's "Hidden" section). It comes back by itself when it needs the user — a crash,
+	 * or an approval prompt ({@link #transition}) — and the developer shows "reviewer needs you".
+	 */
+	static boolean startsHidden(SessionEntity entity) {
+		return entity.reviewOf() != null;
 	}
 
 	/**

@@ -760,6 +760,107 @@ class ReviewLoopServiceTest {
 		assertThatThrownBy(() -> loop.retry(dev.id())).hasMessageContaining("still failing");
 	}
 
+	// ---- decline / report-only CI / silent developer
+
+	private static final String BOT_CI_CFG = "{\"bot\":{\"enabled\":true,\"profile\":\"moss-review\"},\"ci\":{\"fix\":true}}";
+
+	@Test
+	void onlyAVulnerabilityGateRedTellsTheAgentToReportAndStopAndFinishesTheLoopWithoutAFixRound() {
+		inStageB("{\"ci\":{\"fix\":true,\"maxRounds\":3}}", ReviewLoopService.BOT_WAITING);
+		dev = dev.toBuilder().prCheckStatus("FAILURE").build();
+		when(gitOps.failedChecks(any(), eq(PR), Mockito.anyInt(), Mockito.anyInt())).thenReturn(
+				List.of(new GitOpsService.FailedCheck("cve-scan", "https://github.com/o/r/actions/runs/9", "CRITICAL CVE-2026-1234 in libfoo")));
+
+		loop.pollStageB(dev.id());
+
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.DONE);
+		assertThat(rounds.rows).isEmpty(); // no CI fix round was opened
+		assertThat(delivered()).contains("Do NOT change code", "cve-scan", "CVE-2026-1234", "<<<ci-failure");
+		verify(sessionService, Mockito.times(1)).deliverOrHold(eq(dev.id()), any());
+	}
+
+	@Test
+	void aVulnerabilityGateAlongsideARealFailureIsLeftOutOfTheFindingsTheAgentGets() {
+		inStageB("{\"ci\":{\"fix\":true,\"maxRounds\":3}}", ReviewLoopService.BOT_WAITING);
+		dev = dev.toBuilder().prCheckStatus("FAILURE").build();
+		when(gitOps.failedChecks(any(), eq(PR), Mockito.anyInt(), Mockito.anyInt())).thenReturn(List.of(
+				new GitOpsService.FailedCheck("build", null, "FAILED: AppTest"), new GitOpsService.FailedCheck("cve-scan", null, "CRITICAL CVE")));
+
+		loop.pollStageB(dev.id());
+
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_FIXING);
+		assertThat(delivered()).contains("FAILED: AppTest").doesNotContain("cve-scan");
+	}
+
+	@Test
+	void decliningTheBotsFindingsWhileCiIsStillRunningKeepsWatchingCiInsteadOfFinishing() {
+		inStageB(BOT_CI_CFG, ReviewLoopService.BOT_WAITING);
+		dev = dev.toBuilder().prHeadSha(HEAD1).build(); // the PR is at the commit HEAD points to: a decline has nothing new
+		when(gitOps.botActivity(any(), any())).thenReturn(botSaid("bug"));
+		loop.pollStageB(dev.id());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_FIXING);
+
+		String answer = loop.requestReview(dev.id(), "gh-77 is stale"); // nothing new committed; CI is PENDING
+
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING);
+		assertThat(answer).contains("treating them as declined", "CI has not passed yet");
+		verify(gitOps, never()).push(any(), any());
+	}
+
+	@Test
+	void decliningTheBotsFindingsFinishesTheLoopOnceCiHasPassed() {
+		inStageB(BOT_CI_CFG, ReviewLoopService.BOT_WAITING);
+		dev = dev.toBuilder().prHeadSha(HEAD1).build(); // the PR is at the commit HEAD points to: a decline has nothing new
+		when(gitOps.botActivity(any(), any())).thenReturn(botSaid("bug"));
+		loop.pollStageB(dev.id());
+		dev = dev.toBuilder().prCheckStatus("SUCCESS").build();
+
+		loop.requestReview(dev.id(), "gh-77 is stale");
+
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.DONE);
+	}
+
+	@Test
+	void aDeveloperWhoEndsItsTurnTwiceWithoutRequestReviewAndChangedNothingIsTreatedAsDeclining() {
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		dev = dev.toBuilder().prHeadSha(HEAD1).build(); // the PR is at the commit HEAD points to: a decline has nothing new
+		when(gitOps.botActivity(any(), any())).thenReturn(botSaid("bug"));
+		loop.pollStageB(dev.id());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_FIXING);
+
+		loop.turnSettled(dev.id());
+		verify(sessionService).sendUserMessage(eq(dev.id()), Mockito.contains("Explaining it in text alone does not end the review"));
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_FIXING);
+
+		loop.turnSettled(dev.id()); // second silent turn, clean worktree, HEAD unchanged
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.DONE);
+	}
+
+	@Test
+	void aSilentDeveloperWithNewCommitsIsNotAutoDeclinedItsWorkWaitsForTheUser() {
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		when(gitOps.botActivity(any(), any())).thenReturn(botSaid("bug"));
+		loop.pollStageB(dev.id());
+		head = HEAD2; // it committed a fix but never reported it (e.g. its MCP server was down)
+
+		loop.turnSettled(dev.id());
+		loop.turnSettled(dev.id());
+
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_FIXING);
+		verify(gitOps, never()).push(any(), any());
+	}
+
+	@Test
+	void aLoopWaitingForTheBotAndCiSaysWhichHalfIsOutstanding() {
+		inStageB(BOT_CI_CFG, ReviewLoopService.BOT_WAITING);
+		Instant at = Instant.now().minusSeconds(300);
+		when(gitOps.botActivity(any(), any())).thenReturn(new BotActivity(
+				List.of(new BotActivity.Review(1, "moss-code-review-agent[bot]", "APPROVED", "LGTM", at)), List.of(), List.of()));
+		loop.pollStageB(dev.id()); // bot clean, CI pending
+
+		assertThat(loop.view(dev.id()).path("waitingOn").asText()).isEqualTo("bot: done (found nothing) · CI: running");
+	}
+
 	@Test
 	void aSilentBotTimesOutAndRetryReTriggersIt() {
 		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);

@@ -142,4 +142,27 @@ class ReviewConfigTest {
 		assertThat(ReviewConfig.childLoopBlock(mapper.readTree("{\"self\":{\"enabled\":true},\"bot\":{\"enabled\":false},\"ci\":{\"fix\":false}}"), false)).isNull();
 		assertThat(ReviewConfig.childLoopBlock(null, false)).isNull();
 	}
+
+	@Test
+	void reportOnlyChecksDefaultToTheVulnerabilityGatesAndCanBeOverriddenOrSwitchedOff() {
+		var mapper = new ObjectMapper();
+		assertThat(ReviewConfig.reportOnlyChecks(mapper.createObjectNode())).isEqualTo(ReviewConfig.DEFAULT_REPORT_ONLY_CHECKS);
+		assertThat(ReviewConfig.isReportOnly("cve-scan", ReviewConfig.DEFAULT_REPORT_ONLY_CHECKS)).isTrue();
+		assertThat(ReviewConfig.isReportOnly("Wiz Scan", ReviewConfig.DEFAULT_REPORT_ONLY_CHECKS)).isTrue();
+		assertThat(ReviewConfig.isReportOnly("build / gradle-build", ReviewConfig.DEFAULT_REPORT_ONLY_CHECKS)).isFalse();
+
+		var cfg = mapper.readTree("{\"ci\":{\"fix\":true,\"reportOnly\":[\"license-check\"]}}");
+		assertThat(ReviewConfig.reportOnlyChecks(cfg)).containsExactly("license-check");
+		assertThat(ReviewConfig.reportOnlyChecks(mapper.readTree("{\"ci\":{\"fix\":true,\"reportOnly\":[]}}"))).isEmpty();
+		assertThat(ReviewConfig.isReportOnly("cve-scan", List.of())).isFalse();
+	}
+
+	@Test
+	void reportOnlyIsValidatedAndKeptInTheNormalizedBlock() {
+		var mapper = new ObjectMapper();
+		var out = normalize("{\"ci\":{\"fix\":true,\"reportOnly\":[\" license \"]}}");
+
+		assertThat(out.path("ci").path("reportOnly").get(0).asText()).isEqualTo("license");
+		assertThatThrownBy(() -> normalize("{\"ci\":{\"fix\":true,\"reportOnly\":\"cve\"}}")).hasMessageContaining("reportOnly");
+	}
 }

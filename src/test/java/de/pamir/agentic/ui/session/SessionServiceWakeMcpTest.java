@@ -81,4 +81,14 @@ class SessionServiceWakeMcpTest {
 
 		assertThat(Files.readString(file)).isEqualTo("as written by create");
 	}
+
+	@Test
+	void onlyReviewLoopReviewersStartHidden() {
+		SessionEntity.Builder base = SessionEntity.builder().id(UUID.randomUUID()).name("s").provider("claude").repoPath("/r").branch("b")
+				.baseBranch("main").worktreePath("/wt").state(SessionState.CREATING).kind("user");
+
+		assertThat(SessionService.startsHidden(base.reviewOf(UUID.randomUUID()).build())).isTrue();
+		assertThat(SessionService.startsHidden(base.reviewOf(null).build())).isFalse();
+		assertThat(SessionService.startsHidden(base.reviewOf(null).parentSessionId(UUID.randomUUID()).build())).isFalse(); // a child is work the user follows
+	}
 }

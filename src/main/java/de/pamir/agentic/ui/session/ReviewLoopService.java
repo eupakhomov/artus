@@ -804,16 +804,44 @@ public class ReviewLoopService {
 				int reminders = loopState.remind(dev.id());
 				if (reminders == 1) {
 					try {
-						sessionService.sendUserMessage(dev.id(), "[review] You ended your turn without calling request_review. Commit your "
-								+ "fixes and call request_review — or say why you are not changing anything.");
+						sessionService.sendUserMessage(dev.id(), "[review] You ended your turn without calling request_review — the loop only "
+								+ "moves on when you call it. If you changed something: commit, then call request_review. If you are changing "
+								+ "NOTHING (the findings are already addressed, stale or wrong): still call request_review, with `notes` saying "
+								+ "why; nothing new committed means you decline them and the loop moves on. Explaining it in text alone does not end the review.");
 					} catch (RuntimeException e) {
 						log.warn("review loop {}: could not remind the developer: {}", dev.id(), e.getMessage());
 					}
-				} else if (reminders == 2) {
+				} else if (reminders == 2 && !declineWhenNothingNew(dev)) {
 					journal.record(dev.id(), "warning", mapper.createObjectNode().put("message",
 							"the review loop is waiting for the developer — send a message, or use ⋯ → Continue review loop"));
 				}
 			}
+		}
+	}
+
+	/**
+	 * The developer ended its turn twice without {@code request_review}. When its worktree is clean and HEAD is the commit the findings
+	 * were about, it changed nothing — which is exactly "declined everything" — so the loop moves on as if it had called the tool, instead
+	 * of waiting for a human to press Continue. Anything else (uncommitted or newer commits) stays with the user: an agent that fixed
+	 * something and could not report it (a dead MCP server) must not have its work pushed on a guess. Caller holds the loop lock.
+	 */
+	private boolean declineWhenNothingNew(SessionEntity dev) {
+		try {
+			String head = work.requireCommitted(dev); // throws on a dirty worktree
+			boolean nothingNew = BOT_FIXING.equals(dev.reviewState())
+					? head.equals(dev.prHeadSha())
+					: rounds.latest(dev.id(), STAGE).map(r -> head.equals(r.headSha())).orElse(false);
+			if (!nothingNew) {
+				return false;
+			}
+			journal.record(dev.id(), "warning", mapper.createObjectNode().put("message",
+					"the developer ended its turn twice without calling request_review and committed nothing new — treated as declining the findings"));
+			requestReview(dev.id(), "(automatic) the developer ended its turn without calling request_review and changed nothing, "
+					+ "which means it declines the findings. Its last message in the session explains why.");
+			return true;
+		} catch (RuntimeException e) {
+			log.debug("review loop {}: no automatic decline: {}", dev.id(), e.getMessage());
+			return false;
 		}
 	}
 
@@ -936,6 +964,9 @@ public class ReviewLoopService {
 		ObjectNode out = mapper.createObjectNode();
 		out.put("state", dev.reviewState());
 		out.set("config", dev.reviewConfig());
+		if (BOT_WAITING.equals(dev.reviewState())) {
+			out.put("waitingOn", prRounds.waitingOn(dev));
+		}
 		ArrayNode list = out.putArray("rounds");
 		for (Round r : rounds.list(devId)) {
 			ObjectNode n = list.addObject().put("stage", r.stage()).put("round", r.round()).put("state", r.state())

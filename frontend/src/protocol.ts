@@ -206,6 +206,8 @@ export interface ReviewRoundView {
 
 export interface ReviewLoopView {
   state: string | null;
+  /** only while waiting for the PR bot / CI: what exactly is outstanding ("bot: done (found nothing) · CI: running") */
+  waitingOn?: string | null;
   config: ReviewConfigBlock | null;
   rounds: ReviewRoundView[];
 }

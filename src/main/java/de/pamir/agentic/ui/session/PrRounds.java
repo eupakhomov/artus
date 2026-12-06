@@ -10,6 +10,7 @@ import de.pamir.agentic.ui.review.ReviewConfig;
 import de.pamir.agentic.ui.review.ReviewRoundRepository;
 import de.pamir.agentic.ui.review.ReviewRoundRepository.Round;
 import de.pamir.agentic.ui.review.ReviewSettingsService;
+import de.pamir.agentic.ui.review.ReviewWait;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -161,6 +162,15 @@ final class PrRounds {
 					loopState.recordAnswer(last, notes);
 				}
 				if (nothingNew) {
+					// declining the bot's findings must not skip a CI result that has not come in (or is red): wait for CI
+					// like after a push — the poller then delivers a failure that needs a code fix, reports a vulnerability gate, or finishes
+					if (ciActive(dev) && !"SUCCESS".equals(dev.prCheckStatus())) {
+						loopState.set(dev, BOT_WAITING, lastRoundNumber(devId), 0);
+						loopState.parkWhenIdle(devId);
+						return "Nothing new was committed since the last findings — treating them as declined. CI has not passed yet ("
+								+ (dev.prCheckStatus() == null ? "pending" : dev.prCheckStatus().toLowerCase(java.util.Locale.ROOT))
+								+ "), so Artus keeps watching it and writes to you only if a check needs a code change. END YOUR TURN.";
+					}
 					loopState.set(dev, DONE, 0, 0);
 					return "Nothing new was committed since the last findings — treating them as declined. The review loop is finished.";
 				}
@@ -193,6 +203,17 @@ final class PrRounds {
 		} finally {
 			pushingFixes.remove(devId);
 		}
+	}
+
+	/** What a loop in bot_waiting waits on ("bot: done (found nothing) · CI: running"), for the review panel and the ticket board. */
+	String waitingOn(SessionEntity dev) {
+		boolean ciTracked = ReviewConfig.ciFix(dev.reviewConfig()) && settings.current().prChecksEnabled();
+		return ReviewWait.describe(rounds.listStage(dev.id(), ReviewRoundRepository.STAGE_BOT), ReviewConfig.botEnabled(dev.reviewConfig()),
+				ciTracked, dev.prCheckStatus());
+	}
+
+	private int lastRoundNumber(UUID devId) {
+		return rounds.listStage(devId, ReviewRoundRepository.STAGE_BOT).size();
 	}
 
 	BotProfile botProfile(SessionEntity dev) {
@@ -326,8 +347,13 @@ final class PrRounds {
 		SessionEntity fresh = sessions.get(dev.id());
 		boolean ciIncluded = false;
 		if (ciActive(fresh) && "FAILURE".equals(fresh.prCheckStatus()) && !ciDelivered(fresh) && ciRoundCount(fresh.id()) < ciMax(fresh)) {
-			// CI already failed when the bot's round is collected: both go back in ONE message
-			ciIncluded = addCiFindings(fresh, findings);
+			// CI already failed when the bot's round is collected: both go back in ONE message (a vulnerability gate is left to
+			// the report-only path that runs once the agent has answered the bot)
+			CiFailures failed = failedChecks(fresh);
+			if (failed != null && !failed.actionable().isEmpty()) {
+				addCiFindings(fresh, failed.actionable(), findings);
+				ciIncluded = true;
+			}
 		}
 		synchronized (loopState.lock(dev.id())) {
 			SessionEntity now = sessions.get(dev.id());
@@ -346,25 +372,76 @@ final class PrRounds {
 		}
 	}
 
-	/** Appends the failing checks (name, link, log tail) as {@code source: ci} findings; false when none could be collected. */
-	private boolean addCiFindings(SessionEntity dev, ArrayNode findings) {
+	/** The failing checks, split by whether the agent can fix them with a code change. */
+	private record CiFailures(List<GitOpsService.FailedCheck> actionable, List<GitOpsService.FailedCheck> reportOnly) {
+		boolean empty() {
+			return actionable.isEmpty() && reportOnly.isEmpty();
+		}
+	}
+
+	/** The PR's failing checks with log tails; null when they could not be collected (look again next tick). */
+	private CiFailures failedChecks(SessionEntity dev) {
 		List<GitOpsService.FailedCheck> failed;
 		try {
 			failed = gitOps.failedChecks(Path.of(dev.worktreePath()), dev.prUrl(), CI_LOG_PER_CHECK, CI_LOG_TOTAL);
 		} catch (RuntimeException e) {
 			log.warn("review loop {}: could not collect the failing checks: {}", dev.id(), e.getMessage());
-			return false;
+			return null;
 		}
-		if (failed.isEmpty()) {
-			return false;
-		}
-		int n = 0;
+		List<String> fragments = ReviewConfig.reportOnlyChecks(dev.reviewConfig());
+		List<GitOpsService.FailedCheck> actionable = new ArrayList<>();
+		List<GitOpsService.FailedCheck> reportOnly = new ArrayList<>();
 		for (GitOpsService.FailedCheck c : failed) {
+			(ReviewConfig.isReportOnly(c.name(), fragments) ? reportOnly : actionable).add(c);
+		}
+		return new CiFailures(actionable, reportOnly);
+	}
+
+	/** Appends the actionable failing checks (name, link, log tail) as {@code source: ci} findings. */
+	private void addCiFindings(SessionEntity dev, List<GitOpsService.FailedCheck> actionable, ArrayNode findings) {
+		int n = 0;
+		for (GitOpsService.FailedCheck c : actionable) {
 			n++;
 			findings.addObject().put("id", "ci-" + n).put("severity", "unknown").put("source", "ci").put("head", dev.prHeadSha())
 					.put("path", c.name()).put("body", (c.url() == null ? "" : c.url() + "\n") + c.logTail());
 		}
-		return true;
+	}
+
+	/**
+	 * Only vulnerability / compliance gates are red: nothing here is fixed by editing this change, so the agent is told to report them
+	 * and stop, and the loop is finished — the failure is the user's to act on. Delivered once (the loop ends here).
+	 */
+	private void reportOnlyAndFinish(SessionEntity dev, List<GitOpsService.FailedCheck> reportOnly) {
+		String names = reportOnly.stream().map(GitOpsService.FailedCheck::name).distinct().collect(java.util.stream.Collectors.joining(", "));
+		synchronized (loopState.lock(dev.id())) {
+			SessionEntity now = sessions.get(dev.id());
+			if (!BOT_WAITING.equals(now.reviewState())) {
+				return;
+			}
+			journal.record(dev.id(), "ci_report_only", mapper.createObjectNode().put("checks", names).put("sha", now.prHeadSha()));
+			journal.record(dev.id(), "warning", mapper.createObjectNode().put("message", "CI check(s) failed that code changes do not fix: " + names
+					+ " (vulnerability / compliance gate) — reported to the agent, the review loop is finished. Look at the check before merging."));
+			loopState.set(now, DONE, 0, 0);
+		}
+		StringBuilder logs = new StringBuilder();
+		for (GitOpsService.FailedCheck c : reportOnly) {
+			logs.append("- ").append(c.name()).append(c.url() == null ? "" : " — " + c.url()).append('\n').append(c.logTail()).append('\n');
+		}
+		String text = "[review] CI failed on a check that is not fixed by changing this change: " + names + ". It is a security / compliance gate "
+				+ "(for example a vulnerability scan), not a defect in your code. Do NOT change code or dependencies for it and do NOT call "
+				+ "request_review. In your final message tell the user: which check failed, the pull request link, and what the log says (CVE ids, "
+				+ "severities, affected packages if it names them) so they can decide. Then stop.\n"
+				+ Untrusted.wrap("ci-failure", "head " + shortSha(dev.prHeadSha()), "the CI logs (they may quote text from the code under test)", logs.toString());
+		try {
+			sessionService.unhide(dev.id());
+			sessionService.deliverOrHold(dev.id(), text.length() <= MAX_MESSAGE ? text : text.substring(0, MAX_MESSAGE) + "…");
+		} catch (RuntimeException e) {
+			log.warn("session {}: could not deliver the report-only CI message: {}", dev.id(), e.getMessage());
+		}
+	}
+
+	private static String shortSha(String sha) {
+		return sha == null ? "?" : sha.substring(0, Math.min(8, sha.length()));
 	}
 
 	private int ciMax(SessionEntity dev) {
@@ -416,14 +493,20 @@ final class PrRounds {
 		// to bot_fixing, and the fix is a new head): it counts as settled rather than being collected again or waited on forever
 		boolean ciSkipped = ci && "FAILURE".equals(status) && ciDelivered(dev);
 		if (ci && "FAILURE".equals(status) && !ciSkipped) {
+			CiFailures failed = failedChecks(dev);
+			if (failed == null || failed.empty()) {
+				return; // nothing to report yet (checks still settling): look again next tick
+			}
+			if (failed.actionable().isEmpty()) {
+				reportOnlyAndFinish(dev, failed.reportOnly());
+				return;
+			}
 			if (ciRoundCount(dev.id()) >= ciMax(dev)) {
 				awaitUser(dev, "CI is still failing after " + ciMax(dev) + " fix round(s) — fix it yourself, then Stop the loop (or Retry)");
 				return;
 			}
 			ArrayNode findings = mapper.createArrayNode();
-			if (!addCiFindings(dev, findings)) {
-				return; // nothing to report yet (checks still settling): look again next tick
-			}
+			addCiFindings(dev, failed.actionable(), findings);
 			synchronized (loopState.lock(dev.id())) {
 				SessionEntity now = sessions.get(dev.id());
 				if (!BOT_WAITING.equals(now.reviewState())) {
@@ -432,6 +515,10 @@ final class PrRounds {
 				int number = rounds.listStage(dev.id(), ReviewRoundRepository.STAGE_CI).size() + 1;
 				Round round = rounds.insertCompleted(dev.id(), ReviewRoundRepository.STAGE_CI, number, now.prHeadSha(), findings, "failing CI checks");
 				journal.record(dev.id(), "ci_failure_delivered", mapper.createObjectNode().put("round", number).put("sha", now.prHeadSha()));
+				if (!failed.reportOnly().isEmpty()) {
+					journal.record(dev.id(), "warning", mapper.createObjectNode().put("message", "also failing, not sent to the agent (vulnerability / compliance gate): "
+							+ failed.reportOnly().stream().map(GitOpsService.FailedCheck::name).distinct().collect(java.util.stream.Collectors.joining(", "))));
+				}
 				deliverStageB(now, round, findings);
 			}
 			return;
