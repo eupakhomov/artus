@@ -44,6 +44,17 @@ export function draftFromConfig(cfg: unknown): ReviewDraft {
   };
 }
 
+/**
+ * The ticket board's launch dialog starts with the loop on: Settings → Review defaults when they switch anything on, otherwise
+ * self-review + CI fixing, plus the PR bot when a bot profile exists (the first one — a bot without a profile cannot be sent).
+ */
+export function launchReviewDraft(defaults: unknown, botProfiles: string[]): ReviewDraft {
+  const d = draftFromConfig(defaults);
+  if (d.selfEnabled || d.botEnabled || d.ciFix) return d;
+  const profile = botProfiles[0] ?? '';
+  return { ...d, selfEnabled: true, ciFix: true, botEnabled: !!profile, botProfile: d.botProfile || profile };
+}
+
 /** Form state → the block to send, or null when no part of the loop is on (sent as an explicit null: it must beat a template's). */
 export function configFromDraft(d: ReviewDraft): Record<string, unknown> | null {
   if (!d.selfEnabled && !d.botEnabled && !d.ciFix) return null;

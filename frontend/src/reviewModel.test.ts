@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { configFromDraft, draftFromConfig, draftProblem, emptyReviewDraft, findingLocation, groupByService, reviewChip, sortFindings, stageName, summarizeReview } from './reviewModel';
+import { configFromDraft, draftFromConfig, draftProblem, emptyReviewDraft, findingLocation, launchReviewDraft, groupByService, reviewChip, sortFindings, stageName, summarizeReview } from './reviewModel';
 
 describe('review draft <-> config', () => {
   it('round-trips a full block', () => {
@@ -80,5 +80,30 @@ describe('cross-service review helpers (phase 28 track X)', () => {
 
   it('shows an idle coordinator as a quiet chip', () => {
     expect(reviewChip('idle', 0, 2, true)).toMatchObject({ label: 'review · idle', tone: 'neutral' });
+  });
+});
+
+describe('launchReviewDraft (ticket board launch dialog)', () => {
+  it('turns the loop on when the settings defaults leave it off', () => {
+    const d = launchReviewDraft(null, ['moss-review', 'other']);
+    expect(d.selfEnabled).toBe(true);
+    expect(d.ciFix).toBe(true);
+    expect(d.botEnabled).toBe(true);
+    expect(d.botProfile).toBe('moss-review');
+    expect(draftProblem(d)).toBeNull();
+  });
+
+  it('leaves the bot off when no profile exists, so the draft stays sendable', () => {
+    const d = launchReviewDraft({}, []);
+    expect(d.selfEnabled && d.ciFix).toBe(true);
+    expect(d.botEnabled).toBe(false);
+    expect(draftProblem(d)).toBeNull();
+  });
+
+  it('keeps settings defaults that already switch something on', () => {
+    const d = launchReviewDraft({ self: { enabled: false }, ci: { fix: true, maxRounds: 5 } }, ['moss-review']);
+    expect(d.selfEnabled).toBe(false);
+    expect(d.botEnabled).toBe(false);
+    expect(d.ciRounds).toBe(5);
   });
 });

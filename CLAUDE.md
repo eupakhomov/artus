@@ -740,7 +740,7 @@ effect on the next use with no backend restart.
   every open ticket assigned to me (`GET /api/tickets/board?refresh=` — `LinearApiClient.listAssigned`, now `first: 100` with url/priority/team/project/labels/updatedAt,
   15-minute cache, Refresh bypasses it; OAuth mode gets the old three fields) left-joined by `session.ticket_ref` with the ticket's sessions (state dot, review-loop chip,
   PR + CI status, cost) and its pending launches; filters on text/state/team/has-session. Selecting tickets → "Start sessions…" (`TicketLaunchDialog`: the shared config
-  seeded exactly like a quick session — last session or a template — plus the Review block; per ticket a service picker pre-ticked from `ticket.team-services`, the team's
+  seeded exactly like a quick session — last session or a template — plus the Review block, always shown and on by default (Settings → Review defaults if they switch anything on, else self-review + CI fix + the first bot profile); per ticket a service picker pre-ticked from `ticket.team-services`, the team's
   last launch; tickets with an open session start unticked) → `POST /api/tickets/launch` stores `ticket_launch` rows; **`TicketLaunchService`** (30 s tick + an immediate
   kick, single-flight) works them off one at a time: wait while `SessionService.atSessionLimit()` ("queued — waiting for a free session slot"), import the ticket on
   the **`BACKGROUND` system lane** (`TicketImportService.importTicket(ref, lane)` — the dialogs on the interactive lane stay free; skipped when branch+prompt are given),

@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../api/rest';
 import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
 import type { BotProfile, ProviderView, ServiceInfo, Template, TicketBoard, TicketLaunchItem, TicketSummary } from '../protocol';
 import ReviewConfigFields from './ReviewConfigFields';
-import { configFromDraft, draftFromConfig, draftProblem, emptyReviewDraft, summarizeReview } from '../reviewModel';
+import { configFromDraft, draftProblem, launchReviewDraft } from '../reviewModel';
 import type { ReviewDraft } from '../reviewModel';
 import { hasOpenWork, launchKind, suggestedServices } from '../ticketBoardModel';
 
@@ -24,28 +24,31 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [botProfiles, setBotProfiles] = useState<BotProfile[]>([]);
   const [lastConfig, setLastConfig] = useState<Record<string, unknown>>({});
-  const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(emptyReviewDraft());
-  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(() => launchReviewDraft(null, []));
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [included, setIncluded] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(tickets.map((t) => [t.ref, !hasOpenWork(t.ref, board.sessions, board.launches)])));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  // Seeded once, from the tickets/board as they were when the dialog opened: the board re-polls every 10 s and hands us new
+  // arrays each time — re-seeding on that would silently reset every service the user picked (and the review choices).
+  const opened = useRef({ tickets, teamServices: board.teamServices });
   useEffect(() => {
+    const { tickets: initial, teamServices } = opened.current;
     api.services().then((info) => {
       setServices(info.services);
       const known = info.services.map((s) => s.path);
-      setPicked(Object.fromEntries(tickets.map((t) => [t.ref, suggestedServices(t.team, board.teamServices, known)])));
+      setPicked((cur) => Object.fromEntries(initial.map((t) => [t.ref, cur[t.ref] ?? suggestedServices(t.team, teamServices, known)])));
     }).catch(() => setServices([]));
     api.listTemplates().then(setTemplates).catch(() => setTemplates([]));
-    api.lastSessionConfig().then((c) => {
-      setLastConfig(c as Record<string, unknown>);
-      setReviewDraft(draftFromConfig((c as Record<string, unknown>)['review']));
+    api.lastSessionConfig().then((c) => setLastConfig(c as Record<string, unknown>)).catch(() => undefined);
+    api.reviewSettings().then((r) => {
+      setBotProfiles(r.botProfiles);
+      setReviewDraft(launchReviewDraft(r.defaults, r.botProfiles.map((p) => p.name)));
     }).catch(() => undefined);
-    api.reviewSettings().then((r) => setBotProfiles(r.botProfiles)).catch(() => undefined);
     api.listProviders().then(setProviders).catch(() => undefined);
-  }, [tickets, board.teamServices]);
+  }, []);
 
   const template = templates.find((t) => t.id === templateId) ?? null;
   const chosen = tickets.filter((t) => included[t.ref]);
@@ -96,8 +99,8 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
       <div className="modal tb-launch" onClick={(e) => e.stopPropagation()}>
         <h2>Start sessions for {chosen.length} ticket{chosen.length === 1 ? '' : 's'}</h2>
         <p style={{ color: 'var(--muted)' }}>
-          Each ticket is imported (branch + prompt) and started in the background, one by one, as session slots free up. Model, permissions, MCP, skills and
-          the Review loop come from your last session or the template below. One service starts a development session; none or several start an aggregate
+          Each ticket is imported (branch + prompt) and started in the background, one by one, as session slots free up. Model, permissions,
+          MCP and skills come from your last session or the template below; the Review loop is set here (on by default). One service starts a development session; none or several start an aggregate
           that plans one child per service (you approve its plan).
         </p>
         <div className="form-grid">
@@ -110,18 +113,10 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
               </select>
             </>
           )}
-          {!(template && 'review' in template.config) && (reviewOpen ? (
+          {!(template && 'review' in template.config) && (
             <ReviewConfigFields draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
                                 botProfiles={botProfiles} developerProvider="claude" />
-          ) : (
-            <>
-              <label>Review</label>
-              <div className="rv-config">
-                <span className="rv-hint" style={{ margin: 0 }}>{summarizeReview(configFromDraft(reviewDraft))}</span>{' '}
-                <button type="button" onClick={() => setReviewOpen(true)}>Edit…</button>
-              </div>
-            </>
-          ))}
+          )}
         </div>
         <div className="tb-rows">
           {tickets.map((t) => {
