@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { CodexRpc } from './rpc.js';
 import { allowDecision, denyDecision } from './approvals.js';
 import { translateMcpConfig } from './mcp.js';
+import { listCodexModels } from './models.js';
 import { log, readLines, writeEvent } from './stdio.js';
 
 /** Codex only offers a real analog for two of Claude's four permission modes — see
@@ -492,6 +493,12 @@ export async function runSession(config: SidecarConfig): Promise<never> {
       clientInfo: { name: 'artus-sidecar-codex', title: 'Artus', version: '0.1.0' },
       capabilities: null,
     });
+
+    // Report what this Codex install offers so the backend validates against it, not a static list
+    // (fire-and-forget: a failure only costs the picker, never the session).
+    void listCodexModels(rpc)
+      .then((models) => { if (models.length > 0) writeEvent({ type: 'models_available', models }); })
+      .catch((e: unknown) => log(`model/list failed: ${String(e)}`));
 
     // Reuse the worktree's existing skill materialization (AssetProvisioningService
     // already writes it for every provider) — Codex reads the same SKILL.md format

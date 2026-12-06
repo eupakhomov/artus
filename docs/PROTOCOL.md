@@ -56,7 +56,7 @@ Bash is not path-policed — it flows through the normal approval path.
 | `thinking_progress` | `estimatedTokens`, `estimatedTokensDelta` | running token estimate while the model thinks (drive spinners/pills; not billed usage) |
 | `permission_mode_changed` | `mode` | confirms `set_permission_mode` |
 | `model_changed` | `model` | confirms `set_model` |
-| `models_available` | `models: [{id, label, tier}]` | optional. The provider's live model list (Claude: the SDK's `supportedModels()`, emitted once after `ready`); the backend validates requested models against it and the dashboard's pickers use it instead of the static catalog. `tier` ∈ `cheap\|standard\|premium\|extended` — `extended` = 1M-context variants (`sonnet[1m]`), picked explicitly, never by a tier lookup |
+| `models_available` | `models: [{id, label, tier, hidden?}]` | optional. The provider's live model list (Claude: the SDK's `supportedModels()`; Codex: `model/list` with hidden models included), emitted once after `ready` — and, with `--probe-models`, as the **only** output of a sidecar run that starts no session (the backend's startup probe, `ModelProbeService`). The backend validates requested models against it and every picker uses it; there is no hardcoded catalog. `tier` ∈ `cheap\|standard\|premium\|extended` — `extended` = 1M-context variants, picked explicitly, never by a tier lookup. Claude's tier comes from the alias (haiku cheap, opus premium, `[1m]` extended); Codex's from its description ("simple"/"easier"/"affordable" cheap, "complex" premium, else standard; Codex's default first). `hidden: true` = accepted by name, never offered in a picker nor picked by tier |
 | `turn_complete` | `stopReason`, `usage`, `costUsd`, `sessionCostUsd?`, `durationMs`, `numTurns`, `model` | end of an agentic turn; `model` is the model that produced it (tracked from the preceding `system_init`, which fires at the start of every turn). `costUsd` is **this turn's own cost** — every consumer sums it. The Claude SDK only reports a running total per `query()` (one per sidecar process), so the Claude sidecar sends the difference from its previous result (a total that went down counts as a reset) and the raw total as `sessionCostUsd`, for debugging only. Rows journaled before phase 25 held the running total; `V22__turn_cost_delta.sql` rewrote them (original kept as `costUsdRaw`) |
 | `context_usage` | `tokens`, `window`, `autoCompactAt?`, `breakdown?` | how full the *next* request's context will be — never `turn_complete.usage`'s per-turn summary. Emitted after every `turn_complete` and after a `context_compacted`, never mid-turn. `breakdown` (Claude only; display-only, journaled with the event, not persisted on the session row) = `{categories: [{name, tokens}], mcpServers: [{name, tokens, deferred}], messages?: {toolResults, toolCalls, assistant, user, attachments}, topTools: [{name, tokens}]}` — zero-token rows omitted, `mcpServers[].deferred` = the server's tool schemas are not loaded up front (tool search), `topTools` = max 5 by call+result tokens |
 | `context_compacted` | `preTokens`, `postTokens`, `trigger: manual\|auto` | a compaction boundary just happened (a `compact` command or the provider's own auto-compact) |
@@ -92,12 +92,14 @@ this, never from the provider name:
 }
 ```
 
-`models` is each provider's known model catalog (`tier` one of `cheap`/`standard`/
-`premium`); empty means the provider has no fixed list (Codex resolves its own default
-model/alias, so the UI falls back to a free-text model field). `GET /api/providers`
-exposes the same shape statically (before any session exists to report it live) —
-backed by `ModelCatalog` on the backend, which also lets backend-initiated system
-turns pick a model by tier instead of a hardcoded alias (see CLAUDE.md's
+`models` in `ready` is always `[]`: no adapter carries a hardcoded list any more — the models arrive as
+`models_available` (above). `GET /api/providers` serves the latest list per provider (hidden models left out) from
+`ModelCatalog` on the backend, filled at startup from the list saved last time (setting `models.catalog`), then by a
+`--probe-models` run of every configured provider (no session, no prompt; ≤ 90 s, stderr in
+`logs/sidecar/model-probe-<provider>.log`), then by every session's own report; `POST /api/providers/models/refresh`
+(Settings → Sessions "Refresh models") probes again. A provider with no known list yet gets a free-text model field,
+accepts any model and misses every tier lookup (its own default model is used). `ModelCatalog` also lets
+backend-initiated system turns pick a model by tier instead of a hardcoded alias (see CLAUDE.md's
 `session.system-provider` setting).
 
 `unsupportedSessionFields`/`contextDirs`/`reportsCostUsd` are what let the backend

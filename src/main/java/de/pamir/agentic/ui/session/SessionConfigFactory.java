@@ -1178,7 +1178,7 @@ public class SessionConfigFactory {
 		}
 		return ModelCatalog.normalize(provider, model).orElseThrow(() -> new IllegalArgumentException(
 				"unknown model '" + model + "' for provider '" + provider + "' (available: "
-						+ ModelCatalog.models(provider).stream().map(ModelCatalog.ModelInfo::id).toList() + ")"));
+						+ ModelCatalog.visible(provider).stream().map(ModelCatalog.ModelInfo::id).toList() + ")"));
 	}
 
 	/** Copies a session's tunable config (not its identity: name/branch/repo/provider) into an overrides object. */

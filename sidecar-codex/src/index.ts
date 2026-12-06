@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { runSession, type CodexPermissionMode, type SidecarConfig } from './session.js';
 import type { EffortLevel } from './protocol.js';
 import { log } from './stdio.js';
+import { probeModels } from './models.js';
 
 const PERMISSION_MODES: CodexPermissionMode[] = ['default', 'bypassPermissions'];
 const EFFORT_LEVELS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -16,7 +17,8 @@ const EFFORT_LEVELS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
  */
 function usage(): never {
   console.error(
-    `usage: sidecar-codex --cwd <dir> [--writable-root <dir>] [--resume <thread-id>] [--model <m>]
+    `usage: sidecar-codex --probe-models   (print Codex's models as one models_available line, then exit)
+       sidecar-codex --cwd <dir> [--writable-root <dir>] [--resume <thread-id>] [--model <m>]
        [--permission-mode ${PERMISSION_MODES.join('|')}]
        [--effort ${EFFORT_LEVELS.join('|')}]
        [--append-system-prompt <text>] [--mcp-config <path.json>]`,
@@ -74,13 +76,20 @@ function parseArgs(argv: string[]): SidecarConfig {
   return config;
 }
 
-const config = parseArgs(process.argv.slice(2));
-try {
-  if (!statSync(config.cwd).isDirectory()) throw new Error('not a directory');
-} catch {
-  console.error(`sidecar-codex: cwd is not a usable directory: ${config.cwd}`);
-  process.exit(2);
+if (process.argv[2] === '--probe-models') {
+  void probeModels();
+} else {
+  start(parseArgs(process.argv.slice(2)));
 }
 
-log(`starting in ${config.cwd} (pid ${process.pid})`);
-void runSession(config);
+function start(config: SidecarConfig): void {
+  try {
+    if (!statSync(config.cwd).isDirectory()) throw new Error('not a directory');
+  } catch {
+    console.error(`sidecar-codex: cwd is not a usable directory: ${config.cwd}`);
+    process.exit(2);
+  }
+
+  log(`starting in ${config.cwd} (pid ${process.pid})`);
+  void runSession(config);
+}

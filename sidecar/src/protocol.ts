@@ -77,6 +77,8 @@ export interface ModelInfo {
   id: string;
   label: string;
   tier: 'cheap' | 'standard' | 'premium' | 'extended';
+  /** accepted when asked for by name, but not offered in pickers nor picked by tier (Codex's hidden models) */
+  hidden?: boolean;
 }
 
 export interface Capabilities {
@@ -370,13 +372,9 @@ export const CLAUDE_CAPABILITIES: Capabilities = {
   fallbackModel: true,
   updatedInput: true,
   modelSwitch: true,
-  models: [
-    { id: 'haiku', label: 'haiku', tier: 'cheap' },
-    { id: 'sonnet', label: 'sonnet', tier: 'standard' },
-    { id: 'opus', label: 'opus', tier: 'premium' },
-    { id: 'sonnet[1m]', label: 'sonnet (1M context)', tier: 'extended' },
-    { id: 'opus[1m]', label: 'opus (1M context)', tier: 'extended' },
-  ],
+  // No hardcoded catalog: the models come from the CLI itself (`supportedModels()`), reported as a
+  // `models_available` event by every session and by the backend's startup probe (`--probe-models`).
+  models: [],
   unsupportedSessionFields: [],
   contextDirs: true,
   reportsCostUsd: true,

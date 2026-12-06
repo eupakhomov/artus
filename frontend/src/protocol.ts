@@ -14,6 +14,8 @@ export interface ModelInfo {
   id: string;
   label: string;
   tier: 'cheap' | 'standard' | 'premium' | 'extended';
+  /** accepted by name but never offered in a picker (Codex's hidden models) */
+  hidden?: boolean;
 }
 
 export interface Capabilities {

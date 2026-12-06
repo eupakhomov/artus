@@ -164,6 +164,8 @@ export const api = {
     | 'mcpCodegraphRoot' | 'codeIntel' | 'linearAllowedTools' | 'authTokenRequired' | 'slackDefaultEnabled' | 'hideOnPark' | 'autoTitle'>>) =>
     request<Settings>('PATCH', '/api/settings', patch),
   listProviders: () => request<ProviderView[]>('GET', '/api/providers'),
+  /** asks every provider for its models again; resolves when all answered (≤ 90 s) */
+  refreshModels: () => request<{ provider: string; models: number; error: string | null }[]>('POST', '/api/providers/models/refresh'),
   libraryScan: (type: 'dir' | 'repo', ref: string, signal?: AbortSignal) =>
     request<ScanResult>('POST', '/api/library/scan', { type, ref }, signal),
   libraryImport: (source: { type: 'dir' | 'repo'; ref: string; syncEnabled: boolean },

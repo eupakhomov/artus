@@ -3,6 +3,7 @@ import { api } from '../api/rest';
 import { getFontSize, getTheme, setFontSize, setTheme, type FontSize, type Theme } from '../prefs';
 import type { AuthStatus, CodeIntel, ProviderView, Settings, SlackStatus } from '../protocol';
 import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
+import { Refresh } from '../icons';
 import ToolCatalogSettings from './ToolCatalogSettings';
 import DockerSettingsPanel from './DockerSettingsPanel';
 import OrchestrationSettingsPanel from './OrchestrationSettingsPanel';
@@ -13,6 +14,8 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [fontSize, setFontSizeState] = useState<FontSize>(getFontSize());
   const [settings, setSettings] = useState<Settings | null>(null);
   const [providers, setProviders] = useState<ProviderView[]>([]);
+  const [modelsBusy, setModelsBusy] = useState(false);
+  const [modelsNote, setModelsNote] = useState('');
   const [specDraft, setSpecDraft] = useState('');
   const [ecosystemRootDraft, setEcosystemRootDraft] = useState('');
   const [monorepoGlobsDraft, setMonorepoGlobsDraft] = useState('');
@@ -478,6 +481,29 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <option key={id} value={id}>{id}</option>
                 ))}
               </select>
+
+              <label>Models</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  className={`with-icon${modelsBusy ? ' pulse' : ''}`}
+                  disabled={modelsBusy}
+                  title="ask every provider's CLI for the models it offers now (also done at every backend start)"
+                  onClick={() => {
+                    setModelsBusy(true);
+                    setModelsNote('');
+                    api.refreshModels()
+                      .then((rs) => {
+                        setModelsNote(rs.map((r) => (r.error ? `${r.provider}: failed — ${r.error}` : `${r.provider}: ${r.models} models`)).join(' · '));
+                        return api.listProviders().then(setProviders);
+                      })
+                      .catch((e: unknown) => setModelsNote(e instanceof Error ? e.message : String(e)))
+                      .finally(() => setModelsBusy(false));
+                  }}
+                ><Refresh />Refresh models</button>
+                <span style={{ color: 'var(--muted)', fontSize: 'calc(12px * var(--font-scale))' }}>
+                  {modelsNote || providers.map((p) => `${p.id}: ${p.capabilities.models.length || 'none known'}`).join(' · ')}
+                </span>
+              </div>
 
               <label>System session provider</label>
               <select

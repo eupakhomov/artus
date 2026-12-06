@@ -1220,11 +1220,21 @@ class SessionConfigFactoryTest {
 		assertThat(reviewFactory().configOverridesFrom(off).has("review")).isFalse();
 	}
 
-	@Test
-	void anUnknownReviewModelProviderOrTemplateIsA400AtCreation() {
+	private void reviewModelIsChecked() {
 		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(reviewFactory(),
 				"{\"self\":{\"enabled\":true,\"model\":\"gpt-nonesuch\"}}", null)))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("review.self.model");
+	}
+
+	@Test
+	void anUnknownReviewModelProviderOrTemplateIsA400AtCreation() {
+		// models are validated against the list the provider reported (nothing is hardcoded)
+		ModelCatalog.updateLive("claude", java.util.List.of(new ModelCatalog.ModelInfo("sonnet", "Sonnet", "standard")));
+		try {
+			reviewModelIsChecked();
+		} finally {
+			ModelCatalog.clear();
+		}
 		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareDevWithReview(reviewFactory(),
 				"{\"self\":{\"enabled\":true,\"provider\":\"nonesuch\"}}", null)))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("review.self.provider");

@@ -83,6 +83,8 @@ export interface ModelInfo {
   id: string;
   label: string;
   tier: 'cheap' | 'standard' | 'premium' | 'extended';
+  /** accepted when asked for by name, but not offered in pickers nor picked by tier (Codex's hidden models) */
+  hidden?: boolean;
 }
 
 export interface Capabilities {
@@ -384,9 +386,8 @@ export const CODEX_CAPABILITIES: Capabilities = {
   fallbackModel: false,
   updatedInput: false,
   modelSwitch: true,
-  // Codex resolves its own default model/alias with no fixed enumeration we can offer
-  // up front (docs/plan/phase-5.13-codex-provider.md: "no hardcoded Codex model list")
-  // — empty means the frontend falls back to a free-text model field.
+  // No hardcoded catalog: the models come from `codex app-server`'s own `model/list`, reported as a
+  // `models_available` event by every session and by the backend's startup probe (`--probe-models`).
   models: [],
   // pluginDirs (phase 26): Codex has no equivalent of the Claude SDK's `plugins` option — a
   // plugin-kind catalog tool is carried as its `.mcp.json` servers in config.mcp_servers instead.

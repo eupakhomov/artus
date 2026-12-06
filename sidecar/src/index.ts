@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runSession, type SidecarConfig } from './session.js';
+import { probeModels } from './models.js';
 import type { EffortLevel, PermissionMode } from './protocol.js';
 import { log } from './stdio.js';
 
@@ -8,7 +9,8 @@ const PERMISSION_MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'b
 
 function usage(): never {
   console.error(
-    `usage: sidecar --cwd <dir> [--writable-root <dir>] [--resume <provider-session-id>] [--model <m>]
+    `usage: sidecar --probe-models   (print the CLI's models as one models_available line, then exit)
+       sidecar --cwd <dir> [--writable-root <dir>] [--resume <provider-session-id>] [--model <m>]
        [--fallback-model <m>] [--permission-mode ${PERMISSION_MODES.join('|')}]
        [--allowed-tools <csv>] [--disallowed-tools <csv>] [--mcp-config <path.json>]
        [--append-system-prompt <text>] [--context-dir <path>]... [--plugin-dir <path>]...
@@ -68,13 +70,20 @@ function parseArgs(argv: string[]): SidecarConfig {
   return config;
 }
 
-const config = parseArgs(process.argv.slice(2));
-try {
-  if (!statSync(config.cwd).isDirectory()) throw new Error('not a directory');
-} catch {
-  console.error(`sidecar: cwd is not a usable directory: ${config.cwd}`);
-  process.exit(2);
+if (process.argv[2] === '--probe-models') {
+  void probeModels(process.cwd());
+} else {
+  start(parseArgs(process.argv.slice(2)));
 }
 
-log(`starting in ${config.cwd} (pid ${process.pid})`);
-void runSession(config);
+function start(config: SidecarConfig): void {
+  try {
+    if (!statSync(config.cwd).isDirectory()) throw new Error('not a directory');
+  } catch {
+    console.error(`sidecar: cwd is not a usable directory: ${config.cwd}`);
+    process.exit(2);
+  }
+
+  log(`starting in ${config.cwd} (pid ${process.pid})`);
+  void runSession(config);
+}

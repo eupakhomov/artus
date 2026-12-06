@@ -89,21 +89,7 @@ public class SidecarManager {
 			command.addAll(plan.argv());
 			dockerEnv = plan.env();
 		} else {
-			for (String part : provider.command()) {
-				// relative launcher paths (e.g. sidecar/dist/index.js) resolve against the app's cwd
-				command.add(part.contains("/") && !Path.of(part).isAbsolute()
-						? Path.of(part).toAbsolutePath().normalize().toString()
-						: part);
-			}
-			// Fail with an actionable message instead of letting node die with MODULE_NOT_FOUND on a
-			// fresh clone (dist/ is gitignored, and `mvn package` doesn't build the sidecars).
-			command.stream().filter(part -> part.endsWith(".js")).findFirst().ifPresent(script -> {
-				if (!Files.isRegularFile(Path.of(script))) {
-					throw new IllegalStateException("provider '" + session.provider() + "': sidecar not built — "
-							+ script + " is missing; run `npm install && npm run build` in its package directory "
-							+ "(see docs/DEPLOY.md §5)");
-				}
-			});
+			command.addAll(hostCommand(session.provider(), provider));
 			command.addAll(buildArgs(session, mcpConfigFile, resume, extraSystemPrompt));
 		}
 
@@ -199,6 +185,41 @@ public class SidecarManager {
 	void terminateAll() {
 		log.info("terminating {} sidecar(s)", handles.size());
 		handles.keySet().forEach(this::terminate);
+	}
+
+	/**
+	 * The provider's sidecar command with {@code --probe-models}: it prints the provider's models as one
+	 * {@code models_available} line and exits, without a session, a worktree or a prompt ({@code ModelProbeService}).
+	 */
+	public List<String> probeCommand(String providerId) {
+		AppProperties.Provider provider = props.providers().get(providerId);
+		if (provider == null) {
+			throw new IllegalArgumentException("unknown provider: " + providerId);
+		}
+		List<String> command = new ArrayList<>(hostCommand(providerId, provider));
+		command.add("--probe-models");
+		return command;
+	}
+
+	/** The launch command as run on the host: relative launcher paths resolved, the built script checked. */
+	private static List<String> hostCommand(String providerId, AppProperties.Provider provider) {
+		List<String> command = new ArrayList<>();
+		for (String part : provider.command()) {
+			// relative launcher paths (e.g. sidecar/dist/index.js) resolve against the app's cwd
+			command.add(part.contains("/") && !Path.of(part).isAbsolute()
+					? Path.of(part).toAbsolutePath().normalize().toString()
+					: part);
+		}
+		// Fail with an actionable message instead of letting node die with MODULE_NOT_FOUND on a
+		// fresh clone (dist/ is gitignored, and `mvn package` doesn't build the sidecars).
+		command.stream().filter(part -> part.endsWith(".js")).findFirst().ifPresent(script -> {
+			if (!Files.isRegularFile(Path.of(script))) {
+				throw new IllegalStateException("provider '" + providerId + "': sidecar not built — "
+						+ script + " is missing; run `npm install && npm run build` in its package directory "
+						+ "(see docs/DEPLOY.md §5)");
+			}
+		});
+		return command;
 	}
 
 	/**

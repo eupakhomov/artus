@@ -193,7 +193,9 @@ by `name`; the visualize lane exists so a long diagram turn never makes the quic
 PARKED; the next wake starts a fresh conversation) so a long reflection can never block the quick
 dialog and context never accumulates — spawn as `session.system-provider`
 (same dialog; empty = follow `session.default-provider`) at a model from
-`ModelCatalog`'s "cheap" tier for that provider — a Codex system session gets no MCP
+`ModelCatalog`'s "cheap" tier for that provider (no hardcoded model lists: `ModelProbeService` runs each provider's sidecar
+with `--probe-models` at startup — no session, no prompt — saves the result as `models.catalog`, and every session's
+`models_available` refreshes it; Settings → Sessions "Refresh models"; see docs/PROTOCOL.md) — a Codex system session gets no MCP
 tool pre-approval (Codex rejects `allowedTools` outright), so a backend-initiated turn
 needing Linear/memory tools has nobody to answer the resulting approval prompt and
 simply times out.

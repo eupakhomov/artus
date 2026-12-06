@@ -637,7 +637,8 @@ function reduce(view: SessionView, e: Envelope): SessionView {
       v.permissionMode = p['mode'] as PermissionMode;
       break;
     case 'models_available':
-      if (v.capabilities) v.capabilities = { ...v.capabilities, models: p['models'] as Capabilities['models'] };
+      // a hidden model (Codex) is accepted by name but never offered in the picker
+      if (v.capabilities) v.capabilities = { ...v.capabilities, models: (p['models'] as Capabilities['models']).filter((m) => !m.hidden) };
       break;
     case 'model_changed':
       v.model = p['model'] as string;

@@ -16,6 +16,7 @@ import {
   type PermissionMode,
   type ThinkingSetting,
 } from './protocol.js';
+import { claudeModelInfos } from './models.js';
 import { PermissionBridge, readOnlyDenial } from './permissions.js';
 import { log, readLines, writeEvent } from './stdio.js';
 
@@ -664,19 +665,7 @@ export async function runSession(config: SidecarConfig): Promise<never> {
   void q
     .supportedModels()
     .then((models) => {
-      const list = models
-        .filter((m) => m.value !== 'default')
-        .map((m) => ({
-          id: m.value,
-          label: m.displayName,
-          tier: m.value.includes('[1m]')
-            ? ('extended' as const)
-            : m.value.includes('haiku')
-              ? ('cheap' as const)
-              : m.value.includes('opus')
-                ? ('premium' as const)
-                : ('standard' as const),
-        }));
+      const list = claudeModelInfos(models);
       if (list.length > 0) writeEvent({ type: 'models_available', models: list });
     })
     .catch((e: unknown) => log(`supportedModels failed: ${String(e)}`));
