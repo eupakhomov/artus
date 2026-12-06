@@ -675,6 +675,8 @@ export interface TicketSessionCell {
   sessionType: string;
   state: string;
   reviewState: string | null;
+  /** why the review loop waits for the user when a round failed (e.g. the reviewer's provider hit a spend cap) */
+  reviewNote?: string | null;
   prUrl: string | null;
   prCheckStatus: string | null;
   costUsd: number;

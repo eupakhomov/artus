@@ -7,6 +7,7 @@ import de.pamir.agentic.ui.git.GitOpsService;
 import de.pamir.agentic.ui.review.BotProfile;
 import de.pamir.agentic.ui.review.BotActivity;
 import de.pamir.agentic.ui.git.GitWorktreeService;
+import de.pamir.agentic.ui.journal.EventJournal;
 import de.pamir.agentic.ui.journal.JournalPublisher;
 import de.pamir.agentic.ui.review.ReviewRoundRepository;
 import de.pamir.agentic.ui.review.ReviewRoundRepository.Round;
@@ -57,6 +58,7 @@ class ReviewLoopServiceTest {
 	private String head = HEAD1;
 	private List<String> dirty = new ArrayList<>();
 	private long commitsAhead = 3;
+	private final JournalPublisher journalPublisher = mock(JournalPublisher.class);
 	private boolean isAncestor = true;
 	private final List<String> gitCalls = new ArrayList<>();
 
@@ -126,6 +128,7 @@ class ReviewLoopServiceTest {
 			replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), QUEUED, r.headSha(), null, r.verdict(), r.summary(), r.findings(), r.heldFindings(), r.snapshots(), r.notes(), r.answer(), r.startedAt(), null));
 			return true;
 		}
+		@Override public void setSummary(UUID id, String sum) { replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), r.state(), r.headSha(), r.reviewerSessionId(), r.verdict(), sum, r.findings(), r.heldFindings(), r.snapshots(), r.notes(), r.answer(), r.startedAt(), r.completedAt())); }
 		@Override public void finish(UUID id, String st) { replace(id, r -> new Round(r.id(), r.sessionId(), r.stage(), r.round(), st, r.headSha(), r.reviewerSessionId(), r.verdict(), r.summary(), r.findings(), r.heldFindings(), r.snapshots(), r.notes(), r.answer(), r.startedAt(), Instant.now())); }
 	}
 
@@ -184,7 +187,7 @@ class ReviewLoopServiceTest {
 		events = mock(org.springframework.context.ApplicationEventPublisher.class);
 		prs = mock(ReviewPrService.class);
 		when(prs.openOrPush(any())).thenReturn(new ReviewPrService.Outcome("https://github.com/o/r/pull/5", true));
-		loop = new ReviewLoopService(sessions, rounds, sessionService, worktrees, git, mock(JournalPublisher.class), mapper,
+		loop = new ReviewLoopService(sessions, rounds, sessionService, worktrees, git, journalPublisher, mapper,
 				ProviderCatalog.fixedForTest(java.util.Map.of("claude", new ProviderCapabilities(List.of("default", "plan", "bypassPermissions"), true, true, true, true,
 						true, true, true, true, true, true, true, List.of(), true, true, true, "claude-code"))),
 				reviewSettings, prs, gitOps, settingsService, materializer, events);
@@ -409,6 +412,23 @@ class ReviewLoopServiceTest {
 		assertThat(rounds.rows.get(0).state()).isEqualTo("failed");
 		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER); // not on to an unreviewed PR
 		verify(prs, never()).openOrPush(any());
+	}
+
+	@Test
+	void aReviewerWhoseProviderRefusedTheTurnFailsTheRoundAtOnceWithTheProvidersMessageAndNoReminder() {
+		request();
+		Mockito.when(journalPublisher.lastOfType(reviewer.id(), "turn_complete")).thenReturn(Optional.of(
+				new EventJournal.JournalEvent(14, Instant.now(), "turn_complete", mapper.createObjectNode().put("stopReason", "failed: spend cap"))));
+		Mockito.when(journalPublisher.lastOfType(reviewer.id(), "error")).thenReturn(Optional.of(
+				new EventJournal.JournalEvent(13, Instant.now(), "error", mapper.createObjectNode().put("message",
+						"{\"error\":{\"message\":\"You hit your spend cap\"}}"))));
+
+		loop.turnSettled(reviewer.id());
+
+		verify(sessionService, never()).sendUserMessage(eq(reviewer.id()), Mockito.contains("submit_review")); // no pointless nudge
+		assertThat(rounds.rows.get(0).state()).isEqualTo("failed");
+		assertThat(rounds.rows.get(0).summary()).contains("refused by its provider", "You hit your spend cap");
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER);
 	}
 
 	@Test

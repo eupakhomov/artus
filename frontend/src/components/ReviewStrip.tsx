@@ -113,7 +113,7 @@ export function FindingLocation({ f, onOpenFile }: { f: Pick<ReviewFinding, 'pat
 }
 
 function RoundRow({ r, onOpenFile }: { r: ReviewRoundView; onOpenFile?: (path: string, line?: number) => void }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(r.state === 'failed'); // a failed round's reason is the thing to read
   const count = r.findings?.length ?? 0;
   const verdict = r.verdict ? r.verdict.replace('_', ' ') : r.state;
   return (

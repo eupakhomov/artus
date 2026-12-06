@@ -4,6 +4,7 @@ import de.pamir.agentic.ui.journal.EventJournal.JournalEvent;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -26,5 +27,10 @@ public class JournalPublisher {
 		JournalEvent event = journal.append(sessionId, type, payload);
 		bus.publish(sessionId, event);
 		return event;
+	}
+
+	/** The latest journaled event of a type for a session (read side of the facade, for callers that only hold the publisher). */
+	public Optional<JournalEvent> lastOfType(UUID sessionId, String type) {
+		return journal.lastEventOfType(sessionId, type);
 	}
 }

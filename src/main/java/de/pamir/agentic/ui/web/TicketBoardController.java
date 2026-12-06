@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 
+import de.pamir.agentic.ui.review.ReviewRoundRepository;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -35,7 +36,8 @@ public class TicketBoardController {
 
 	/** One session started for a ticket, as the board's row shows it. */
 	public record SessionCell(UUID id, String name, String sessionType, String state, String reviewState, String prUrl, String prCheckStatus,
-							  BigDecimal costUsd, Instant closedAt, boolean hidden) {
+							  BigDecimal costUsd, Instant closedAt, boolean hidden,
+							  /** why the review loop is waiting for the user, when the cause is a failed round */ String reviewNote) {
 	}
 
 	public record Board(List<TicketImportService.TicketSummary> tickets, Instant fetchedAt, boolean cached,
@@ -50,8 +52,11 @@ public class TicketBoardController {
 	private final SessionRepository sessions;
 	private final EventJournal journal;
 	private final TicketLaunchService launches;
+	private final ReviewRoundRepository rounds;
 
-	public TicketBoardController(TicketImportService tickets, SessionRepository sessions, EventJournal journal, TicketLaunchService launches) {
+	public TicketBoardController(TicketImportService tickets, SessionRepository sessions, EventJournal journal, TicketLaunchService launches,
+								 ReviewRoundRepository rounds) {
+		this.rounds = rounds;
 		this.tickets = tickets;
 		this.sessions = sessions;
 		this.journal = journal;
@@ -71,7 +76,15 @@ public class TicketBoardController {
 
 	private SessionCell cell(SessionEntity s) {
 		return new SessionCell(s.id(), s.name(), s.sessionType(), s.state().name(), s.reviewState(), s.prUrl(), s.prCheckStatus(),
-				journal.costToDate(s.id()), s.closedAt(), s.hidden());
+				journal.costToDate(s.id()), s.closedAt(), s.hidden(), reviewNote(s));
+	}
+
+	/** A loop that waits for the user because a round failed says why (e.g. the reviewer's provider hit a spend cap). */
+	private String reviewNote(SessionEntity s) {
+		if (!"awaiting_user".equals(s.reviewState())) {
+			return null;
+		}
+		return rounds.latestAny(s.id()).filter(r -> ReviewRoundRepository.FAILED.equals(r.state())).map(r -> r.summary()).orElse(null);
 	}
 
 	@PostMapping("/launch")

@@ -158,7 +158,8 @@ function SessionCellView({ cell, onOpen }: { cell: TicketSessionCell; onOpen: (i
       <button className="link" disabled={!open} title={open ? 'open this session' : 'closed'} onClick={() => onOpen(cell.id)}>
         <span className={dotClass(cell.state)} title={stateLabel(cell.state)} /> {cell.sessionType === 'aggregate' ? 'aggregate' : cell.name}
       </button>
-      {chip && <span className={`chip rv-${chip.tone}`} title={chip.title}>{chip.label}</span>}
+      {chip && <span className={`chip rv-${chip.tone}`} title={cell.reviewNote ? `${chip.title} — ${cell.reviewNote}` : chip.title}>{chip.label}</span>}
+      {cell.reviewNote && <span className="tb-review-note" title={cell.reviewNote}>{cell.reviewNote}</span>}
       {cell.prUrl && (
         <a className="chip" href={cell.prUrl} target="_blank" rel="noreferrer" title={`pull request${cell.prCheckStatus ? ` — ${cell.prCheckStatus}` : ''}`}>
           <PullRequest /> {cell.prCheckStatus ? cell.prCheckStatus.toLowerCase() : 'PR'}

@@ -39,11 +39,12 @@ class TicketBoardControllerTest {
 		when(launches.pending()).thenReturn(List.of());
 		when(launches.teamServices()).thenReturn(Map.of("ENG", List.of("/eco/orders")));
 
-		TicketBoardController.Board board = new TicketBoardController(tickets, sessions, journal, launches).board(true);
+		TicketBoardController.Board board = new TicketBoardController(tickets, sessions, journal, launches, mock(de.pamir.agentic.ui.review.ReviewRoundRepository.class)).board(true);
 
 		assertThat(board.sessions()).containsOnlyKeys("ENG-1"); // ENG-2 has none
 		assertThat(board.sessions().get("ENG-1")).extracting(TicketBoardController.SessionCell::state).containsExactly("IDLE", "CLOSED");
 		assertThat(board.sessions().get("ENG-1").get(0).reviewState()).isEqualTo("bot_waiting");
+		assertThat(board.sessions().get("ENG-1").get(0).reviewNote()).isNull();
 		assertThat(board.sessions().get("ENG-1").get(0).costUsd()).isEqualByComparingTo("1.25");
 		assertThat(board.teamServices()).containsKey("ENG");
 		verify(tickets).listMyTickets(true); // Refresh bypasses the cache

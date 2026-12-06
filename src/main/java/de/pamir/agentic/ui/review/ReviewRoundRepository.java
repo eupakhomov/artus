@@ -196,6 +196,11 @@ public class ReviewRoundRepository {
 				.param(id).update() == 1;
 	}
 
+	/** Why a round failed (shown in the review panel and on the ticket board); the summary of a failed round is otherwise empty. */
+	public void setSummary(UUID id, String summary) {
+		jdbc.sql("UPDATE review_round SET summary = ? WHERE id = ?").params(summary, id).update();
+	}
+
 	public void finish(UUID id, String state) {
 		jdbc.sql("UPDATE review_round SET state = ?, completed_at = now() WHERE id = ?").params(state, id).update();
 	}

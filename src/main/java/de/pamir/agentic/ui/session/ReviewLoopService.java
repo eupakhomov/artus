@@ -647,6 +647,7 @@ public class ReviewLoopService {
 	 */
 	void failRound(SessionEntity dev, Round round, String why) {
 		rounds.finish(round.id(), ReviewRoundRepository.FAILED);
+		rounds.setSummary(round.id(), why);
 		reviewers.closeAll(dev.id());
 		loopState.set(dev, AWAITING_USER, round.round(), LoopState.maxRounds(dev));
 		boolean group = GroupReviews.isGroupStage(round.stage());
@@ -769,6 +770,12 @@ public class ReviewLoopService {
 			Round round = rounds.findReviewing(reviewer.id()).orElse(null);
 			if (round == null) {
 				sessionService.parkIfIdle(reviewer.id()); // reported (or nothing asked): give the slot back
+				return;
+			}
+			// a provider that refuses the turn (spend cap, auth, outage) would refuse the reminder too: say why instead of nudging
+			Optional<String> refused = ProviderFailure.describe(journal.lastOfType(reviewer.id(), "turn_complete"), journal.lastOfType(reviewer.id(), "error"));
+			if (refused.isPresent()) {
+				failRound(sessions.get(devId), round, "the reviewer's " + reviewer.provider() + " session was refused by its provider — " + refused.get());
 				return;
 			}
 			int times = reviewers.settledSilently(reviewer.id());
