@@ -3,9 +3,9 @@ import { api, ApiError } from '../api/rest';
 import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
 import type { BotProfile, ProviderView, ServiceInfo, Template, TicketBoard, TicketLaunchItem, TicketSummary } from '../protocol';
 import ReviewConfigFields from './ReviewConfigFields';
-import { configFromDraft, draftProblem, launchReviewDraft } from '../reviewModel';
+import { configFromDraft, draftProblem, launchReviewDraft, summarizeReview } from '../reviewModel';
 import type { ReviewDraft } from '../reviewModel';
-import { hasOpenWork, launchKind, suggestedServices } from '../ticketBoardModel';
+import { hasOpenWork, launchKind, serviceMatches, suggestedServices } from '../ticketBoardModel';
 
 /**
  * Starts sessions for the ticket board's selection (phase 28 track T). The shared config is seeded exactly like a quick session
@@ -25,6 +25,7 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
   const [botProfiles, setBotProfiles] = useState<BotProfile[]>([]);
   const [lastConfig, setLastConfig] = useState<Record<string, unknown>>({});
   const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(() => launchReviewDraft(null, []));
+  const [serviceFilter, setServiceFilter] = useState('');
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [included, setIncluded] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(tickets.map((t) => [t.ref, !hasOpenWork(t.ref, board.sessions, board.launches)])));
@@ -113,11 +114,20 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
               </select>
             </>
           )}
-          {!(template && 'review' in template.config) && (
-            <ReviewConfigFields draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
-                                botProfiles={botProfiles} developerProvider="claude" />
-          )}
         </div>
+        {!(template && 'review' in template.config) && (
+          <details className="advanced-toggle">
+            <summary>Review — {summarizeReview(configFromDraft(reviewDraft))}</summary>
+            <div className="form-grid">
+              <ReviewConfigFields draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
+                                  botProfiles={botProfiles} developerProvider="claude" />
+            </div>
+          </details>
+        )}
+        {services.length > 0 && (
+          <input className="tb-service-filter" type="search" value={serviceFilter} onChange={(e) => setServiceFilter(e.target.value)}
+                 placeholder="Filter services…" title="show only the services whose name contains this text (picked services stay visible)" />
+        )}
         <div className="tb-rows">
           {tickets.map((t) => {
             const open = hasOpenWork(t.ref, board.sessions, board.launches);
@@ -133,7 +143,7 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
                 {included[t.ref] && (
                   <div className="tb-services">
                     {services.length === 0 && <span className="rv-hint">no services found under the ecosystem root</span>}
-                    {services.map((s) => (
+                    {services.filter((s) => serviceMatches(s.name, serviceFilter) || list.includes(s.path)).map((s) => (
                       <label key={s.path} className={`chip clickable${list.includes(s.path) ? ' selected' : ''}`} title={s.path}>
                         <input type="checkbox" hidden checked={list.includes(s.path)} onChange={() => toggleService(t.ref, s.path)} />
                         {s.name}

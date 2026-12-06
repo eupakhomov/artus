@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TicketLaunch, TicketSessionCell, TicketSummary } from './protocol';
-import { EMPTY_FILTER, ageLabel, filterTickets, hasOpenWork, launchKind, launchLabel, suggestedServices } from './ticketBoardModel';
+import { EMPTY_FILTER, ageLabel, filterTickets, hasOpenWork, launchKind, launchLabel, serviceMatches, suggestedServices } from './ticketBoardModel';
 
 const t = (ref: string, over: Partial<TicketSummary> = {}): TicketSummary => ({ ref, title: `title ${ref}`, status: 'Todo', ...over });
 const cell = (over: Partial<TicketSessionCell> = {}): TicketSessionCell => ({
@@ -64,5 +64,18 @@ describe('labels', () => {
     expect(launchLabel(launch({ note: 'waiting for a free session slot' }))).toBe('queued — waiting for a free session slot');
     expect(launchLabel(launch({ state: 'failed', error: 'Linear down' }))).toBe('failed — Linear down');
     expect(launchLabel(launch({ state: 'importing' }))).toContain('importing');
+  });
+});
+
+describe('serviceMatches', () => {
+  it('keeps only names containing the typed text, case-insensitively', () => {
+    const names = ['public-api', 'public-mcp', 'billing', 'Publisher'];
+    expect(names.filter((n) => serviceMatches(n, 'pub'))).toEqual(['public-api', 'public-mcp', 'Publisher']);
+    expect(names.filter((n) => serviceMatches(n, ' PUBLIC- '))).toEqual(['public-api', 'public-mcp']);
+  });
+
+  it('shows everything for a blank filter', () => {
+    expect(serviceMatches('billing', '')).toBe(true);
+    expect(serviceMatches('billing', '   ')).toBe(true);
   });
 });

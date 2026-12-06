@@ -1,4 +1,5 @@
 import { configFromDraft, summarizeReview } from '../reviewModel';
+import ModelSelect from './ModelSelect';
 import type { ReviewDraft } from '../reviewModel';
 import type { BotProfile, ProviderView, Template } from '../protocol';
 
@@ -23,7 +24,7 @@ export default function ReviewConfigFields({ draft, onChange, providers, templat
 }) {
   const set = (patch: Partial<ReviewDraft>) => onChange({ ...draft, ...patch });
   const reviewerProvider = draft.provider || developerProvider;
-  const models = providers.find((p) => p.id === reviewerProvider)?.capabilities.models ?? [];
+  const capabilities = providers.find((p) => p.id === reviewerProvider)?.capabilities;
   const num = (value: string, fallback: number) => Math.min(10, Math.max(1, Number(value) || fallback));
   const anything = !!configFromDraft(draft);
   return (
@@ -40,8 +41,7 @@ export default function ReviewConfigFields({ draft, onChange, providers, templat
               <option value="">same provider ({developerProvider})</option>
               {providers.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}
             </select>
-            <input list="rv-models" value={draft.model} onChange={(e) => set({ model: e.target.value })} placeholder="model (empty = provider default)" />
-            <datalist id="rv-models">{models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</datalist>
+            <ModelSelect value={draft.model} onChange={(model) => set({ model })} capabilities={capabilities} providerDefaultLabel="model: provider default" />
             <select value={draft.effort} onChange={(e) => set({ effort: e.target.value })} title="reviewer effort">
               <option value="">effort: default</option>
               {['low', 'medium', 'high', 'xhigh', 'max'].map((e) => <option key={e} value={e}>{e}</option>)}

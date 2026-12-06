@@ -746,6 +746,7 @@ span.rv-loc { color: var(--muted); cursor: default; }
 .tb-session button.link { background: none; border: none; padding: 0; color: var(--text); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
 .tb-session button.link:disabled { cursor: default; color: var(--muted); }
 .tb-launch { width: min(820px, 94vw); }
+.tb-service-filter { margin-top: 12px; width: 100%; }
 .tb-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; max-height: 46vh; overflow-y: auto; }
 .tb-row { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
 .tb-row.off { opacity: .55; }

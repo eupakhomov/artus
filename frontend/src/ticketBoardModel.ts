@@ -51,6 +51,12 @@ export function suggestedServices(team: string | null | undefined, teamServices:
   return mine.filter((p) => known.includes(p));
 }
 
+/** The launch dialog's service filter: case-insensitive substring of the service name; a blank filter shows everything. */
+export function serviceMatches(name: string, filter: string): boolean {
+  const q = filter.trim().toLowerCase();
+  return !q || name.toLowerCase().includes(q);
+}
+
 /** What a row will become: one service = a development session, otherwise an aggregate. */
 export function launchKind(servicePaths: string[]): 'development' | 'aggregate' {
   return servicePaths.length === 1 ? 'development' : 'aggregate';
