@@ -192,7 +192,8 @@ public class SessionController {
 		return service.duplicate(id, request.branch(), request.name(), Boolean.TRUE.equals(request.syncBaseBranch()));
 	}
 
-	public record PatchSessionRequest(BigDecimal costBudgetUsd, String name, Boolean reflectionEnabled, Boolean hidden) {
+	public record PatchSessionRequest(BigDecimal costBudgetUsd, String name, Boolean reflectionEnabled, Boolean hidden,
+										 JsonNode review) {
 	}
 
 	@PatchMapping("/{id}")
@@ -208,6 +209,9 @@ public class SessionController {
 		}
 		if (request.hidden() != null) {
 			service.setHidden(id, request.hidden());
+		}
+		if (request.review() != null) { // an explicit JSON null is a NullNode: switches the loop off
+			service.updateReviewConfig(id, request.review());
 		}
 		return sessions.get(id);
 	}

@@ -17,6 +17,7 @@ const ROWS: [string, string][] = [
   ['e', 'Exposé (all sessions)'],
   ['b', 'sidebar: expanded ↔ rail'],
   ['v', 'grid ↔ focus layout'],
+  ['w', 'ticket board ↔ sessions'],
   ['m', 'memory'],
   ['l', 'skill library'],
   ['u', 'usage'],

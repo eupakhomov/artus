@@ -500,6 +500,22 @@ class AggregateServiceTest {
 	}
 
 	@Test
+	void messageChildFromANonAggregateSessionGoesToTheParentReviewService() {
+		UUID parentId = UUID.randomUUID();
+		SessionEntity parent = SessionEntity.builder().id(parentId).name("dev").provider("claude").repoPath("/r").branch("b").baseBranch("main")
+				.worktreePath("/wt/p").state(SessionState.IDLE).kind("user").build();
+		when(sessions.get(parentId)).thenReturn(parent);
+		ParentReviewService parentReviews = org.mockito.Mockito.mock(ParentReviewService.class);
+		when(parentReviews.messageChild(parent, "billing", "use cents")).thenReturn("sent to billing");
+		AggregateMcpTools tools = new AggregateMcpTools(service, null, sessions, sessionService, null, journalPublisher, mapper);
+
+		assertThatThrownBy(() -> tools.messageChild(parentId.toString(), "billing", "use cents")).hasMessageContaining("aggregate sessions only");
+		tools.setParentReviews(parentReviews);
+
+		assertThat(tools.messageChild(parentId.toString(), "billing", "use cents")).isEqualTo("sent to billing");
+	}
+
+	@Test
 	void aRunningTaskIsLeftAsItIsAndADependentThatHasNotStartedWaitsForTheNewReport() {
 		service.plan(aggId, List.of(task("lib", "lib"), task("app", "app", "lib")));
 		assertThat(service.reopenForMessage(aggId, "lib")).isNull(); // running: nothing to reopen

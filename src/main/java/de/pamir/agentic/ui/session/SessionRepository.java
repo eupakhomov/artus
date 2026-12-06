@@ -38,9 +38,10 @@ public class SessionRepository {
 							allowed_tools, disallowed_tools, mcp_config, env_vars, skill_sources, agent_sources,
 							instructions, thinking, effort, max_turns, fallback_model, cost_budget_usd,
 							kickoff_prompt, state, kind, session_type, ticket_ref, continued_from_id, parent_session_id,
-							reflection_enabled, code_intel, slack_enabled, tools, plugin_dirs, docker_enabled, docker_image, child_config)
+							reflection_enabled, code_intel, slack_enabled, tools, plugin_dirs, docker_enabled, docker_image, child_config,
+							review_config, review_of)
 						VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb,
-							?::jsonb, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?::jsonb)
+							?::jsonb, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?::jsonb, ?::jsonb, ?)
 						""")
 				.params(s.id(), s.name(), s.provider(), json(s.providerConfig()), s.repoPath(), s.rawServicePath(),
 						s.ecosystemPath(), json(s.contextDirs()), s.branch(), s.baseBranch(), s.worktreePath(),
@@ -49,7 +50,7 @@ public class SessionRepository {
 						s.instructions(), s.thinking(), s.effort(), s.maxTurns(), s.fallbackModel(), s.costBudgetUsd(),
 						s.kickoffPrompt(), s.state().name(), s.kind(), s.sessionType(), s.ticketRef(), s.continuedFromId(),
 						s.parentSessionId(), s.reflectionEnabled(), s.codeIntel(), s.slackEnabled(), json(s.tools()), json(s.pluginDirs()),
-						s.dockerEnabled(), s.dockerImage(), json(s.childConfig()))
+						s.dockerEnabled(), s.dockerImage(), json(s.childConfig()), json(s.reviewConfig()), s.reviewOf())
 				.update();
 	}
 
@@ -80,6 +81,15 @@ public class SessionRepository {
 		return jdbc.sql("SELECT * FROM session ORDER BY created_at DESC").query(rowMapper).list();
 	}
 
+	/** Every session (any state, newest first) that was started for one of these tickets; {@code refs} are upper-case identifiers. */
+	public List<SessionEntity> findByTicketRefs(java.util.Collection<String> refs) {
+		if (refs.isEmpty()) {
+			return List.of();
+		}
+		return jdbc.sql("SELECT * FROM session WHERE upper(ticket_ref) = ANY(?::text[]) AND kind <> 'system' AND review_of IS NULL ORDER BY created_at DESC")
+				.params((Object) refs.toArray(String[]::new)).query(rowMapper).list();
+	}
+
 	public List<SessionEntity> findByStates(List<SessionState> states) {
 		return jdbc.sql("SELECT * FROM session WHERE state = ANY(?::text[]) ORDER BY created_at")
 				.params((Object) states.stream().map(Enum::name).toArray(String[]::new))
@@ -94,7 +104,7 @@ public class SessionRepository {
 
 	/** The most recently closed user-facing sessions, newest close first (sidebar History). */
 	public List<SessionEntity> findRecentlyClosed(int limit) {
-		return jdbc.sql("SELECT * FROM session WHERE state = 'CLOSED' AND kind <> 'system' "
+		return jdbc.sql("SELECT * FROM session WHERE state = 'CLOSED' AND kind <> 'system' AND review_of IS NULL "
 						+ "ORDER BY closed_at DESC NULLS LAST, updated_at DESC LIMIT ?")
 				.param(limit).query(rowMapper).list();
 	}
@@ -139,6 +149,29 @@ public class SessionRepository {
 	public void updateDocker(UUID id, boolean enabled, String image) {
 		jdbc.sql("UPDATE session SET docker_enabled = ?, docker_image = ?, updated_at = now() WHERE id = ?")
 				.params(enabled, image, id).update();
+	}
+
+	/** Phase 28: the stored {@code review} block (null = loop off); only allowed while no round exists — the caller checks. */
+	public void updateReviewConfig(UUID id, JsonNode config) {
+		jdbc.sql("UPDATE session SET review_config = ?::jsonb, updated_at = now() WHERE id = ?")
+				.params(json(config), id).update();
+	}
+
+	/** Phase 28: the loop's state on a developer session; null clears it. */
+	public void updateReviewState(UUID id, String state) {
+		jdbc.sql("UPDATE session SET review_state = ?, updated_at = now() WHERE id = ?").params(state, id).update();
+	}
+
+	/** Phase 28: reviewer sessions of one developer (any state), oldest first. */
+	public List<SessionEntity> findReviewersOf(UUID developerId) {
+		return jdbc.sql("SELECT * FROM session WHERE review_of = ? ORDER BY created_at")
+				.params(developerId).query(rowMapper).list();
+	}
+
+	/** Phase 28: developer sessions whose loop is in one of {@code states} (the 30 s tick). */
+	public List<SessionEntity> findByReviewState(List<String> states) {
+		return jdbc.sql("SELECT * FROM session WHERE review_state = ANY(?::text[]) ORDER BY created_at")
+				.params((Object) states.toArray(String[]::new)).query(rowMapper).list();
 	}
 
 	public void updateName(UUID id, String name) {
@@ -187,6 +220,11 @@ public class SessionRepository {
 				.params(id).update();
 	}
 
+	/** A check that could not be made: only the time is recorded, so the next one waits for the interval; status and head stay. */
+	public void touchPrCheck(UUID id, Instant checkedAt) {
+		jdbc.sql("UPDATE session SET pr_checked_at = ? WHERE id = ?").params(Timestamp.from(checkedAt), id).update();
+	}
+
 	public void updatePrCheck(UUID id, String status, String headSha, Instant checkedAt) {
 		jdbc.sql("UPDATE session SET pr_check_status = ?, pr_head_sha = ?, pr_checked_at = ? WHERE id = ?")
 				.params(status, headSha, Timestamp.from(checkedAt), id).update();
@@ -211,9 +249,13 @@ public class SessionRepository {
 				.params(channel, threadTs).query(rowMapper).optional();
 	}
 
-	/** Sessions with an open PR whose status is still PENDING and due for another check. */
+	/**
+	 * Sessions with a PR whose status is still PENDING — or ERROR on a session that is still open (gh failed repeatedly; it is
+	 * retried until gh answers again) — and due for another check.
+	 */
 	public List<SessionEntity> findAwaitingPrCheck(Instant cutoff) {
-		return jdbc.sql("SELECT * FROM session WHERE pr_url IS NOT NULL AND pr_check_status = 'PENDING' "
+		return jdbc.sql("SELECT * FROM session WHERE pr_url IS NOT NULL AND (pr_check_status = 'PENDING' "
+						+ "OR (pr_check_status = 'ERROR' AND state NOT IN ('CLOSED', 'CLOSING', 'FAILED'))) "
 						+ "AND (pr_checked_at IS NULL OR pr_checked_at <= ?) ORDER BY created_at")
 				.params(Timestamp.from(cutoff))
 				.query(rowMapper).list();
@@ -357,6 +399,9 @@ public class SessionRepository {
 				rs.getString("crash_reason"),
 				rs.getBoolean("docker_enabled"),
 				rs.getString("docker_image"),
-				readNode(rs.getString("child_config")));
+				readNode(rs.getString("child_config")),
+				readNode(rs.getString("review_config")),
+				rs.getObject("review_of", UUID.class),
+				rs.getString("review_state"));
 	}
 }

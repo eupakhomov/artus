@@ -1094,6 +1094,102 @@ class SessionStateMachineTest {
 		assertThat(sessionService.pendingPermissions().peek(s.id(), "p1").get().toolName()).isEqualTo("Bash");
 	}
 
+	// ------------------------------------------------------------------ phase 28: the review loop's own tools
+
+	private void toolRequest(SessionEntity s, String tool, String requestId) {
+		sessionService.onSidecarEvent(s.id(), mapper.readTree("{\"type\":\"permission_request\",\"requestId\":\"" + requestId
+				+ "\",\"toolName\":\"" + tool + "\",\"input\":{}}"));
+	}
+
+	private SessionEntity loopSession(boolean reviewer) {
+		SessionEntity base = session(SessionState.RUNNING);
+		SessionEntity s = reviewer ? base.toBuilder().reviewOf(UUID.randomUUID()).build()
+				: base.toBuilder().reviewConfig(mapper.readTree("{\"self\":{\"enabled\":true}}")).build();
+		sessions.seed(s);
+		sidecars.spawn(s, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		return s;
+	}
+
+	@Test
+	void theLoopsOwnToolsAreAnsweredByTheBackendForADeveloperAndItsReviewerWithNoPrompt() {
+		SessionEntity dev = loopSession(false);
+		toolRequest(dev, "mcp__memory__request_review", "r1");
+		assertThat(sessions.get(dev.id()).state()).isEqualTo(SessionState.RUNNING);
+		assertThat(sessionService.pendingPermissions().peek(dev.id(), "r1")).isEmpty();
+		assertThat(sidecars.sentTo(dev.id())).anyMatch(l -> l.contains("permission_response") && l.contains("\"allow\"") && !l.contains("source"));
+
+		SessionEntity reviewer = loopSession(true);
+		toolRequest(reviewer, "mcp__memory__submit_review", "r2");
+		assertThat(sessions.get(reviewer.id()).state()).isEqualTo(SessionState.RUNNING);
+		assertThat(sidecars.sentTo(reviewer.id())).anyMatch(l -> l.contains("permission_response") && l.contains("\"allow\""));
+	}
+
+	@Test
+	void nothingElseIsAutoApprovedAndASessionOutsideALoopStillGetsThePrompt() {
+		SessionEntity dev = loopSession(false);
+		toolRequest(dev, "mcp__memory__spawn_child_session", "r1");
+		toolRequest(dev, "Bash", "r2");
+		assertThat(sessions.get(dev.id()).state()).isEqualTo(SessionState.WAITING_INPUT);
+		assertThat(sessionService.pendingPermissions().peek(dev.id(), "r1")).isPresent();
+
+		SessionEntity plain = runningWithSidecar();
+		toolRequest(plain, "mcp__memory__request_review", "r3");
+		assertThat(sessions.get(plain.id()).state()).isEqualTo(SessionState.WAITING_INPUT);
+	}
+
+	@Test
+	void anythingElseALoopReviewerAsksForIsDeniedAtOnceWithAReasonButADeveloperAndAUserReviewSessionStillGetThePrompt() {
+		SessionEntity reviewer = loopSession(true);
+		toolRequest(reviewer, "Bash", "d1");
+
+		assertThat(sessions.get(reviewer.id()).state()).isEqualTo(SessionState.RUNNING); // never WAITING_INPUT: nobody is there
+		assertThat(sessionService.pendingPermissions().peek(reviewer.id(), "d1")).isEmpty();
+		assertThat(sidecars.sentTo(reviewer.id())).anyMatch(l -> l.contains("permission_response") && l.contains("\"deny\"")
+				&& l.contains("review by reading") && !l.contains("source"));
+
+		SessionEntity userReview = session(SessionState.RUNNING).toBuilder().sessionType("review").build(); // no review_of: a person drives it
+		sessions.seed(userReview);
+		sidecars.spawn(userReview, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		toolRequest(userReview, "Bash", "d2");
+		assertThat(sessions.get(userReview.id()).state()).isEqualTo(SessionState.WAITING_INPUT);
+	}
+
+	@Test
+	void aReviewersCostCountsAgainstItsDevelopersBudget() {
+		SessionEntity dev = session(SessionState.IDLE).toBuilder().costBudgetUsd(new BigDecimal("2.00")).build();
+		sessions.seed(dev);
+		sidecars.spawn(dev, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+		SessionEntity reviewer = session(SessionState.IDLE).toBuilder().reviewOf(dev.id()).build();
+		sessions.seed(reviewer);
+		journal.setCostToDate(dev.id(), new BigDecimal("0.50"));
+		journal.setCostToDate(reviewer.id(), new BigDecimal("1.75"));
+
+		assertThatThrownBy(() -> sessionService.sendUserMessage(dev.id(), "more")).hasMessageContaining("budget exhausted");
+	}
+
+	@Test
+	void aReviewersApprovalPromptNoLongerStallsTheLoopSoItsDeveloperIsNotAskedToStepIn() {
+		SessionEntity dev = session(SessionState.PARKED);
+		SessionEntity reviewer = session(SessionState.RUNNING).toBuilder().reviewOf(dev.id()).name("review: x").build();
+		sessions.seed(reviewer);
+		sidecars.spawn(reviewer, null, false, null, e -> {
+		}, (h, c) -> {
+		});
+
+		permissionRequest(reviewer, "p1");
+		permissionRequest(reviewer, "p2");
+
+		// both were denied at once (the reviewer only has its read-only tools): nothing waits, so "reviewer needs you" is not raised
+		assertThat(sessions.get(reviewer.id()).state()).isEqualTo(SessionState.RUNNING);
+		assertThat(journal.countEventType(dev.id(), "review_attention")).isZero();
+	}
+
 	@Test
 	void theFirstDecisionWinsAndTheSecondIsToldItIsTooLate() {
 		SessionEntity s = runningWithSidecar();

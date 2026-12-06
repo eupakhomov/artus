@@ -450,6 +450,29 @@ class SlackSessionMirrorTest {
 	}
 
 	@Test
+	void eachReviewRoundIsOneShortLine_findingsThemselvesAreNeverPosted() throws Exception {
+		SessionEntity s = session("dev");
+		emit(s, "state_changed", "{\"state\":\"CREATING\"}");
+		FakeSlack.await(() -> slack.of("post").size() == 1);
+		emit(s, "review_completed", "{\"stage\":\"A\",\"round\":1,\"verdict\":\"changes_requested\",\"summary\":\"x\","
+				+ "\"findings\":[{\"id\":\"R1-1\",\"body\":\"secret <!channel> finding text\"},{\"id\":\"R1-2\",\"body\":\"b\"}]}");
+		emit(s, "review_completed", "{\"stage\":\"B\",\"round\":1,\"summary\":\"x\",\"findings\":[{\"id\":\"gh-1\",\"body\":\"c\"}]}");
+		emit(s, "review_completed", "{\"stage\":\"I\",\"round\":1,\"verdict\":\"approve\",\"summary\":\"x\",\"findings\":[]}");
+		emit(s, "review_held", "{\"stage\":\"A\",\"round\":2}");
+		emit(s, "review_pr_opened", "{\"url\":\"https://github.com/o/r/pull/9\",\"opened\":true}");
+		emit(s, "review_pr_opened", "{\"url\":\"https://github.com/o/r/pull/9\",\"opened\":false}"); // adopted, not opened by the loop: silent
+		emit(s, "ci_failure_delivered", "{\"round\":1,\"sha\":\"abc\"}");
+		emit(s, "review_attention", "{\"reviewerName\":\"review: x\",\"state\":\"WAITING_INPUT\"}");
+		FakeSlack.await(() -> slack.of("post").size() >= 8);
+		Thread.sleep(300);
+		String text = slack.of("post").stream().map(SlackSessionMirrorTest::textOf).reduce("", (a, b) -> a + "\n" + b);
+		assertThat(slack.of("post")).hasSize(8);
+		assertThat(text).contains("Self-review round 1", "changes requested, 2 findings", "PR bot review received", "1 comment sent to the agent",
+				"Integration review round 1", "Review round 2 is held", "pull/9", "CI is failing", "waiting for an approval");
+		assertThat(text).doesNotContain("secret").doesNotContain("<!channel>"); // the findings stay in the dashboard
+	}
+
+	@Test
 	void theCrossServiceSummaryIsPostedMaskedAndEscaped() {
 		SessionEntity s = session("rollout");
 		emit(s, "aggregate_summary", "{\"summary\":\"## Done\\nlib adds currency, merge lib first <!here>\"}");

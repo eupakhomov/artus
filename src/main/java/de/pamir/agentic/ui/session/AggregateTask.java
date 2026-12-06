@@ -20,6 +20,11 @@ public record AggregateTask(UUID aggregateId, String key, String servicePath, St
 	public static final String RUNNING = "running";
 	/** The child reported {@code done}; its dependents may start. */
 	public static final String DONE = "done";
+	/**
+	 * Phase 28 track X (contract review): a {@code publishes} task's child reported done; a reviewer checks the artifact's contract against
+	 * its consumers before the pull request opens. The aggregate may {@code message_child} it back to {@code running} to fix findings.
+	 */
+	public static final String IN_REVIEW = "in_review";
 	/** Publishing chain (a {@code publishes} task, decision 5a): the child reported done; the backend is pushing and opening its PR. */
 	public static final String PUSHING = "pushing";
 	/** The PR is open and its CI is watched; the user merges on GitHub (Artus never merges). */

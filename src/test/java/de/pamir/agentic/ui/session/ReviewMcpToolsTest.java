@@ -111,6 +111,19 @@ class ReviewMcpToolsTest {
 	}
 
 	@Test
+	void aLoopReviewerMustReportThroughSubmitReviewNotToGithub() {
+		FakeSessionRepository sessions = new FakeSessionRepository();
+		SessionEntity reviewer = session("review", "https://github.com/acme/widget/pull/7").toBuilder().reviewOf(UUID.randomUUID()).build();
+		sessions.seed(reviewer);
+		List<Call> calls = new java.util.ArrayList<>();
+		ReviewMcpTools tools = tools(sessions, fakeGitOps(Optional.empty(), calls, null), new FakeEventJournal(fakeProps()));
+
+		assertThatThrownBy(() -> tools.submitPrReview(reviewer.id().toString(), "COMMENT", "x", null))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("submit_review");
+		assertThat(calls).isEmpty(); // nothing reached GitHub
+	}
+
+	@Test
 	void aDevelopmentSessionCallingItGetsAToolError() {
 		FakeSessionRepository sessions = new FakeSessionRepository();
 		SessionEntity session = session("development", null);

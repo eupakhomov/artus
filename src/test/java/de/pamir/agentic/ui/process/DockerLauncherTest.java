@@ -186,6 +186,26 @@ class DockerLauncherTest {
 	}
 
 	@Test
+	void aCrossServiceReviewerInDockerGetsOnlyItsScratchDirOfExportsNoRepositoryAtAll() throws Exception {
+		// phase 28 track X (decision X6 revised): exports + backend-computed diffs, so no .git of any service is mounted or validated
+		Path eco = Files.createDirectories(tmp.resolve("eco"));
+		Files.delete(worktree.resolve(".git"));
+		SessionEntity reviewer = SessionEntity.builder().id(id).name("review: agg").provider("claude").sessionType("review").reviewOf(UUID.randomUUID())
+				.repoPath(SessionEntity.SNAPSHOT_SET_REPO).ecosystemPath(eco.toString()).branch("snapshots").baseBranch("-")
+				.worktreePath(worktree.toString()).state(SessionState.STARTING)
+				.contextDirs(List.of()).pluginDirs(List.of()).allowedTools(List.of()).disallowedTools(List.of()).tools(List.of())
+				.dockerEnabled(true).dockerImage("artus-session:test").build();
+
+		var plan = launcher.plan(reviewer, List.of("node", "x"), null, Map.of());
+
+		assertThat(plan.argv()).contains("type=bind,src=" + worktree + ",dst=" + worktree);
+		assertThat(plan.argv()).contains("type=bind,src=" + eco + ",dst=" + eco + ",readonly");
+		assertThat(plan.argv().stream().filter(a -> a.contains(".git") || a.contains("worktrees"))).isEmpty();
+		assertThat(reviewer.cwdPath()).isEqualTo(worktree.toString());
+		assertThat(reviewer.scratchOnly()).isTrue();
+	}
+
+	@Test
 	void aSystemSessionInDockerGetsOnlyItsScratchDir() throws Exception {
 		// decision 14: scratch dir rw, nothing else mounted, no git plumbing
 		Files.delete(worktree.resolve(".git"));

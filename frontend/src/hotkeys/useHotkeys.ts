@@ -23,6 +23,7 @@ export interface HotkeyActions {
   cycleSidebar: () => void;
   /** phase 16: grid ↔ focus layout */
   toggleLayoutMode: () => void;
+  toggleTicketBoard: () => void;
   /** phase 16: restore + focus the session that has waited longest for a permission answer */
   jumpToNeedsYou: () => void;
   /** true while any Dashboard-level dialog (including the cheatsheet/Exposé) is open */
@@ -155,6 +156,9 @@ export function useHotkeys(actions: HotkeyActions): void {
           return;
         case 'v':
           a.toggleLayoutMode();
+          return;
+        case 'w':
+          a.toggleTicketBoard();
           return;
         case 'a':
           a.jumpToNeedsYou();

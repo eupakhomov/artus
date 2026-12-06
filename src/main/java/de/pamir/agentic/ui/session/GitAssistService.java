@@ -66,6 +66,11 @@ public class GitAssistService {
 	}
 
 	public PrSuggestion suggestPr(UUID sessionId) {
+		return suggestPr(sessionId, SystemTurnLane.INTERACTIVE);
+	}
+
+	/** The lane matters for backend-initiated drafts: a loop's PR must not make the dashboard's own dialogs report "busy". */
+	public PrSuggestion suggestPr(UUID sessionId, SystemTurnLane lane) {
 		SessionEntity session = sessions.get(sessionId);
 		Path worktree = Path.of(session.worktreePath());
 		List<GitOpsService.LogEntry> log = gitOps.logVsBase(worktree, session.baseBranch(), 20);
@@ -88,7 +93,7 @@ public class GitAssistService {
 				+ "form {\"title\": \"a concise PR title\", \"body\": \"a short GitHub-flavored markdown "
 				+ "description: a 1-2 sentence summary followed by a bullet list of the key changes, no "
 				+ "top-level heading\"}.").formatted(SystemTurnClient.truncate(diff, MAX_DIFF_CHARS), ticketNote);
-		JsonNode node = systemTurnClient.json(prompt, SystemTurnLane.INTERACTIVE, TIMEOUT);
+		JsonNode node = systemTurnClient.json(prompt, lane, TIMEOUT);
 		String body = node.path("body").asText("").strip();
 		String llmTitle = node.path("title").asText("").strip();
 		// deterministic: a PR's title is the newest commit's subject when one exists, rather than a

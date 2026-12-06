@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { ticketWaitCopy } from '../ticketCopy';
 import { api, ApiError } from '../api/rest';
-import { pickDefaultBranch, type PrInfo, type ProviderView, type ServicesResponse, type SessionType, type Template } from '../protocol';
+import { pickDefaultBranch, type BotProfile, type PrInfo, type ProviderView, type ServicesResponse, type SessionType, type Template } from '../protocol';
 import { useTicketImport, type TicketImportOutcome } from '../hooks/useTicketImport';
 import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
 import TicketPickerDialog from './TicketPickerDialog';
+import ReviewConfigFields from './ReviewConfigFields';
+import { configFromDraft, draftFromConfig, draftProblem, emptyReviewDraft, summarizeReview } from '../reviewModel';
+import type { ReviewDraft } from '../reviewModel';
 
 /**
  * Minimal create flow: service + branch + prompt (optionally filled in from a Linear ticket
@@ -47,6 +50,11 @@ export default function QuickSessionDialog({
   const [prUrl, setPrUrl] = useState<string | null>(null);
   const [reviewBranches, setReviewBranches] = useState<string[]>([]);
 
+  /** phase 28: seeded from the last session's `review` block (the same snapshot everything else here comes from) */
+  const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(emptyReviewDraft());
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [providers, setProviders] = useState<ProviderView[]>([]);
+  const [botProfiles, setBotProfiles] = useState<BotProfile[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const branchInputRef = useRef<HTMLInputElement>(null);
@@ -64,7 +72,10 @@ export default function QuickSessionDialog({
     api.listTemplates().then(setTemplates).catch(() => setTemplates([]));
     api.ticketImportEnabled().then((r) => { setTicketImportEnabled(r.enabled); setTicketImportWarm(r.warm); setTicketImportQueued(r.busy); })
       .catch(() => setTicketImportEnabled(false));
+    api.lastSessionConfig().then((c) => setReviewDraft(draftFromConfig((c as Record<string, unknown>)['review']))).catch(() => undefined);
+    api.reviewSettings().then((r) => setBotProfiles(r.botProfiles)).catch(() => undefined);
     Promise.all([api.getSettings(), api.listProviders()]).then(([settings, providers]) => {
+      setProviders(providers);
       const models = providers.find((p: ProviderView) => p.id === settings.defaultProvider)?.capabilities.models ?? [];
       setDefaultProviderModelIds(models.map((m) => m.id));
     }).catch(() => setDefaultProviderModelIds([]));
@@ -140,6 +151,11 @@ export default function QuickSessionDialog({
         for (const key of Object.keys(template.config)) delete overrides[key];
         delete overrides['skillSources'];
         delete overrides['agentSources'];
+      }
+      if (sessionType === 'development' && !(template && 'review' in template.config)) {
+        const problem = draftProblem(reviewDraft);
+        if (problem) throw new Error(problem);
+        overrides['review'] = configFromDraft(reviewDraft); // explicit null = off, even when the last session had a loop
       }
       if (resolvedTicketRef) overrides['ticketRef'] = resolvedTicketRef;
       if (recommendedModel) overrides['model'] = recommendedModel;
@@ -283,6 +299,21 @@ export default function QuickSessionDialog({
                 title="the new worktree branch to create — branched off the repo's default branch (or the template's, if it sets one)"
               />
             </>
+          )}
+
+          {sessionType === 'development' && !(template && 'review' in template.config) && (
+            reviewOpen ? (
+              <ReviewConfigFields draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
+                                  botProfiles={botProfiles} developerProvider="claude" />
+            ) : (
+              <>
+                <label>Review</label>
+                <div className="rv-config">
+                  <span className="rv-hint" style={{ margin: 0 }}>{summarizeReview(configFromDraft(reviewDraft))}</span>{' '}
+                  <button type="button" onClick={() => setReviewOpen(true)}>Edit…</button>
+                </div>
+              </>
+            )
           )}
 
           <label>Prompt</label>

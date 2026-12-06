@@ -170,4 +170,9 @@ final class FakeSessionRepository extends SessionRepository {
 	public List<SessionEntity> findByParent(UUID parentId) {
 		return byId.values().stream().filter(e -> parentId.equals(e.parentSessionId())).toList();
 	}
+
+	@Override
+	public List<SessionEntity> findReviewersOf(UUID developerId) {
+		return byId.values().stream().filter(e -> developerId.equals(e.reviewOf())).toList();
+	}
 }

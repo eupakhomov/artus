@@ -1,9 +1,9 @@
-# Artus — Multi-Session Manager for Codex and Codex
+# Artus — Multi-Session Manager for Claude Code and Codex
 
 Spring Boot backend + React dashboard for running parallel coding-agent sessions
-(Codex via the Codex Agent SDK, or Codex via `codex app-server`), each in its
+(Claude Code via the Claude Agent SDK, or Codex via `codex app-server`), each in its
 own git worktree, driven through per-session Node sidecar processes. Single user, LAN
-deployment, PostgreSQL persistence. Renamed from `Codex-ui` in 2026-09 — the
+deployment, PostgreSQL persistence. Renamed from `claude-ui` in 2026-09 — the
 `ARTUS_*` env vars still work as fallbacks (see `application.yaml`), everything
 else (config prefix, package, DB name, file names) uses the new name only.
 
@@ -12,7 +12,7 @@ else (config prefix, package, DB name, file names) uses the new name only.
 ```
 ├─ src/                    # Spring Boot backend (Java 25, Boot 4.x, package de.pamir.agentic.ui)
 │  └─ main/resources/db/migration/   # Flyway migrations — the ONLY way schema changes
-├─ sidecar/                # Node + TypeScript session engine (Codex Agent SDK) — Phase 1
+├─ sidecar/                # Node + TypeScript session engine (Claude Agent SDK) — Phase 1
 ├─ sidecar-codex/          # Codex CLI provider adapter (codex app-server JSON-RPC) — Phase 5.13
 ├─ frontend/               # Vite + React dashboard — Phase 3
 ├─ docker-compose.yaml     # PostgreSQL 17 (pgvector image)
@@ -23,7 +23,8 @@ else (config prefix, package, DB name, file names) uses the new name only.
 │  ├─ DEPLOY.md            # Deploying on macOS — prereqs, run, update, optional integrations
 │  ├─ SLACK.md             # Slack app setup, tokens, env vars, troubleshooting (phase 18)
 │  └─ DEMO-MEDIA.md        # Re-shooting the demo screenshots + screencast (phase 24)
-└─ AGENTS.md               # this file
+├─ CLAUDE.md               # agent guide for Claude Code (AGENTS.md mirrors it — keep both in sync)
+└─ AGENTS.md               # this file (same content as CLAUDE.md, for Codex)
 ```
 
 Work proceeds phase by phase (`docs/plan/phase-*.md`). Each phase has a Definition of
@@ -36,10 +37,10 @@ architectural choice — most have been explicitly decided.
 | Tool | Version | Notes |
 |---|---|---|
 | JDK | 25 (Temurin) | WSL: installed at `~/.jdks/jdk-25.0.4.1+1`, exported in `~/.bashrc`. IntelliJ manages its own JDK 25 separately |
-| Node | ≥ 22 LTS | via nvm (`~/.nvm`); needed by `sidecar/` and `frontend/`, not by the `Codex` CLI (native binary) |
+| Node | ≥ 22 LTS | via nvm (`~/.nvm`); needed by `sidecar/` and `frontend/`, not by the `claude` CLI (native binary) |
 | Docker | any recent | Postgres runs in Docker Desktop (Windows). WSL integration may be OFF — see DB section |
-| Codex CLI | logged in | sidecars use the invoking user's `~/.Codex` credentials |
-| codex CLI | logged in (optional) | only needed for `provider: codex` sessions; sidecar-codex uses the invoking user's `~/.codex` credentials (`codex login` once, interactively) — same posture as the `Codex` CLI row above |
+| claude CLI | logged in | sidecars use the invoking user's `~/.claude` credentials |
+| codex CLI | logged in (optional) | only needed for `provider: codex` sessions; sidecar-codex uses the invoking user's `~/.codex` credentials (`codex login` once, interactively) — same posture as the `claude` CLI row above |
 
 ## Build & test (CLI)
 
@@ -178,7 +179,7 @@ ship two entries out of the box:
 ```yaml
 artus:
   providers:
-    Codex:
+    claude:
       command: ["node", "sidecar/dist/index.js"]
     codex:
       command: ["node", "sidecar-codex/dist/index.js"]
@@ -207,9 +208,9 @@ npm run drive -- --cwd /path/to/dir           # manual REPL driver for the NDJSO
 
 One sidecar process per session; stdout is protocol NDJSON only, logs go to stderr.
 The NDJSON contract is the provider adapter interface — keep it provider-neutral
-(`providerSessionId`, capabilities handshake), Codex specifics stay inside the sidecar.
+(`providerSessionId`, capabilities handshake), Claude specifics stay inside the sidecar.
 Once the backend has asked a sidecar to stop (`shutdown` or stdin closed), an error from the agent stream is
-only logged to stderr and the sidecar exits 0 (`classifyStreamFailure`): the Codex Agent SDK otherwise throws the
+only logged to stderr and the sidecar exits 0 (`classifyStreamFailure`): the Claude Agent SDK otherwise throws the
 text of the last turn that ended in an error result — an interrupt, max turns — when the process exits.
 
 ## Codex provider adapter (Phase 5.13)
@@ -221,20 +222,20 @@ npm test                                            # vitest — rpc.ts, mcp.ts,
 
 Second adapter implementation, wrapping `codex app-server`'s JSON-RPC-over-stdio
 protocol (not `codex exec`, which is non-interactive and can't do the tool-approval
-round trip) — translated to the same NDJSON adapter protocol v1 the Codex sidecar
+round trip) — translated to the same NDJSON adapter protocol v1 the Claude sidecar
 speaks. `sidecar-codex/src/protocol.ts`/`stdio.ts` are synced copies of `sidecar/`'s
 shared, provider-neutral types (a plain copy, not a cross-package import, to avoid
 coupling the two packages' build order — keep both in sync if protocol v1 changes).
-Narrower capability set than Codex's: no plan mode, no `acceptEdits`, no custom
-agents (`agentSources`) — Codex has no equivalent to Codex's static subagent files at
+Narrower capability set than Claude's: no plan mode, no `acceptEdits`, no custom
+agents (`agentSources`) — Codex has no equivalent to Claude's static subagent files at
 all, confirmed permanently infeasible, not just deferred. An explicit `plan`/
 `acceptEdits` permission mode or a non-empty `agentSources` on a `codex` session is
 rejected at creation time, not silently downgraded. Skills and MCP **are** supported
 (as of the 2026-08-30 follow-up): skills via `skills/extraRoots/set` pointing at the
-worktree's already-materialized `.Codex/skills/` (Codex reads the same `SKILL.md`
+worktree's already-materialized `.claude/skills/` (Codex reads the same `SKILL.md`
 format), MCP via `thread/start`'s `config.mcp_servers` (thread-scoped, not the global
 `codex mcp add` registration) — `sidecar-codex/src/mcp.ts` translates the same
-Codex-shaped `mcpConfig` file the backend already writes, passing any bearer token as
+Claude-shaped `mcpConfig` file the backend already writes, passing any bearer token as
 a named env var on the spawned child (Codex's own auth mechanism) rather than an
 inline header. Codex reports token counts but no per-turn USD, so `costUsd` is
 estimated backend-side (`SessionService.applyCodexCostEstimate`) from a
@@ -361,7 +362,7 @@ the backend's environment):
 | `ARTUS_MEMORY_ROOT` | `~/agentic-memory` | *Default* for the managed semantic-memory root (`memory.root` persisted setting) — an Obsidian-compatible vault of Markdown files with YAML frontmatter; the DB is a rebuildable search index over it, not the source of truth |
 | `ARTUS_VOYAGE_API_KEY` | — | Voyage AI API key (a secret — env var only); enables the library's "vectorize" setting + semantic search (`VoyageEmbeddingClient`, voyage-3.5-lite, pgvector) **and** memory's dense-search arm. Unset = those features fall back to sparse-only (Postgres FTS + trigram for memory), everything else works |
 | `ARTUS_SLACK_ENABLED` (+ `_BOT_TOKEN`, `_APP_TOKEN`, `_CHANNEL`, `_ALLOWED_USERS`, `_VERBOSE`, `ARTUS_PUBLIC_URL`) | off | Slack mirroring (phase 18, `docs/SLACK.md`). Off = no Slack beans at all. Tokens are secrets (env only); `_CHANNEL` is a channel **ID**; `_ALLOWED_USERS` is a comma-separated allowlist of Slack member IDs, **empty = every inbound message and click is ignored**. `ARTUS_SLACK_START_ENABLED` (default off) additionally lets those users start review/development sessions by mentioning the bot (`@bot review <PR>`, `@bot dev <service> <branch> [prompt]`, and `review-with`/`dev-with <template> …` to start from a session template; the new session inherits the last session's settings incl. permission mode, exactly like the dashboard quick start). Per session it is opt-in (`slackEnabled`; create-dialog checkbox, default from Settings → Slack); a child follows its parent; the system session never posts. Tool inputs are secret-masked unless `_VERBOSE`. |
-| `ARTUS_LINEAR_API_KEY` | — | Linear personal API key (a secret — env var only, never persisted); enables "Import ticket" in the create dialog (phase 19: with the key set, the ticket list comes straight from Linear's GraphQL API with no LLM turn and import inlines the issue + comments into a single no-tool Haiku turn — `LinearApiClient`, falling back to the MCP system-turn path with a WARN on any API failure; OAuth mode always uses the MCP path). When configured (or the OAuth toggle is on), the Linear MCP server is also layered by default into every regular session's `mcpConfig` (`SessionService.linearMcpServer()`/`withDefaultLinearMcp()`), restricted to the **Linear allowed tools** list (Settings dialog → "Linear integration", `linear.allowed-tools`, default `get_issue,list_issues,list_comments,get_attachment,extract_images,save_comment`; snapshotted into each session at creation, so edits apply to new sessions only) — unless the session's own `mcpConfig` already declares its own `linear` entry, which wins and is unrestricted. The list is carried as our own `enabledTools` key on the entry: the Codex sidecar strips it and enforces it with a `PreToolUse` hook (the SDK has no allow-only control for MCP tools; the hook fires in every permission mode, bypass included), the Codex sidecar maps it to Codex's per-server `enabled_tools`. The system session's Linear entry is unrestricted. Regular sessions go through the normal permission-approval flow for its tools (the system session always gets it and pre-approves them instead, since backend-initiated turns have nobody to answer a prompt). |
+| `ARTUS_LINEAR_API_KEY` | — | Linear personal API key (a secret — env var only, never persisted); enables "Import ticket" in the create dialog (phase 19: with the key set, the ticket list comes straight from Linear's GraphQL API with no LLM turn and import inlines the issue + comments into a single no-tool Haiku turn — `LinearApiClient`, falling back to the MCP system-turn path with a WARN on any API failure; OAuth mode always uses the MCP path). When configured (or the OAuth toggle is on), the Linear MCP server is also layered by default into every regular session's `mcpConfig` (`SessionService.linearMcpServer()`/`withDefaultLinearMcp()`), restricted to the **Linear allowed tools** list (Settings dialog → "Linear integration", `linear.allowed-tools`, default `get_issue,list_issues,list_comments,get_attachment,extract_images,save_comment`; snapshotted into each session at creation, so edits apply to new sessions only) — unless the session's own `mcpConfig` already declares its own `linear` entry, which wins and is unrestricted. The list is carried as our own `enabledTools` key on the entry: the Claude sidecar strips it and enforces it with a `PreToolUse` hook (the SDK has no allow-only control for MCP tools; the hook fires in every permission mode, bypass included), the Codex sidecar maps it to Codex's per-server `enabled_tools`. The system session's Linear entry is unrestricted. Regular sessions go through the normal permission-approval flow for its tools (the system session always gets it and pre-approves them instead, since backend-initiated turns have nobody to answer a prompt). |
 
 **Per-session limits** (create dialog / template / `PATCH /api/sessions/{id}`, not env):
 `costBudgetUsd` (turns are refused once cumulative cost reaches it; in-flight turns
@@ -386,6 +387,158 @@ so every submission passes the normal permission prompt. `sessionType` is identi
 config — never copied via `configOverridesFrom`/`lastSessionConfig`, but `duplicate()` and a
 template's own `sessionType` config key both carry it explicitly.
 
+**Aggregate sessions** (`sessionType: aggregate`; phase 27 track B, `docs/plan/phase-27-docker-and-aggregate-sessions.md`, V27;
+create dialog → Type "Aggregate" (Ecosystem + a "Children" group; no service/branch/base/ticket rows, no bypass chip), or `POST
+/api/sessions` with `sessionType: "aggregate"`, `overrides.ecosystemPath` and optional `overrides.childConfig {provider, model,
+effort, permissionMode, templateId, tools}` — branch/baseBranch not needed; the widget shows an `aggregate` chip, **a plan strip**
+(one row per task: state dot, service · branch, "waiting on …", child cost, click opens the child; `store.SessionView.aggregate` is
+folded from `aggregate_plan`/`aggregate_task_changed`/`aggregate_summary`), the cross-service summary card, and no Git/Changes/Visualize
+(none of them is fetched either — an aggregate has no checkout); `plan_children`'s permission prompt renders as a table, Edit still
+edits the JSON; children show the existing parent chip and nest under it in the sidebar): an
+orchestrator with **no worktree** (the aggregate itself must be Claude: a provider without `disallowedTools` + context dirs —
+Codex — is a 400; its children may still be Codex) — cwd is a scratch dir `<worktree-root>/<id>/` (removed on close), `repoPath = "(aggregate)"`,
+`servicePath` = the ecosystem root (required). With Docker selected it runs in the same container isolation as its children
+(scratch dir rw, ecosystem ro, no git plumbing) and that choice is also its children's default (`session.child_config`) — it
+reads their untrusted reports, so it must not be the unsandboxed link. **Structurally** it cannot run commands or edit files
+(`Bash/Write/Edit/NotebookEdit/Task/Agent` always in `disallowedTools`) and `bypassPermissions` is refused at creation and at
+runtime; everything a child writes reaches it wrapped in `<<<child-report … #nonce>>>` markers (`AggregateService.untrusted`: random per-message nonce, every run of 3+ `<`/`>`
+collapsed so the text cannot rebuild a marker) and its
+system prompt says to treat that as data. It has no repo tools; its MCP tools (same in-process server) are `plan_children` (NOT pre-approved — the
+permission prompt is the human gate for the whole plan), and pre-approved `plan_status`, `message_child`, `read_child_changes`,
+`record_summary`, `list_services`, `check_children`; `spawn_child_session` is refused for it. `plan_children(tasks[{key, servicePath,
+branch, prompt, dependsOn[], model?, publishes?, supersedes?}], drop?[])` is validated (`AggregateService.validatePlan`: keys, branch names, known services,
+dependencies exist, no cycles, at most `orchestration.max-children` tasks (Settings → Orchestration, default 5, 1–12; the same cap bounds
+7.4's `spawn_child_session`; `OrchestrationSettingsService`, `/api/orchestration/settings`), no two tasks on one service+branch),
+stored in `aggregate_task`, and **the backend scheduler** (`AggregateService.schedule`, also a 30 s tick) starts every task whose
+dependencies are `done` as an ordinary development child (template ← child defaults ← task model; Docker/Slack/ecosystem follow
+the aggregate; permission mode inherited, `plan` → `acceptEdits`), with the dependencies' structured handovers appended to its
+kickoff prompt; at `ARTUS_MAX_SESSIONS` a ready task simply waits. A child ends with `report_result(status, summary, artifacts,
+contractChanges, openIssues, testStatus)`; `done` is **refused while its worktree is dirty**, and any report is refused once the task is
+settled (`done`, in its publish chain, or `dropped` — `AggregateService.reportProblem`; only `running`/`blocked`/`failed` may report). A follow-up `message_child` **reopens** a `done` task (no publish chain) or one whose PR is
+still open (`awaiting_merge`): it is `running` again until the child reports, the silent-child chase and the final summary re-arm,
+and the tool result names dependents that already started (`AggregateService.reopenForMessage`); a merged/published, pushing or
+dropped task is refused (a late change is a new task). A
+**failed or blocked task can leave the plan** with the same one approval: `plan_children`'s `drop` list, or a new task's `supersedes`
+(state `dropped`, `handover.droppedBy`; its row and child stay; it no longer counts for "every task is done" nor against the cap;
+dependents must be re-pointed in the same call; a replacement may reuse its branch only once its child is closed; the approval table,
+the sidebar row and Slack name what leaves the plan). The aggregate is woken only when a task
+is blocked/failed/crashed/closed-unreported (`ChildSessionEnded`) or when every remaining task is done (once per plan; it then calls
+`record_summary`). Wake-ups go through `SessionService.deliverOrHold`: when the aggregate cannot take a turn (interrupted/crashed,
+tree budget exhausted) the update is **held in its persisted message queue** and drains on resume or when the budget is raised —
+never dropped. Waking a PARKED aggregate never counts against `ARTUS_MAX_SESSIONS` (`wake()` does not enforce the cap). A **silent child** is chased: the first time a running child goes idle without having reported (`ChildTurnSettled`;
+not published for a turn the user stopped or a compaction turn — `SessionService.quietTurn`) it gets one reminder; the second time the backend writes the handover itself (`HandoffService` brief from its transcript, or a note that
+none could be made; status `blocked`) and wakes the aggregate. A child the startup sweep marks interrupted (`backend_restart`) keeps its
+task `running` (it is resumable) and the aggregate gets a `warning`. A template may carry `sessionType: aggregate` + `childConfig`
+(template editor "Type"; the create dialog follows it). `costBudgetUsd` on an aggregate is a **tree budget** (its own + all children;
+children have none). Slack mirrors the plan approval (task list in the message, never a blind Allow), blocked/failed tasks and the summary (`docs/SLACK.md`).
+`open_child_prs(title)` (NOT pre-approved — it pushes and posts to GitHub as the user; `AggregatePrService`) opens one PR per DONE child that has
+commits and no PR yet (`createPullRequest` + `attachPr`, so the CI poller tracks it), then rewrites every PR body with a "Related pull
+requests — merge in this order" list (dependencies first); re-runnable (existing PRs are kept, bodies refreshed), per-child failures are
+reported and never stop the others, and child-written text is defanged of `@mentions` (the PR is the user's). **Publish chain** (`publishes: true`
+on a task whose service publishes an artifact others consume; decision 5a): the child's `done` is not "done" — the backend pushes its branch
+and opens the PR (`pushing`; a task left there by a restart or a failure is retried by the tick, single-flight per task, and any
+exception blocks it), CI is watched by the 30 s tick (`awaiting_merge`; green → a "ready to merge" notice; failing → the child is
+asked to fix it, **commit** (not push — a Docker child has no git credentials) and report again; its re-report makes the backend push
+the new commits to the existing PR (`AggregatePrService.pushNewCommits`, re-arming the CI poller); **merging stays with the user, Artus never merges**), once merged the default branch's CI run for the merge
+commit is watched (`publishing`, `gh api …/commits/{sha}/check-runs` — asked *before* the 30-minute timeout is applied, so a run that went
+green while the backend was down still counts; failure or 30 min pending → blocked; no run at all for 3 ticks → nothing to wait for), then `awaiting_version`: the strip asks "Published version of X?" (`POST /api/sessions/{id}/tasks/{key}/versions`,
+accepted from the moment the PR exists) — **done only when CI is green and every artifact has a version**, and only then do dependents start,
+with `published versions (use exactly these): …` in their prompt. All state is in the `aggregate_task` row (restart-safe, conditional
+`transition`/`finishIfRunning` updates; every handover write **merges** only the keys its writer owns — `jsonb ||` — so a slow CI check
+can never wipe a version typed in meanwhile; a closed aggregate's tasks are neither scheduled nor polled); the child is told not to bump versions (CI does). Closing an aggregate (`DELETE /api/sessions/{id}?closeChildren=true`,
+the close dialog's checkbox, default on) closes the aggregate first (so its scheduler cannot start another child), then every open child
+with a clean worktree (`SessionService.closeChildren`, never commits/stashes/discards for you); a child that cannot be closed stays
+open and gets a `warning` in its own transcript (the aggregate's widget — and its dialog — are gone by then). 400 for a non-aggregate.
+
+**Review loops** (phase 28 track R, `docs/plan/phase-28-review-loops-and-ticket-board.md`, V28; create dialog → Advanced →
+"Review", quick session, template editor, Settings → Review, widget `review` chip + ⋯ menu; opt-in per session, a standalone
+`development` session only — aggregate/7.4 children and reviewers never have one): the session's `review` block (snapshot at creation,
+`session.review_config`; carried by templates, duplicate, quick session, the Slack starter; `PATCH /api/sessions/{id}` `review` while no
+round exists, `null` = off) switches on up to three stages. **A — self-review:** the agent commits and calls the in-process MCP tool
+`request_review(sessionId, notes?)` (refused while the worktree is dirty, listing the files); the backend (`ReviewLoopService`, state in
+`session.review_state` + `review_round`, restart-safe, 30 s tick, per-loop lock) creates ONE reviewer session per loop
+(`sessionType: review`, `session.review_of` = the developer, **not** `parent_session_id` — it does not count against the child cap and
+never nests as a child) as a **detached checkout of the developer's local HEAD SHA** (`GitWorktreeService.createSnapshotWorktree`: no push,
+works for Docker), on the provider/model/effort/template from `review.self` (the tool has no model parameter); the reviewer reports through
+`submit_review(sessionId, verdict, summary, findings[{severity, path, line, body}])` (ids are assigned by the backend); findings go back as
+`<<<review-findings …#nonce>>>` untrusted data (`Untrusted.wrap`); later rounds reuse the same reviewer (`git reset --hard <sha>`; after an
+amend/rebase it is told to do a FULL re-review). `approve` with no findings ends the stage, `approve` with nits is optional (no further
+round), `changes_requested` in the last round is still fixed but not re-reviewed ("Last review — not re-reviewed" in the PR body, with the
+developer's own answer from its final `request_review` notes); a `request_review` with nothing new committed = "declined everything".
+**Opening the PR** (`review.openPr`): `auto` (default) — `ReviewPrService` pushes and opens it **as the user, without a prompt** (the stored
+config is the approval — a recorded posture change, `docs/plan/phase-28` 19a; only the session's own branch, never forced, never merged;
+title/body from the `GitAssistService` draft on the background lane + the review section; every agent/reviewer/bot-written piece
+`@mention`-defanged and capped; an already-open PR for the branch is adopted); `manual` waits for a PR (`pr_url`) from the Git panel/agent.
+**B — PR bot + CI** (`review.bot`, `review.ci.fix`; needs Settings → PR checks): from `bot_waiting` the tick polls `gh` (paginated): the
+bot profile (`review.bot-profiles` setting; Settings → Review) names the logins, what starts round 1 / later rounds (`on_open|on_push|comment`
++ the fixed trigger comment, e.g. `/review`), the done signal (`review` | `check_run`), quiet period and timeout, and a **findings
+strategy** (`review/FindingsStrategies`: `all`, `inline`, `inline+sections`, `sections` + parameters) that says how *this* bot's layout
+becomes findings — a new bot is new parameters or one new strategy, not new detector code (`BotReviewDetector` is pure and tested against the
+recorded output of a real bot; the default `moss-review` profile = inline comments + the "not posted inline" section of its sticky summary,
+a round with nothing to report only edits that summary → `cleanPattern`). Bot findings (`source: bot`) and failing CI (`source: ci`: check
+names + log tails, own cap `ci.maxRounds`, never twice for one head) reach the agent as untrusted data; its next `request_review` makes
+**Artus push** (a Docker session has no git credentials), post the trigger comment if the profile needs one and start the next bot round
+(`bot.maxRounds`); no new commit = declined = done. `done` needs the bot finished and CI green (a PR that still has **no check at all** 15 min
+after the push counts as settled — `GitOpsService.hasChecks`; CI that is merely slow is waited for); a silent bot → `awaiting_user` (Retry re-triggers).
+`review.pauseBeforeFix` holds every round's findings in the widget's review panel (untick/edit → "Send n to agent" / "Skip round";
+`POST …/review/rounds/{n}/release`; a skipped bot/CI round keeps its findings marked `skipped`, so a skipped red CI on that head counts as settled).
+⋯ → "Continue review loop" = `request_review` on the agent's behalf in `self_fixing` **and** `bot_fixing` (then Artus pushes). A loop that is
+`done`/`stopped`/`failed` **starts over** on the next `request_review` / "Request review now": its rounds are archived to stage `A~1`, `B~1`, …
+(`ReviewRoundRepository.archiveLoop` — history kept, caps and round numbers fresh). A **failed reviewer round** (never started, silent twice,
+crashed again, closed) — self-review and group reviews alike — never lets the work through: the loop goes to `awaiting_user`; Continue re-queues
+the same round (`ReviewRoundRepository.requeue`: same commit, same number, so it never counts toward the cap), Stop ends a self-review loop (open
+the PR yourself) or lets a group carry on without its review. Code layout: `ReviewLoopService` (entry points, events, tick, self-review),
+`GroupReviews` (cross-service) and `PrRounds` (stage B) are peers over the shared `LoopState` (per-loop lock, every state change, async hand-off,
+per-loop memory), `Reviewers` (reviewer sessions: overrides, reuse, closing, silence/crash counters) and `CommittedWork` (git checks); none calls
+back into another. `git push` and the trigger comment run outside the loop lock. Plumbing worth knowing: the loop's tools are answered
+**by the backend** (`SessionService.autoApproveLoopTool` — Codex has no `allowedTools`), Claude also gets them in `allowedTools`; a session
+waiting on a review is **parked at once** (`parkIfIdle`, `TurnSettled`) so `ARTUS_MAX_SESSIONS` cannot deadlock; a reviewer that waits for a
+slot stays `self_queued`; reviewer cost counts against the developer's `costBudgetUsd`; a silent reviewer is chased once then its round fails,
+a silent developer once; a reviewer interrupted by a restart (or crashed once) is resumed and nudged; a crashed reviewer shows as "reviewer
+needs you" on the developer; a reviewer **never runs with `bypassPermissions`** (inherited → `default`; configured → 400) — it reads text another
+model wrote — and **every approval prompt it raises is denied at once** by the backend with a "review by reading" reason
+(`SessionService.autoDenyForLoopReviewer`; found live: a reviewer asked to run `node -e …` and the loop sat at the prompt) — nor is it offered or allowed the orchestration tools (`spawn_child_session` refuses a reviewer); the reviewer's Slack/reflection/code-intel are off and it is excluded from history and
+`lastSessionConfig`. A Claude reviewer gets a **read-only `allowedTools`** set (`Reviewers.READ_ONLY_TOOLS`) with deny rules
+for the write/exec flags prefix rules would let through (`git * --output*`, `--ext-diff`, `--textconv`, `--filters`, `--no-index`, `-O`) — anything else
+(e.g. running tests) is auto-denied (a Codex reviewer's reads run in its sandbox without a prompt; only escalations are denied). REST: `GET|POST /api/sessions/{id}/review[/start|continue|retry|stop|rounds/{n}/release]`,
+`GET|PATCH /api/review/settings` (defaults, bot profiles, templates, strategies). Journal events: `docs/PROTOCOL.md`. Design/as-built:
+`docs/ARCHITECTURE.md` §3n; Slack: one line per round (`docs/SLACK.md`).
+
+**Cross-service review** (phase 28 track X, no schema change; aggregates, and — last paragraph — 7.4 parents): an **aggregate's** `review`
+block (create dialog → Review, template editor) means: `self.*` = the group reviewer (provider/model/effort/template, `maxRounds`), `openPr`
+auto|manual, `bot`/`ci` = what each **child** carries for its own PR (self-review forced off; a publisher's CI stays with its publish chain), `pauseBeforeFix`
+holds a round for you. The backend (`GroupReviews`, a helper of `ReviewLoopService`; `GroupSnapshots` decides what is shown) runs two reviews, each a
+**reviewer over exported snapshots**: `git archive` of every service's exact commit (no `.git`; `SnapshotExporter`/`SnapshotMaterializer`) in a scratch dir
+(`1-orders/`, `changes/<n>-<svc>.diff|.log` computed by the backend, `context/…` = other services as `origin/<default>` **fetched now**, never the local
+checkout, `INDEX.md`) — so a Docker reviewer mounts only its scratch dir and no host git ever runs in a directory a container controls. **Contract
+review** (round stage `K:<task>`): a `publishes` task that reports done goes to the new task state **`in_review`** instead of straight to its PR; the reviewer
+sees the publisher's change + its consumers' current code + the dependent tasks' prompts. **Integration review** (stage `I`): when every task is done, instead
+of waking the aggregate for `record_summary`; every unmerged child's change, merged publishers as context. Findings carry a **`service`** (a changed service or
+`cross-service`, required — `submit_review` rejects the rest) and reach the **aggregate**, grouped by service with `cross-service` first; it decides which side
+moves and forwards with `message_child` (allowed from `in_review`; it reopens the task); when the reopened tasks report done again the next round starts by itself;
+the aggregate ending its turn without reopening anything = "declined everything" (`TurnSettled`). Caps count only rounds that produced a verdict. A **failed round
+does not let the work through**: the coordinator goes to `awaiting_user` — ⋯ → "Continue review loop" (or `POST /api/sessions/{id}/review/start` = "Review the
+services now") retries it with the same snapshots, ⋯ → "Stop review loop" ends the review and lets what waited on it carry on unreviewed (the user's call;
+`GroupReviews.roundFailed`/`retryFailed`/`stoppedByUser`). At the cap or on `approve` the review ends (`GroupReviewFinished`): a
+contract review lets the publish chain continue (outstanding findings → the PR description), the integration review lets Artus open **every child's PR** (`openPr:
+auto`, cross-linked in merge order, the last round's unresolved findings listed per service as "not re-reviewed") and start each child's PR-bot/CI loop (`request_review`
+works for a child only to answer those findings); the aggregate is asked for its summary once every child loop has ended (restart-safe: the
+journal markers `summary_deferred`/`summary_requested`, re-checked by the aggregate tick). A publisher's "ready to merge" waits for
+its bot loop. While a group review is queued or running the aggregate and its idle children **park** so they cannot starve their reviewer of a session slot. A Claude
+snapshot reviewer gets a git-free read-only tool list. Slack gets one line per round (integration / contract labelled).
+
+**7.4 parents** (phase 28 track X4, `ParentReviewService`): a standalone development session with `review.self` on that spawned children with
+`spawn_child_session` is a lightweight coordinator. `message_child(sessionId, taskKey = the child's session id / name / service folder, message)` is open to it
+(a `[message from parent …]` message plus a `parent_message` journal event on the child; no task state). `request_review` is **refused until every open child
+is idle/parked, has reported with `report_result` since the parent's last message to it and has a clean worktree** (the error lists what is missing, as does a
+dirty parent); then ONE review (stage `I`, same machinery as an aggregate's) covers the parent's HEAD and every child's HEAD as exported snapshots, findings
+carry a `service` and go to the parent, which fixes its own and forwards the rest with `message_child`, then calls `request_review` again (the same caps/"nothing
+new = declined" rules; the parent is not chased while it waits for children). At the end (`GroupReviewFinished`) `openPr: auto` makes Artus open **each child's PR**
+(`parent.name (service)`, body = the child's report defanged + unresolved findings) and start its PR-bot / CI loop (a child carries the parent's bot/CI part,
+self-review off — `ReviewConfig.childLoopBlock`, passed by `spawn_child_session`), then the parent's own PR through the ordinary loop; the parent's PR lists the
+children's PRs, and once it exists every child's PR body is rewritten to list all of them. `manual`: no PR is opened, the parent waits for one. A parent with
+`self` off or no open child keeps the single-session review. No waiting for the children's bot loops (an aggregate waits for them before its summary).
+
 **Permission modes** (create dialog, or click the widget's mode chip to cycle at
 runtime): `default` (ask for edits & commands), `acceptEdits`, `plan`, and
 `bypassPermissions` — the last skips **every** approval prompt, Bash included, with
@@ -393,7 +546,7 @@ no per-session safety net of our own (the worktree-only `readOnlyDenial` check i
 `sidecar/src/permissions.ts` lives inside the `canUseTool` callback, which the
 underlying CLI does not invoke at all in this mode — `allowDangerouslySkipPermissions`
 is its own explicit opt-in, set in `sidecar/src/session.ts` only when this mode is
-selected). A Codex session **not** launched in bypass can still be cycled
+selected). A Claude session **not** launched in bypass can still be cycled
 into it at runtime: the SDK can't switch in, so the sidecar emulates it — SDK stays in `default`,
 `canUseTool` auto-allows (readOnlyDenial still applies) and pending prompts are approved. Use only for sessions you already fully trust.
 
@@ -458,7 +611,7 @@ effect on the next use with no backend restart.
   - *Serena* (symbolic code tools): a `serena` stdio entry layered into `mcpConfig`
     (unless the session already declares one — same rule as Linear/memory) pointing at
     its own `cwdPath` with `--context` from the provider's `capabilities.json`
-    (`Codex`/`codex`); Codex sessions also get Serena's own system-prompt override
+    (`claude-code`/`codex`); Claude sessions also get Serena's own system-prompt override
     via `extraSystemPrompt`; the sidecar env gets `MCP_TIMEOUT=300000` (cold language-server
     download).
   - *graphify* (knowledge-graph tools — `query_graph`, `get_neighbors`, `shortest_path`,
@@ -513,21 +666,61 @@ effect on the next use with no backend restart.
   provider whose capabilities report `compact: false` (both shipped providers report
   `true`). See docs/plan/phase-12-linear-cache-serena-context.md track C.
 - **Tool catalog** (Settings dialog → "Tools"; phase 26, `docs/plan/phase-26-tool-catalog.md`; `tools.catalog`
-  setting, own REST under `/api/tools/{catalog,test,import}`) — named MCP servers (Codex-shaped `server` block) and
-  references to installed Codex/Codex **plugin directories**, picked per session/template as a list of names
+  setting, own REST under `/api/tools/{catalog,test,import}`) — named MCP servers (Claude-shaped `server` block) and
+  references to installed Claude/Codex **plugin directories**, picked per session/template as a list of names
   (`session.tools`, create dialog / template editor "Tools" group, carried by duplicate and quick session) and resolved
-  **at creation** into `mcpConfig` (catalog edits never touch a live session). A Codex session gets a plugin via the
+  **at creation** into `mcpConfig` (catalog edits never touch a live session). A Claude session gets a plugin via the
   SDK `plugins` option (`--plugin-dir`, `session.plugin_dirs`); a provider listing `pluginDirs` in
   `unsupportedSessionFields` (Codex) gets the plugin's `.mcp.json` servers carried as ordinary entries. **Secrets only
   as `${ENV_VAR}`** — expanded from the backend's environment when the per-session MCP file is written, never stored;
   an unset variable is a 400 naming the entry. Names `memory/linear/serena/graphify/codegraph` are reserved. "Import…"
-  scans `~/.Codex.json`, installed Codex plugins and both Codex plugin dirs read-only, replacing literal
+  scans `~/.claude.json`, installed Claude plugins and both Codex plugin dirs read-only, replacing literal
   `env`/`headers` values with placeholders; "Test" starts a server, lists its tools and stops it (30 s). `enabledTools`
-  (allow-list) and `preApprove` (Codex only) per entry. The same group holds the three built-in toggles (Web search /
+  (allow-list) and `preApprove` (Claude only) per entry. The same group holds the three built-in toggles (Web search /
   Web fetch / Notebook edit) over `disallowedTools`: ticking one sends the *rest* of `DEFAULT_DISALLOWED_TOOLS`, so the
   others stay blocked; hidden for a provider whose `/api/providers` capabilities report `toolPresets: false`.
   `sidecar-codex/capabilities.json` is **generated** from `CODEX_CAPABILITIES` in `src/protocol.ts` by `npm run build`
   — edit the TypeScript, never the JSON.
+- **Docker** (Settings dialog → "Docker"; phase 27 track A, `docs/plan/phase-27-docker-and-aggregate-sessions.md`, setup in
+  `docs/DEPLOY.md` §8g; `docker.config` setting, own REST under `/api/docker/{settings,status}`) — run a session's whole sidecar
+  in `docker run -i` (`DockerCommandBuilder`/`DockerLauncher`; no protocol change). `session.docker_enabled`/`docker_image` are
+  **baked at creation** (V26), default from `defaultEnabled`, overridable per session/template (`dockerEnabled`/`dockerImage`
+  config keys), carried by `configOverridesFrom` so duplicate/quick session inherit it. Identity-path mounts (worktree rw;
+  `<repo>/.git` rw with `hooks/`+`config` ro, the worktree's own `.git` file ro, `.git/worktrees` ro except this session's admin dir
+  (whose `commondir`/`gitdir` are ro), `.git/modules` ro when it exists (the main checkout's submodule gitdirs) — all of it
+  re-validated on every spawn (`DockerLauncher.validateGitLayout`), because host git runs in the worktree and a container-planted
+  `core.fsmonitor` would execute on the host; ecosystem/context ro). **Host git and `gh` in a Docker worktree run through
+  `GitGuard`** (phase 27 handover H0): a container can still plant a *nested* repo (its own config: fsmonitor, clean filters, hooks)
+  as a gitlink, and every status/diff/add/stash — porcelain or plumbing, whatever `.gitmodules` says — would run it. So those
+  processes get `GIT_EXEC_PATH` = `<worktree-root>/.git-guard/` (symlinks to the real exec path, except a `git` wrapper that runs
+  only in the session's worktree root — the nested repo's child git is refused) plus pinned `core.fsmonitor=false`,
+  `diff.ignoreSubmodules=all`, `submodule.recurse=false`. Which cwd is guarded is looked up per call (Docker sessions not CLOSED;
+  a failed lookup guards); an unbuildable guard refuses git there and refuses Docker creation. Consequence: a Docker session's
+  real submodules are not recursed into (and a push to a *local-path* remote fails). The container's repo git config is
+  read-only, so the agent is told (`SessionConfigFactory.DOCKER_GIT_NOTE`): no remotes/upstreams/`git config`/submodule init,
+  commit but never push — pushing happens outside (Git panel, or Artus for an aggregate task); a Docker session's
+  `spawn_child_session` child is Docker too (never a host fallback); skills/agents are **copied** into the worktree instead of
+  symlinked; per-session CLI home with `TMPDIR`/`CLAUDE_CODE_TMPDIR` inside it and a whitelisted generated `.gitconfig`. The home is container-writable, so the host never follows links in it
+  (`DockerLauncher.prepareHome`: delete-then-`CREATE_NEW`+`NOFOLLOW_LINKS`) and never lets it steer the docker client: secret and
+  ordinary env values never reach argv/DB/logs (`-e NAME`, values via the docker client's process env), except variables that
+  steer the client itself (`HOME`, `PATH`, `TMPDIR`, `DOCKER_*`, `XDG_*`, `SSH_*`, `LD_*` …), which travel as `-e NAME=value`
+  (`DockerLauncher.clientSensitive`); `env-passthrough` = names, `env-overrides` =
+  non-secret `NAME=value`; a loopback gateway URL is rewritten to `host.docker.internal`. The container's MCP file carries a
+  **scoped token** (`McpSessionTokens`, `McpScopeFilter`: `/api/mcp/**` only, `tools/call` must name the token's own `sessionId`) —
+  never the dashboard token. Every other `http` MCP entry (Linear, catalog tools — their headers carry API keys) is replaced
+  in the container copy by `/api/mcp/proxy/<name>` + the scoped token: `McpProxyController` takes the session from the token,
+  reads the real URL/headers from the session's host-side MCP file and forwards the MCP exchange (SSE streamed), enforcing the
+  entry's `enabledTools` server-side and never forwarding to Artus itself — **no MCP credential enters a container**; a legacy
+  `sse` entry keeps its URL but loses its headers. Creation is a 400 (never a silent host fallback) for: no engine/image, no model credential, backend
+  bound to loopback, code intelligence, a catalog stdio tool not marked `docker`. Needs `scripts/build-image.sh` and a
+  non-loopback `--server.address`. Cleanup: container exit revokes the token; close removes the home (aggregates too); startup sweep
+  kills by name; `POST /api/maintenance/orphans/clean` also removes homes of sessions that are no longer active. `docker run`
+  gets `--pull never` (a removed image is "No such image" on wake, never a registry pull). **System sessions in Docker**
+  (`docker.system-sessions`, Settings → Docker "System sessions", decision 14): the three lanes run in the Settings image with only
+  their scratch dir mounted; the persisted system rows follow the setting before every wake (`SystemSessionService.syncDocker`,
+  `SessionConfigFactory.systemDockerImage`), and with the flag on an unusable Docker (no engine/image/credential, loopback bind) fails
+  the system turn with the reason — never a host fallback. They keep the provider they were created with (`session.system-provider`
+  applies to newly created system rows).
 - **Visualize** (Settings dialog → "Visualize", `visualize.model` ∈ `cheap|standard|premium`, default `standard`; phase 22,
   `docs/plan/phase-22-visualize.md`) — the widget's Visualize button runs one system turn on its own lane over the branch
   diff (`ChangesService.unifiedDiff`) plus a digest tail and gets a Mermaid diagram (model picks one of flowchart/sequence/
@@ -542,11 +735,27 @@ effect on the next use with no backend restart.
   the `slackEnabled` override. Server switch, tokens, channel ID, `ALLOWED_USERS` (empty = nobody can act) and
   masking are env-only (see the env table). A child session follows its parent's choice; the system session
   never posts. Decisions are first-wins between the dashboard and Slack (`PendingPermissions`).
+- **Ticket board** (phase 28 track T, `docs/plan/phase-28-review-loops-and-ticket-board.md`; needs Linear configured, same switch as "Import ticket"; V29
+  `ticket_launch`) — a "Tickets" view in place of the session grid (topbar button or `w`, persisted as `artus.view`; the grid stays mounted underneath):
+  every open ticket assigned to me (`GET /api/tickets/board?refresh=` — `LinearApiClient.listAssigned`, now `first: 100` with url/priority/team/project/labels/updatedAt,
+  15-minute cache, Refresh bypasses it; OAuth mode gets the old three fields) left-joined by `session.ticket_ref` with the ticket's sessions (state dot, review-loop chip,
+  PR + CI status, cost) and its pending launches; filters on text/state/team/has-session. Selecting tickets → "Start sessions…" (`TicketLaunchDialog`: the shared config
+  seeded exactly like a quick session — last session or a template — plus the Review block; per ticket a service picker pre-ticked from `ticket.team-services`, the team's
+  last launch; tickets with an open session start unticked) → `POST /api/tickets/launch` stores `ticket_launch` rows; **`TicketLaunchService`** (30 s tick + an immediate
+  kick, single-flight) works them off one at a time: wait while `SessionService.atSessionLimit()` ("queued — waiting for a free session slot"), import the ticket on
+  the **`BACKGROUND` system lane** (`TicketImportService.importTicket(ref, lane)` — the dialogs on the interactive lane stay free; skipped when branch+prompt are given),
+  then create the session with `ticketRef`, the import's branch/prompt and `recommendedModel` (unless the shared config pins a model). **One service = a development
+  session** (Track R loop from the shared `review` block); **none ("let the aggregate decide") or several = an aggregate** (Track X): the aggregate always runs on
+  Claude's default model, the shared provider/model/effort/permissions/tools move into its `childConfig` (a Codex last-session config → Codex children), the ecosystem
+  is the setting, else the services' common parent; its plan approval stays manual. Failures end the row `failed` with the reason (Retry / Dismiss —
+  `POST /api/tickets/launches/{id}/retry`, `DELETE …`); a restart redoes an `importing` row and marks a `starting` one failed rather than guess (it may have created
+  the session). A ticket whose launch is still in flight is not queued twice (the existing launch is returned). No writes to Linear; no standalone review
+  sessions from the board.
 - **OAuth toggle** (Settings dialog → "Linear integration") — alternative to
   `ARTUS_LINEAR_API_KEY` for SSO-gated Linear accounts (e.g. Google identity): omits
-  the Authorization header, relying on the ambient `Codex` CLI's own cached OAuth
+  the Authorization header, relying on the ambient `claude` CLI's own cached OAuth
   credential for `mcp.linear.app` — run
-  `Codex mcp add --transport http linear https://mcp.linear.app/mcp` once,
+  `claude mcp add --transport http linear https://mcp.linear.app/mcp` once,
   interactively, on the backend host first. Ignored if `ARTUS_LINEAR_API_KEY` is set.
 - **Branch-naming guidance** (Settings dialog → "Linear integration") — free text
   appended to the Haiku prompt that generates a ticket import's `branchName`/`prompt`,
@@ -559,7 +768,9 @@ effect on the next use with no backend restart.
   already used for PR creation — no separate token. One PR tracked per session
   (`session.pr_url`/`pr_check_status`/`pr_head_sha`/`pr_checked_at`); polling stops
   once a terminal result (`SUCCESS`/`FAILURE`/`MERGED`/`CLOSED`) is seen and re-arms
-  on the next push to that branch. Status changes journal a `pr_status_changed` event
+  on the next push to that branch. A failed `gh` call is not a result: the status and head
+  are kept and the check retried next interval; only 5 failures in a row store `ERROR`,
+  which (unlike the terminal results) keeps being polled while the session is open. Status changes journal a `pr_status_changed` event
   (see docs/PROTOCOL.md) that drives the Git panel's status pill and a desktop
   notification via the same unfocused-tab `notify()` helper used for turn completion.
 - **Skill library** (Settings dialog → "Skill library"; feature docs:
@@ -580,7 +791,7 @@ effect on the next use with no backend restart.
   `memory.reflection-default` (default off — per-session `reflectionEnabled` always
   overrides), `memory.reflection-model` (a tier — `cheap`/`standard`/`premium`, default
   `cheap` — resolved to a concrete model via `ModelCatalog` for whatever
-  `session.system-provider` is set to; a legacy raw Codex alias from before this was a
+  `session.system-provider` is set to; a legacy raw Claude alias from before this was a
   tier is normalized on read), `memory.sync-interval-minutes` (default 5, floor 1) for
   picking up hand-edited vault files
   (`MemorySyncService`), and `memory.retention-days` (default 0 = never prune) for
@@ -606,11 +817,12 @@ effect on the next use with no backend restart.
   ("based on N blocks").
 
 **Live turn visibility, background work, hiding** (phase 25, `docs/plan/phase-25-feedback-visibility-cost.md`):
-`turn_complete.costUsd` is the turn's own cost — the Codex sidecar turns the SDK's per-process running total into a
+`turn_complete.costUsd` is the turn's own cost — the Claude sidecar turns the SDK's per-process running total into a
 delta (never sum `total_cost_usd`). While a turn runs the widget shows a sticky activity line (current tool, elapsed,
-tool count, `~$` estimate from `turn_usage` priced by Settings → Codex → "Live cost pricing", `claude.pricing`).
-The Codex CLI backgrounds Explore subagents by default and opens a turn by itself when a background task settles, so
-a `system_init` arriving while IDLE moves the session to RUNNING; live background tasks show as a strip and block idle
+tool count, `~$` estimate from `turn_usage` priced by Settings → Claude → "Live cost pricing", `claude.pricing`).
+The Claude CLI backgrounds Explore subagents by default and opens a turn by itself when a background task settles, so
+a `system_init` arriving while IDLE moves a **Claude** session to RUNNING (Codex sends `system_init` once per thread, right
+after `ready`, so for Codex it opens no turn); live background tasks show as a strip and block idle
 parking. Sessions can be hidden from the dashboard (`session.hidden`, widget ⋯ menu or `h`, sidebar "Hidden"; back by
 itself on an approval prompt or crash; Settings → Sessions "Hide when parked"). Auto-title is switchable (Settings →
 Sessions) and journals a note when it renames. The dashboard re-lists sessions every 10 s, so backend-created
@@ -634,7 +846,7 @@ Built-ins `NotebookEdit`, `WebFetch`, `WebSearch` are blocked by default
 (`SessionConfigFactory.DEFAULT_DISALLOWED_TOOLS`) for providers that support `disallowedTools`;
 a session that sets its own `disallowedTools` (even `[]`) replaces that default. The widget's
 `ctx N%` chip tooltip shows the per-category / per-MCP-server breakdown
-(`context_usage.breakdown`, Codex only) — use it to check what a session's context is made of.
+(`context_usage.breakdown`, Claude only) — use it to check what a session's context is made of.
 
 **Fixed internals** (code constants, for awareness): stream_delta journal batching
 50 events / 250 ms with coalescing after each completed turn; crash stderr tail 100

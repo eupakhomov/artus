@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api/rest';
 import { Close } from '../icons';
-import { assetStub, type AssetKind, type LibraryAsset, type ProviderView, type Settings, type Template } from '../protocol';
+import { assetStub, type AssetKind, type BotProfile, type LibraryAsset, type ProviderView, type Settings, type Template } from '../protocol';
 import AssetPickerDialog from './AssetPickerDialog';
 import { AttachedAssetsRow } from './CreateSessionDialog';
 import ModelSelect from './ModelSelect';
+import ReviewConfigFields from './ReviewConfigFields';
+import { configFromDraft, draftFromConfig, emptyReviewDraft } from '../reviewModel';
+import type { ReviewDraft } from '../reviewModel';
 import ToolsPicker, { useToolCatalog } from './ToolsPicker';
 import { builtinOnly, disallowedFor, enabledFrom } from '../toolsModel';
 import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
 
-const PROMOTED_KEYS = ['provider', 'model', 'permissionMode', 'baseBranch', 'kickoffPrompt', 'instructions', 'mcpConfig', 'envVars', 'tools', 'dockerEnabled', 'dockerImage', 'sessionType', 'childConfig'];
+const PROMOTED_KEYS = ['provider', 'model', 'permissionMode', 'baseBranch', 'kickoffPrompt', 'instructions', 'mcpConfig', 'envVars', 'tools', 'dockerEnabled', 'dockerImage', 'sessionType', 'childConfig', 'review'];
 
 type EnvRow = { key: string; value: string };
 
@@ -49,6 +52,8 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
   /** phase 27: '' = follow the Settings default; 'on'/'off' pin it (stored as the boolean `dockerEnabled` config key) */
   const [dockerChoice, setDockerChoice] = useState<'' | 'on' | 'off'>('');
   const [dockerImage, setDockerImage] = useState('');
+  const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(emptyReviewDraft());
+  const [botProfiles, setBotProfiles] = useState<BotProfile[]>([]);
   const [enabledBuiltins, setEnabledBuiltins] = useState<Set<string>>(new Set());
   /** false while the stored disallowedTools holds non-built-in names — then Advanced JSON owns the key and the toggles hide */
   const [builtinsManaged, setBuiltinsManaged] = useState(true);
@@ -60,6 +65,7 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
     void load();
     api.getSettings().then(setSettings).catch(() => setSettings(null));
     api.listProviders().then(setProviders).catch(() => setProviders([]));
+    api.reviewSettings().then((r) => setBotProfiles(r.botProfiles)).catch(() => undefined);
   }, []);
 
   const activeCapabilities = providers.find((p) => p.id === provider)?.capabilities;
@@ -87,6 +93,7 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
     setSelectedAgentAssets(new Map((t?.assets ?? []).filter((a) => a.kind === 'agent').map((a) => [a.id, assetStub(a)])));
     setDockerChoice(typeof config['dockerEnabled'] === 'boolean' ? (config['dockerEnabled'] ? 'on' : 'off') : '');
     setDockerImage(typeof config['dockerImage'] === 'string' ? config['dockerImage'] as string : '');
+    setReviewDraft(draftFromConfig(config['review']));
     setPickedTools(Array.isArray(config['tools']) ? (config['tools'] as unknown[]).filter((x): x is string => typeof x === 'string') : []);
     const builtinsManaged = !('disallowedTools' in config) || builtinOnly(config['disallowedTools']);
     setBuiltinsManaged(builtinsManaged);
@@ -118,6 +125,8 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
         if (childPermission) childConfig['permissionMode'] = childPermission;
         if (Object.keys(childConfig).length > 0) config['childConfig'] = childConfig;
       }
+      const review = configFromDraft(reviewDraft);
+      if (review) config['review'] = review;
       if (dockerChoice) config['dockerEnabled'] = dockerChoice === 'on';
       if (dockerChoice === 'on' && dockerImage.trim()) config['dockerImage'] = dockerImage.trim();
       if (builtinsManaged) {
@@ -281,6 +290,11 @@ export default function TemplateManager({ onClose }: { onClose: () => void }) {
               <input value={dockerImage} onChange={(e) => setDockerImage(e.target.value)} placeholder="image — empty = Settings image" />
             )}
           </div>
+
+          {(
+            <ReviewConfigFields aggregate={aggregateTemplate} draft={reviewDraft} onChange={setReviewDraft} providers={providers} templates={templates}
+                                botProfiles={botProfiles} developerProvider={provider || 'claude'} />
+          )}
 
           <ToolsPicker
             catalog={toolCatalog}

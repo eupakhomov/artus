@@ -143,7 +143,7 @@ public class DockerLauncher {
 
 		// an aggregate has no checkout: just its scratch dir (rw) and the ecosystem (ro, mounted above) — no git plumbing;
 		// a system session (decision 14) has only its scratch dir
-		boolean scratchOnly = s.isAggregate() || "system".equals(s.kind());
+		boolean scratchOnly = s.scratchOnly() || "system".equals(s.kind());
 		Path gitDir = scratchOnly ? null : Path.of(s.repoPath(), ".git");
 		GitLayout layout = new GitLayout(null, null);
 		if (gitDir != null) {

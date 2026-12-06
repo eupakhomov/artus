@@ -15,6 +15,7 @@ import HotkeyCheatsheet from './HotkeyCheatsheet';
 import ExposeOverlay from './ExposeOverlay';
 import ClosedSessionDialog from './ClosedSessionDialog';
 import Sidebar, { type SidebarFold } from './Sidebar';
+import TicketBoard from './TicketBoard';
 import { buildSidebarModel, normalizeFold, selectHistory } from '../sidebarModel';
 import { getHiddenHistory, hideHistoryEntry } from '../prefs';
 import { useStore } from '../store/store';
@@ -22,13 +23,14 @@ import { notificationsEnabled, notify, toggleNotifications } from '../notify';
 import { useHotkeys } from '../hotkeys/useHotkeys';
 import {
   Expose, FocusMode, Memory, New, NotifyOff, NotifyOn, QuickSession, ServiceDiscovery,
-  SettingsIcon, Shortcuts, SidebarToggle, SkillLibrary, SystemSession, Templates, Usage,
+  SettingsIcon, Shortcuts, SidebarToggle, SkillLibrary, SystemSession, Templates, Tickets, Usage,
 } from '../icons';
 
 const LAYOUT_KEY = 'artus.layout';
 const MINIMIZED_KEY = 'artus.minimized';
 const SIDEBAR_KEY = 'artus.sidebar';
 const LAYOUT_MODE_KEY = 'artus.layoutMode';
+const VIEW_KEY = 'artus.view';
 const COLS = 12;
 const FOLD_CYCLE: SidebarFold[] = ['expanded', 'rail'];
 
@@ -48,6 +50,10 @@ function loadFold(): SidebarFold {
 function loadLayoutMode(): LayoutMode {
   if (NARROW_DEMO) return 'focus';
   return localStorage.getItem(LAYOUT_MODE_KEY) === 'focus' ? 'focus' : 'grid';
+}
+
+function loadView(): 'sessions' | 'tickets' {
+  return localStorage.getItem(VIEW_KEY) === 'tickets' ? 'tickets' : 'sessions';
 }
 
 function loadMinimized(): string[] {
@@ -119,6 +125,13 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
   const [continueFrom, setContinueFrom] = useState<SessionSummary | null>(null);
   const history = useMemo(() => selectHistory(historyRaw, new Set(hiddenHistory), 5), [historyRaw, hiddenHistory]);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(loadLayoutMode);
+  // phase 28 track T: the ticket board replaces the session grid while it is open (only offered when Linear is configured)
+  const [view, setView] = useState<'sessions' | 'tickets'>(loadView);
+  const [ticketsAvailable, setTicketsAvailable] = useState(false);
+  useEffect(() => {
+    api.ticketImportEnabled().then((r) => setTicketsAvailable(r.enabled)).catch(() => setTicketsAvailable(false));
+  }, []);
+  const showBoard = view === 'tickets' && ticketsAvailable;
   const layoutModeRef = useRef(layoutMode);
   layoutModeRef.current = layoutMode;
   const gridWrapRef = useRef<HTMLDivElement>(null);
@@ -403,6 +416,15 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
     });
   }, []);
 
+  const toggleTicketBoard = useCallback(() => {
+    if (!ticketsAvailable) return;
+    setView((cur) => {
+      const next = cur === 'tickets' ? 'sessions' : 'tickets';
+      localStorage.setItem(VIEW_KEY, next);
+      return next;
+    });
+  }, [ticketsAvailable]);
+
   const toggleLayoutMode = useCallback(() => {
     setLayoutMode((cur) => {
       const next: LayoutMode = cur === 'grid' ? 'focus' : 'grid';
@@ -442,6 +464,7 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
     openExpose: () => setShowExpose(true),
     cycleSidebar: cycleFold,
     toggleLayoutMode,
+    toggleTicketBoard,
     jumpToNeedsYou,
     anyDialogOpen: () =>
       showCreate || showQuickCreate || showTemplates || showSettings || showUsage || showLibrary || showMemory
@@ -465,6 +488,13 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
           onClick={toggleLayoutMode}
         ><FocusMode /></button>
         <button className="icon-btn" title="Exposé — all sessions (e)" onClick={() => setShowExpose(true)}><Expose /></button>
+        {ticketsAvailable && (
+          <button
+            className={`icon-btn${showBoard ? ' active' : ''}`}
+            title={showBoard ? 'Ticket board on — back to sessions (w)' : 'Ticket board — my assigned Linear tickets (w)'}
+            onClick={toggleTicketBoard}
+          ><Tickets /></button>
+        )}
         <span className="topbar-spacer" />
         {/* grouped: what you work with | the app itself | starting a session */}
         <button className="icon-btn" title="Templates (t)" onClick={() => setShowTemplates(true)}><Templates /></button>
@@ -531,7 +561,12 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
         onOpenHistory={setOpenHistory}
         onHideHistory={(id) => setHiddenHistory(hideHistoryEntry(id))}
       />
-      <div className={`grid-wrap${layoutMode === 'focus' ? ' focus-mode' : ''}`} ref={gridWrapRef}>
+      {showBoard && (
+        <div className="grid-wrap board-wrap">
+          <TicketBoard onOpenSession={(id) => { setView('sessions'); localStorage.setItem(VIEW_KEY, 'sessions'); restoreAndFocus(id); }} />
+        </div>
+      )}
+      <div className={`grid-wrap${layoutMode === 'focus' ? ' focus-mode' : ''}`} ref={gridWrapRef} style={showBoard ? { display: 'none' } : undefined}>
         <GridLayout
           className="layout"
           layout={fullLayout}

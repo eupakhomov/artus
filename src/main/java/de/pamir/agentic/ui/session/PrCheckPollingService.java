@@ -12,6 +12,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Polls gh for CI status on any session with an open PR, journaling a pr_status_changed
@@ -23,12 +26,19 @@ import java.time.Instant;
 public class PrCheckPollingService {
 
 	private static final Logger log = LoggerFactory.getLogger(PrCheckPollingService.class);
+	/**
+	 * gh failures in a row before ERROR is stored. A single failure (GitHub's GraphQL "Something went wrong", a timeout) is common and
+	 * says nothing about CI: storing ERROR for it used to stop the polling for good — and a review loop waiting for CI with it.
+	 */
+	static final int ERRORS_BEFORE_REPORTING = 5;
 
 	private final SessionRepository sessions;
 	private final SettingsService settings;
 	private final GitOpsService gitOps;
 	private final JournalPublisher journalPublisher;
 	private final ObjectMapper mapper;
+	/** session id → gh failures in a row. */
+	private final Map<UUID, Integer> failures = new ConcurrentHashMap<>();
 
 	public PrCheckPollingService(SessionRepository sessions, SettingsService settings, GitOpsService gitOps,
 								  JournalPublisher journalPublisher, ObjectMapper mapper) {
@@ -54,8 +64,19 @@ public class PrCheckPollingService {
 		}
 	}
 
-	private void checkOne(SessionEntity session) {
+	void checkOne(SessionEntity session) {
 		var result = gitOps.checkPrStatus(Path.of(session.worktreePath()), session.prUrl());
+		if (result.status() == GitOpsService.PrCheckStatus.ERROR) {
+			int inARow = failures.merge(session.id(), 1, Integer::sum);
+			if (inARow < ERRORS_BEFORE_REPORTING) {
+				sessions.touchPrCheck(session.id(), Instant.now()); // unknown, not failed: keep status and head, try again next interval
+				return;
+			}
+			// still unanswered: say so (ERROR keeps being polled while the session is open), but keep the head commit we knew
+			result = new GitOpsService.PrCheckResult(GitOpsService.PrCheckStatus.ERROR, session.prHeadSha());
+		} else {
+			failures.remove(session.id());
+		}
 		String status = result.status().name();
 		String previousStatus = session.prCheckStatus();
 		sessions.updatePrCheck(session.id(), status, result.headSha(), Instant.now());
