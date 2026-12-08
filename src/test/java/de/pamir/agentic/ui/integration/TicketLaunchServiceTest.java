@@ -207,6 +207,15 @@ class TicketLaunchServiceTest {
 	}
 
 	@Test
+	void sessionNameIsTheTicketIdPlusTheStartOfItsTitleOrBranchSlug() {
+		assertThat(TicketLaunchService.sessionName("ENG-1", "Fix login redirect", "x")).isEqualTo("ENG-1 Fix login redirect");
+		assertThat(TicketLaunchService.sessionName("ENG-1", "Fix the login redirect that loops forever for SSO users", "x"))
+				.isEqualTo("ENG-1 Fix the login redirect that loops");
+		assertThat(TicketLaunchService.sessionName("ENG-1", null, "me/ENG-1-fix-login-redirect")).isEqualTo("ENG-1 fix login redirect");
+		assertThat(TicketLaunchService.sessionName("ENG-1", " ", null)).isEqualTo("ENG-1");
+	}
+
+	@Test
 	void withoutAnEcosystemRootTheChosenServicesCommonParentIsUsed() {
 		assertThat(TicketLaunchService.commonParent(List.of("/work/eco/orders", "/work/eco/billing"))).isEqualTo("/work/eco");
 		assertThat(TicketLaunchService.commonParent(List.of("/work/a/x", "/work/b/y"))).isEqualTo("/work");

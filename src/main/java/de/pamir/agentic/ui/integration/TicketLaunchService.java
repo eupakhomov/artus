@@ -231,7 +231,7 @@ public class TicketLaunchService {
 		Path repo = worktrees.repoRootOf(service).orElseThrow(() -> new IllegalArgumentException("not a git service: " + service));
 		String base = blank(l.baseBranch()) != null ? l.baseBranch() : worktrees.defaultBranch(repo);
 		overrides.put("kickoffPrompt", l.prompt());
-		return sessionService.create(new SessionService.CreateOptions(l.ticketRef(), l.branch(), base, repo.toString(), l.templateId(), overrides, null, false)
+		return sessionService.create(new SessionService.CreateOptions(sessionName(l), l.branch(), base, repo.toString(), l.templateId(), overrides, null, false)
 				.withServicePath(service.toString()));
 	}
 
@@ -274,8 +274,33 @@ public class TicketLaunchService {
 		prompt.append(" Use the branch name `").append(l.branch()).append("` for every child.");
 		overrides.put("kickoffPrompt", prompt.toString());
 		overrides.remove("tools");
-		return sessionService.create(new SessionService.CreateOptions(l.ticketRef(), "(aggregate)", "(aggregate)", null, null, overrides, null, false)
+		return sessionService.create(new SessionService.CreateOptions(sessionName(l), "(aggregate)", "(aggregate)", null, null, overrides, null, false)
 				.withSessionType("aggregate"));
+	}
+
+	static final int NAME_SLUG_MAX = 40;
+
+	private static String sessionName(Launch l) {
+		return sessionName(l.ticketRef(), l.title(), l.branch());
+	}
+
+	/**
+	 * "ENG-123 fix login redirect": the ticket id plus the start of its title (or, with no title, of the branch slug), so
+	 * sessions started from the board can be told apart. Cut at a word boundary; just the id when there is nothing to add.
+	 */
+	static String sessionName(String ref, String title, String branch) {
+		String slug = title == null ? "" : title.strip();
+		if (slug.isEmpty() && branch != null) {
+			String b = branch.strip();
+			int at = b.toUpperCase(java.util.Locale.ROOT).indexOf(ref.toUpperCase(java.util.Locale.ROOT));
+			slug = (at >= 0 ? b.substring(at + ref.length()) : b.substring(b.lastIndexOf('/') + 1)).replaceAll("[-_/]+", " ");
+		}
+		slug = slug.replaceAll("\\s+", " ").strip();
+		if (slug.length() > NAME_SLUG_MAX) {
+			int space = slug.lastIndexOf(' ', NAME_SLUG_MAX);
+			slug = slug.substring(0, space > 0 ? space : NAME_SLUG_MAX).strip();
+		}
+		return slug.isEmpty() ? ref : ref + " " + slug;
 	}
 
 	/** With no ecosystem root configured, the folder that holds every chosen service is the natural one; null when there are none to go by. */
