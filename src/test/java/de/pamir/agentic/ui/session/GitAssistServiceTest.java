@@ -51,4 +51,11 @@ class GitAssistServiceTest {
 
 		assertThat(svc.resolveTicketRef(session)).isNull();
 	}
+
+	@org.junit.jupiter.api.Test
+	void prTitleGetsTheTicketPrefixUnlessAlreadyThere() {
+		org.assertj.core.api.Assertions.assertThat(GitAssistService.withTicketPrefix("Fix the thing", "ERP-475")).isEqualTo("ERP-475: Fix the thing");
+		org.assertj.core.api.Assertions.assertThat(GitAssistService.withTicketPrefix("ERP-475: Fix the thing", "ERP-475")).isEqualTo("ERP-475: Fix the thing");
+		org.assertj.core.api.Assertions.assertThat(GitAssistService.withTicketPrefix("Fix the thing", null)).isEqualTo("Fix the thing");
+	}
 }

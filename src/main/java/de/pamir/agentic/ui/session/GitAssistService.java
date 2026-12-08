@@ -102,7 +102,15 @@ public class GitAssistService {
 		if (title.isBlank() || body.isBlank()) {
 			throw new IllegalStateException("PR suggestion missing title/body");
 		}
-		return new PrSuggestion(title, body);
+		return new PrSuggestion(withTicketPrefix(title, ticketRef), body);
+	}
+
+	/** "ERP-475: title" — unless the title already starts with the ticket id (a commit written with the prefix). */
+	static String withTicketPrefix(String title, String ticketRef) {
+		if (ticketRef == null || ticketRef.isBlank() || title.regionMatches(true, 0, ticketRef, 0, ticketRef.length())) {
+			return title;
+		}
+		return ticketRef + ": " + title;
 	}
 
 	// package-private (not private): unit-tested directly — see docs/plan/phase-9-production-hardening.md T1

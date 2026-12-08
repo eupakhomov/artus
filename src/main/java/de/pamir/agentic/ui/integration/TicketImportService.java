@@ -299,8 +299,12 @@ public class TicketImportService {
 	}
 
 	static String sanitizeBranch(String s) {
+		return sanitizeBranch(s, 60);
+	}
+
+	static String sanitizeBranch(String s, int maxLength) {
 		String out = s.strip().replaceAll("[^A-Za-z0-9/_-]", "-").replaceAll("-{2,}", "-");
 		out = out.replaceAll("^[-/]+", "").replaceAll("[-/]+$", "");
-		return out.length() > 60 ? out.substring(0, 60) : out;
+		return out.length() > maxLength ? out.substring(0, maxLength) : out;
 	}
 }

@@ -16,7 +16,23 @@ final class LinearBranchNames {
 	private static final Pattern PATH = Pattern.compile("/issue/([A-Za-z][A-Za-z0-9]*-\\d+)(?:/([^/?#]*))?");
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*(ticket|description)\\s*}}");
 
+	/** Longest deterministic branch name; Linear's own slugs stop around 70 characters. */
+	static final int MAX_LENGTH = 80;
+
 	private LinearBranchNames() {
+	}
+
+	/** Cuts {@code slug} to at most {@code max} characters at a '-' boundary (hard cut only if there is none). */
+	static String shorten(String slug, int max) {
+		if (slug.length() <= max) {
+			return slug;
+		}
+		String cut = slug.substring(0, max);
+		int dash = cut.lastIndexOf('-');
+		if (slug.charAt(max) != '-' && dash > 0) {
+			cut = cut.substring(0, dash);
+		}
+		return cut.replaceAll("[-/]+$", "");
 	}
 
 	/** Empty when there is no template, or {@code url} is not a Linear issue URL. */
@@ -40,9 +56,13 @@ final class LinearBranchNames {
 		}
 		String ticket = m.group(1).toUpperCase(java.util.Locale.ROOT);
 		String description = m.group(2) == null ? "" : m.group(2);
-		String branch = PLACEHOLDER.matcher(template.strip()).replaceAll(r ->
-				Matcher.quoteReplacement("ticket".equals(r.group(1)) ? ticket : description));
-		branch = TicketImportService.sanitizeBranch(branch);
+		// Fill the description last and shorten only it (at a word boundary), so the user's prefix and the
+		// ticket id always survive and the name never ends mid-word.
+		String withoutDescription = PLACEHOLDER.matcher(template.strip()).replaceAll(r ->
+				"ticket".equals(r.group(1)) ? Matcher.quoteReplacement(ticket) : "\u0000");
+		int budget = Math.max(0, MAX_LENGTH - withoutDescription.replace("\u0000", "").length());
+		String shortened = shorten(TicketImportService.sanitizeBranch(description, 500), budget);
+		String branch = TicketImportService.sanitizeBranch(withoutDescription.replace("\u0000", shortened), MAX_LENGTH);
 		return branch.isBlank() ? Optional.empty() : Optional.of(branch);
 	}
 }

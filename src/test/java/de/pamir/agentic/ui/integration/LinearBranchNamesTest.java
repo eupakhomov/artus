@@ -10,9 +10,15 @@ class LinearBranchNamesTest {
 
 	@Test
 	void buildsBranchFromTemplate() {
-		// sanitizeBranch caps at 60 chars, so a long slug is cut
 		assertThat(LinearBranchNames.fromUrl(URL, "mustermann/{{ticket}}-{{description}}").orElseThrow())
-				.startsWith("mustermann/TKT-530-bank-feed-sync-stores").hasSizeLessThanOrEqualTo(60);
+				.startsWith("mustermann/TKT-530-bank-feed-sync-stores").hasSizeLessThanOrEqualTo(LinearBranchNames.MAX_LENGTH);
+	}
+
+	@Test
+	void longSlugIsCutAtAWordBoundaryAndKeepsThePrefix() {
+		String url = "https://linear.app/getmoss/issue/ERP-475/public-mcp-fix-field-is-not-unique-in-record-error-on-queries-with";
+		assertThat(LinearBranchNames.fromUrl(url, "eupakhomov/{{ticket}}-{{description}}"))
+				.contains("eupakhomov/ERP-475-public-mcp-fix-field-is-not-unique-in-record-error-on-queries");
 	}
 
 	@Test
