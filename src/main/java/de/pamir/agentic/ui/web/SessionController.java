@@ -55,7 +55,9 @@ public class SessionController {
 								 /** Phase 25: kept off the dashboard, listed in the sidebar's Hidden section */
 								 boolean hidden,
 								 /** CRASHED only: a benign cause ({@code backend_restart}) — shown as interrupted, not failed */
-								 String crashReason) {
+								 String crashReason,
+								 /** Spawning parent (aggregate task child / 7.4 child); null otherwise */
+								 UUID parentSessionId) {
 	}
 
 	private final SessionService service;
@@ -112,7 +114,7 @@ public class SessionController {
 					EventJournal.SessionStats st = stats.getOrDefault(s.id(), NO_EVENTS);
 					return new SessionSummary(s.id(), s.name(), s.provider(), s.repoPath(), s.servicePath(), s.branch(),
 							s.model(), s.permissionMode(), s.state().name(), s.kind(), s.sessionType(), st.costToDate(),
-							s.updatedAt(), st.lastSeq(), s.closedAt(), s.prUrl(), s.hidden(), s.crashReason());
+							s.updatedAt(), st.lastSeq(), s.closedAt(), s.prUrl(), s.hidden(), s.crashReason(), s.parentSessionId());
 				})
 				.toList();
 	}
@@ -129,7 +131,7 @@ public class SessionController {
 		return sessions.findRecentlyClosed(clampHistoryLimit(limit)).stream()
 				.map(s -> new SessionSummary(s.id(), s.name(), s.provider(), s.repoPath(), s.servicePath(), s.branch(),
 						s.model(), s.permissionMode(), s.state().name(), s.kind(), s.sessionType(),
-						journal.costToDate(s.id()), s.updatedAt(), journal.lastSeq(s.id()), s.closedAt(), s.prUrl(), s.hidden(), s.crashReason()))
+						journal.costToDate(s.id()), s.updatedAt(), journal.lastSeq(s.id()), s.closedAt(), s.prUrl(), s.hidden(), s.crashReason(), s.parentSessionId()))
 				.toList();
 	}
 

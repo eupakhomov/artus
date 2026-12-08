@@ -28,6 +28,8 @@ import {
 
 const LAYOUT_KEY = 'artus.layout';
 const MINIMIZED_KEY = 'artus.minimized';
+/** aggregate children already given their default "minimized" state — restoring one must stick */
+const AUTO_MINIMIZED_KEY = 'artus.autoMinimized';
 const SIDEBAR_KEY = 'artus.sidebar';
 const LAYOUT_MODE_KEY = 'artus.layoutMode';
 const VIEW_KEY = 'artus.view';
@@ -62,6 +64,22 @@ function loadMinimized(): string[] {
   } catch {
     return [];
   }
+}
+
+function loadIdSet(key: string): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? '[]') as string[];
+  } catch {
+    return [];
+  }
+}
+
+/** Open children of aggregate sessions that have not had their default minimize applied yet. */
+function newAggregateChildren(list: SessionSummary[], handled: ReadonlySet<string>): string[] {
+  const aggregates = new Set(list.filter((s) => s.sessionType === 'aggregate').map((s) => s.id));
+  return list
+    .filter((s) => s.state !== 'CLOSED' && s.kind !== 'system' && s.parentSessionId && aggregates.has(s.parentSessionId) && !handled.has(s.id))
+    .map((s) => s.id);
 }
 
 function NotifyToggle() {
@@ -286,8 +304,22 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
 
   /** ids of the open sessions at the last refresh — history only changes when one leaves */
   const openIdsRef = useRef('');
+  /** phase 29: an aggregate's children start minimized (the plan strip already tracks them); applied once per child */
+  const minimizeNewChildren = useCallback((list: SessionSummary[]) => {
+    const handled = loadIdSet(AUTO_MINIMIZED_KEY);
+    const fresh = newAggregateChildren(list, new Set(handled));
+    if (fresh.length === 0) return;
+    localStorage.setItem(AUTO_MINIMIZED_KEY, JSON.stringify([...handled, ...fresh].slice(-500)));
+    setMinimizedIds((cur) => {
+      const next = [...cur, ...fresh.filter((id) => !cur.includes(id))];
+      localStorage.setItem(MINIMIZED_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+  useEffect(() => { minimizeNewChildren(initialSessions); }, [initialSessions, minimizeNewChildren]);
   const refresh = useCallback(async () => {
     const list = await api.listSessions();
+    minimizeNewChildren(list);
     const live = list.filter((s) => s.state !== 'CLOSED');
     const ids = live.filter((s) => s.kind !== 'system' && !s.hidden).map((s) => s.id).reverse();
     // unchanged lists keep their identity, so a quiet poll re-renders nothing
@@ -299,7 +331,7 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
       openIdsRef.current = openIds;
       loadHistory();
     }
-  }, [loadHistory]);
+  }, [loadHistory, minimizeNewChildren]);
 
   // phase 25: sessions the backend creates (spawned children) or hides/unhides (another tab,
   // hide-on-park, a hidden session needing approval) show up without a manual refresh. A hidden

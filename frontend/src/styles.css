@@ -306,6 +306,13 @@ svg.task-badge { display: inline-block; vertical-align: -2px; margin-right: 2px;
 
 .perm-card { border: 1px solid var(--amber); border-radius: 8px; background: var(--perm-bg); padding: 10px; }
 .perm-card.resolved { opacity: 0.55; border-color: var(--border); background: var(--panel2); }
+.perm-card:has(.plan-expand) { position: relative; }
+.perm-card:has(.plan-expand) > .head { padding-right: 32px; }
+.plan-expand { position: absolute; top: 6px; right: 6px; }
+.plan-dialog { width: min(1200px, 96vw); max-height: 90vh; display: flex; flex-direction: column; }
+.plan-dialog-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.plan-dialog-body { overflow: auto; }
+.plan-table.full td.prompt { max-width: 560px; white-space: pre-wrap; color: var(--text); }
 .perm-card .head { color: var(--amber); font-weight: 600; margin-bottom: 6px; }
 /* a decided prompt no longer needs attention — amber is reserved for the pending one */
 .perm-card.resolved .head { color: var(--muted); }

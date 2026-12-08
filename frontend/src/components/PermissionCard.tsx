@@ -4,6 +4,8 @@ import remarkGfm from 'remark-gfm';
 import type { TranscriptItem } from '../store/store';
 import AskUserQuestionCard from './AskUserQuestionCard';
 import { isAggregatePlan } from '../permissions';
+import { Maximize } from '../icons';
+import { useBackdropDismiss } from '../hooks/useBackdropDismiss';
 
 export type PermissionResponse =
   | { behavior: 'allow'; updatedInput?: Record<string, unknown> }
@@ -13,9 +15,9 @@ type PermissionItem = Extract<TranscriptItem, { kind: 'permission' }>;
 
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
 
-function PlanTable({ tasks }: { tasks: Record<string, unknown>[] }) {
+function PlanTable({ tasks, full = false }: { tasks: Record<string, unknown>[]; full?: boolean }) {
   return (
-    <table className="plan-table">
+    <table className={`plan-table${full ? ' full' : ''}`}>
       <thead><tr><th>Task</th><th>Service</th><th>Branch</th><th>After</th><th>Model</th><th>Publishes</th><th>Replaces</th><th>Prompt</th></tr></thead>
       <tbody>
         {tasks.map((t, i) => {
@@ -32,12 +34,51 @@ function PlanTable({ tasks }: { tasks: Record<string, unknown>[] }) {
                 {t['publishes'] === true ? 'yes — waits for merge + version' : 'no'}
               </td>
               <td title="a failed or blocked task this one replaces — it leaves the plan when you approve">{text(t['supersedes']) || '—'}</td>
-              <td className="prompt" title={prompt}>{prompt.length > 140 ? `${prompt.slice(0, 140)}…` : prompt}</td>
+              <td className="prompt" title={full ? undefined : prompt}>
+                {full ? prompt : prompt.length > 140 ? `${prompt.slice(0, 140)}…` : prompt}
+              </td>
             </tr>
           );
         })}
       </tbody>
     </table>
+  );
+}
+
+/** Read-only large view of an aggregate plan: the card's table is cramped and truncates prompts. */
+function PlanDialog({ tasks, drops, onClose }: { tasks: Record<string, unknown>[]; drops: string[]; onClose: () => void }) {
+  const backdropDismiss = useBackdropDismiss(onClose);
+  return (
+    <div className="modal-backdrop" {...backdropDismiss}>
+      <div className="modal plan-dialog" onClick={(e) => e.stopPropagation()}>
+        <div className="plan-dialog-head">
+          <b>Plan: {tasks.length} child session{tasks.length === 1 ? '' : 's'}</b>
+          <button onClick={onClose}>Close</button>
+        </div>
+        <div className="plan-dialog-body">
+          <PlanTable tasks={tasks} full />
+          {drops.length > 0 && <div className="t-text plan-drops">Leaves the plan: <b>{drops.join(', ')}</b></div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Large read-only view of a single-session plan (markdown). */
+function MarkdownPlanDialog({ markdown, onClose }: { markdown: string; onClose: () => void }) {
+  const backdropDismiss = useBackdropDismiss(onClose);
+  return (
+    <div className="modal-backdrop" {...backdropDismiss}>
+      <div className="modal plan-dialog" onClick={(e) => e.stopPropagation()}>
+        <div className="plan-dialog-head">
+          <b>Plan</b>
+          <button onClick={onClose}>Close</button>
+        </div>
+        <div className="plan-dialog-body t-text">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdown}</ReactMarkdown>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -49,6 +90,7 @@ export default function PermissionCard({
   onRespond: (response: PermissionResponse) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [edited, setEdited] = useState('');
   const isPlan = item.plan !== null;
   const resolved = item.decision !== null;
@@ -60,6 +102,10 @@ export default function PermissionCard({
   if (isPlan) {
     return (
       <div className={`perm-card plan-card${resolved ? ' resolved' : ''}`}>
+        <button className="icon-btn plan-expand" title="Open the plan in a large window" onClick={() => setExpanded(true)}>
+          <Maximize />
+        </button>
+        {expanded && <MarkdownPlanDialog markdown={item.plan!} onClose={() => setExpanded(false)} />}
         <div className="head">
           {resolved ? (item.decision === 'allow' ? 'Plan approved' : 'Kept planning') : 'Plan ready for review'}
         </div>
@@ -106,6 +152,12 @@ export default function PermissionCard({
 
   return (
     <div className={`perm-card${resolved ? ' resolved' : ''}`}>
+      {planTasks && (
+        <button className="icon-btn plan-expand" title="Open the plan in a large window" onClick={() => setExpanded(true)}>
+          <Maximize />
+        </button>
+      )}
+      {expanded && planTasks && <PlanDialog tasks={planTasks} drops={planDrops} onClose={() => setExpanded(false)} />}
       <div className="head">
         {planTasks
           ? (resolved ? `Plan — ${item.decision === 'allow' ? 'approved' : 'denied'}` : `Approve this plan: ${planTasks.length} child session${planTasks.length === 1 ? '' : 's'}`)

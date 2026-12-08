@@ -293,6 +293,8 @@ export interface SessionSummary {
   hidden: boolean;
   /** CRASHED only: a benign cause (`backend_restart`) — see {@link isInterrupted} */
   crashReason?: string | null;
+  /** session that spawned this one (aggregate task child, 7.4 child); null/absent otherwise */
+  parentSessionId?: string | null;
 }
 
 /** `session.crash_reason` when the backend restarted under a live session — nothing failed in the session itself. */
