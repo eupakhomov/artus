@@ -18,7 +18,8 @@ class LinearBranchNamesTest {
 	void longSlugIsCutAtAWordBoundaryAndKeepsThePrefix() {
 		String url = "https://linear.app/getmoss/issue/ERP-475/public-mcp-fix-field-is-not-unique-in-record-error-on-queries-with";
 		assertThat(LinearBranchNames.fromUrl(url, "eupakhomov/{{ticket}}-{{description}}"))
-				.contains("eupakhomov/ERP-475-public-mcp-fix-field-is-not-unique-in-record-error-on-queries");
+				.contains("eupakhomov/ERP-475-public-mcp-fix-field-is-not-unique-in-record-error-on") // 72 chars; "-queries" would make 80
+				.hasValueSatisfying(b -> assertThat(b).hasSizeLessThanOrEqualTo(75));
 	}
 
 	@Test

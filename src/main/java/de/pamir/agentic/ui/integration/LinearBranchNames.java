@@ -16,8 +16,8 @@ final class LinearBranchNames {
 	private static final Pattern PATH = Pattern.compile("/issue/([A-Za-z][A-Za-z0-9]*-\\d+)(?:/([^/?#]*))?");
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*(ticket|description)\\s*}}");
 
-	/** Longest deterministic branch name; Linear's own slugs stop around 70 characters. */
-	static final int MAX_LENGTH = 80;
+	/** Longest branch name the remote accepts ("Branch name length is bigger than 75 characters"), prefix included. */
+	static final int MAX_LENGTH = 75;
 
 	private LinearBranchNames() {
 	}
