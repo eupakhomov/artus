@@ -738,6 +738,8 @@ span.rv-loc { color: var(--muted); cursor: default; }
 .tb-scroll { overflow: clip; border: 1px solid var(--border); border-radius: 6px; min-height: 0; }
 .tb-table { width: 100%; border-collapse: collapse; font-size: calc(13px * var(--font-scale)); }
 .tb-table th { position: sticky; top: calc(var(--topbar-h, 49px) + var(--tb-toolbar-h, 44px)); z-index: 4; background: var(--panel2); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); font-weight: 500; color: var(--muted); }
+.tb-table th.tb-sortable { cursor: pointer; user-select: none; }
+.tb-table th.tb-sortable:hover { color: var(--text); }
 .tb-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .tb-table tr.selected td { background: var(--panel2); }
 .tb-ticket { min-width: 260px; }

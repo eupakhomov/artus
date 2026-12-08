@@ -34,6 +34,42 @@ export function filterTickets(
   });
 }
 
+export type BoardSort = 'default' | 'number-desc' | 'number-asc' | 'sessions';
+
+/** "TKT-530" → prefix "TKT", number 530; a ref without a trailing number sorts by prefix alone. */
+function refParts(ref: string): { prefix: string; num: number } {
+  const m = /^(.*?)-?(\d+)$/.exec(ref.trim());
+  return m ? { prefix: (m[1] ?? '').toUpperCase(), num: Number(m[2]) } : { prefix: ref.toUpperCase(), num: -1 };
+}
+
+/** Compares ticket refs by number (prefix as tie-break, so teams stay grouped for equal numbers). */
+export function compareRefs(a: string, b: string): number {
+  const x = refParts(a);
+  const y = refParts(b);
+  return x.num - y.num || x.prefix.localeCompare(y.prefix);
+}
+
+/** Open sessions plus launches still in flight (failed launches are not activity). */
+export function activeCount(ref: string, sessions: Record<string, TicketSessionCell[]>, launches: TicketLaunch[]): number {
+  const key = ref.toUpperCase();
+  return (sessions[key] ?? []).filter(isOpenSession).length
+    + launches.filter((l) => l.ticketRef.toUpperCase() === key && l.state !== 'failed').length;
+}
+
+/** Returns a sorted copy; `default` keeps the server's order. "sessions" = most active first, then the highest ticket number. */
+export function sortTickets(
+  tickets: TicketSummary[],
+  sessions: Record<string, TicketSessionCell[]>,
+  launches: TicketLaunch[],
+  sort: BoardSort,
+): TicketSummary[] {
+  if (sort === 'default') return tickets;
+  const out = [...tickets];
+  if (sort === 'number-asc') return out.sort((a, b) => compareRefs(a.ref, b.ref));
+  if (sort === 'number-desc') return out.sort((a, b) => compareRefs(b.ref, a.ref));
+  return out.sort((a, b) => activeCount(b.ref, sessions, launches) - activeCount(a.ref, sessions, launches) || compareRefs(b.ref, a.ref));
+}
+
 /** A ticket with an open session (or a launch still pending) is not started again by accident. */
 export function hasOpenWork(ref: string, sessions: Record<string, TicketSessionCell[]>, launches: TicketLaunch[]): boolean {
   const key = ref.toUpperCase();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TicketLaunch, TicketSessionCell, TicketSummary } from './protocol';
-import { EMPTY_FILTER, ageLabel, filterTickets, hasOpenWork, launchKind, launchLabel, serviceMatches, suggestedServices } from './ticketBoardModel';
+import { EMPTY_FILTER, ageLabel, filterTickets, hasOpenWork, launchKind, launchLabel, serviceMatches, sortTickets, suggestedServices } from './ticketBoardModel';
 
 const t = (ref: string, over: Partial<TicketSummary> = {}): TicketSummary => ({ ref, title: `title ${ref}`, status: 'Todo', ...over });
 const cell = (over: Partial<TicketSessionCell> = {}): TicketSessionCell => ({
@@ -77,5 +77,24 @@ describe('serviceMatches', () => {
   it('shows everything for a blank filter', () => {
     expect(serviceMatches('billing', '')).toBe(true);
     expect(serviceMatches('billing', '   ')).toBe(true);
+  });
+});
+
+describe('sortTickets', () => {
+  const tickets = [t('ENG-10'), t('OPS-2'), t('ENG-3'), t('ENG-100')];
+  const sessions = { 'ENG-3': [cell(), cell({ state: 'CLOSED' })], 'OPS-2': [cell(), cell()] };
+
+  it('keeps the server order by default and never mutates the input', () => {
+    expect(sortTickets(tickets, sessions, [], 'default')).toBe(tickets);
+    sortTickets(tickets, sessions, [], 'number-asc');
+    expect(tickets.map((x) => x.ref)).toEqual(['ENG-10', 'OPS-2', 'ENG-3', 'ENG-100']);
+  });
+  it('sorts by the numeric part, not alphabetically', () => {
+    expect(sortTickets(tickets, sessions, [], 'number-asc').map((x) => x.ref)).toEqual(['OPS-2', 'ENG-3', 'ENG-10', 'ENG-100']);
+    expect(sortTickets(tickets, sessions, [], 'number-desc').map((x) => x.ref)).toEqual(['ENG-100', 'ENG-10', 'ENG-3', 'OPS-2']);
+  });
+  it('active sessions first: open sessions and pending launches count, closed and failed do not', () => {
+    const launches = [launch({ ticketRef: 'eng-10' }), launch({ ticketRef: 'ENG-100', state: 'failed' })];
+    expect(sortTickets(tickets, sessions, launches, 'sessions').map((x) => x.ref)).toEqual(['OPS-2', 'ENG-10', 'ENG-3', 'ENG-100']);
   });
 });

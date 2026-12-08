@@ -4,11 +4,28 @@ import { Refresh, PullRequest } from '../icons';
 import { dotClass, stateLabel } from '../protocol';
 import type { TicketBoard as Board, TicketLaunch, TicketSessionCell, TicketSummary } from '../protocol';
 import { reviewChip } from '../reviewModel';
-import { EMPTY_FILTER, ageLabel, filterTickets, hasOpenWork, isOpenSession, launchLabel } from '../ticketBoardModel';
-import type { BoardFilter } from '../ticketBoardModel';
+import { EMPTY_FILTER, ageLabel, filterTickets, hasOpenWork, isOpenSession, launchLabel, sortTickets } from '../ticketBoardModel';
+import type { BoardFilter, BoardSort } from '../ticketBoardModel';
 import TicketLaunchDialog from './TicketLaunchDialog';
 
 const POLL_MS = 10_000;
+const SORT_KEY = 'artus.ticketSort';
+const SORTS: BoardSort[] = ['default', 'number-desc', 'number-asc', 'sessions'];
+
+const sortAria = (sort: BoardSort, col: 'number' | 'sessions') =>
+  col === 'sessions' ? (sort === 'sessions' ? 'descending' : undefined)
+    : sort === 'number-asc' ? 'ascending' : sort === 'number-desc' ? 'descending' : undefined;
+const sortMark = (sort: BoardSort, col: 'number' | 'sessions') => {
+  const a = sortAria(sort, col);
+  return a ? (a === 'ascending' ? ' ↑' : ' ↓') : '';
+};
+
+function loadSort(): BoardSort {
+  try {
+    const v = localStorage.getItem(SORT_KEY);
+    return SORTS.includes(v as BoardSort) ? (v as BoardSort) : 'default';
+  } catch { return 'default'; }
+}
 
 /**
  * The "Tickets" view (phase 28 track T): every Linear ticket assigned to me, joined with the sessions started for it (loop state, PR, cost),
@@ -19,6 +36,7 @@ export default function TicketBoard({ onOpenSession }: { onOpenSession: (id: str
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<BoardFilter>(EMPTY_FILTER);
+  const [sort, setSortState] = useState<BoardSort>(loadSort);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [launching, setLaunching] = useState(false);
   const abort = useRef<AbortController | null>(null);
@@ -54,9 +72,13 @@ export default function TicketBoard({ onOpenSession }: { onOpenSession: (id: str
     return () => { clearInterval(timer); abort.current?.abort(); };
   }, [load]);
 
+  const setSort = (s: BoardSort) => {
+    setSortState(s);
+    try { localStorage.setItem(SORT_KEY, s); } catch { /* storage unavailable — the choice just isn't remembered */ }
+  };
   const shown = useMemo(
-    () => (board ? filterTickets(board.tickets, board.sessions, board.launches, filter) : []),
-    [board, filter],
+    () => (board ? sortTickets(filterTickets(board.tickets, board.sessions, board.launches, filter), board.sessions, board.launches, sort) : []),
+    [board, filter, sort],
   );
   const states = useMemo(() => [...new Set((board?.tickets ?? []).map((t) => t.status))].sort(), [board]);
   const teams = useMemo(() => [...new Set((board?.tickets ?? []).map((t) => t.team).filter((x): x is string => !!x))].sort(), [board]);
@@ -102,7 +124,7 @@ export default function TicketBoard({ onOpenSession }: { onOpenSession: (id: str
             <thead>
               <tr>
                 <th><input type="checkbox" checked={allShownSelected} onChange={() => setSelected(allShownSelected ? new Set() : new Set(shown.map((t) => t.ref)))} /></th>
-                <th>Ticket</th><th>State</th><th>Priority</th><th>Team / project</th><th>Labels</th><th>Updated</th><th>Sessions</th>
+                <th className="tb-sortable" aria-sort={sortAria(sort, 'number')} title="Sort by ticket number" onClick={() => setSort(sort === 'number-desc' ? 'number-asc' : 'number-desc')}>Ticket{sortMark(sort, 'number')}</th><th>State</th><th>Priority</th><th>Team / project</th><th>Labels</th><th>Updated</th><th className="tb-sortable" aria-sort={sortAria(sort, 'sessions')} title="Sort by active sessions (click again to reset)" onClick={() => setSort(sort === 'sessions' ? 'default' : 'sessions')}>Sessions{sortMark(sort, 'sessions')}</th>
               </tr>
             </thead>
             <tbody>
