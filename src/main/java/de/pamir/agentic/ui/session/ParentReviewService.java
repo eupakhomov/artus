@@ -43,6 +43,25 @@ public class ParentReviewService {
 	private final JournalPublisher journal;
 	private final ObjectMapper mapper;
 
+	/** Drafts a child's PR title from its whole branch. Null in unit tests built without it. */
+	private GitAssistService assist;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setAssist(GitAssistService assist) {
+		this.assist = assist;
+	}
+
+	private String draftTitle(SessionEntity child) {
+		if (assist == null) {
+			return null;
+		}
+		try {
+			return assist.suggestPr(child.id(), SystemTurnLane.BACKGROUND).title();
+		} catch (RuntimeException e) {
+			return null; // falls back to the child's newest commit
+		}
+	}
+
 	public ParentReviewService(SessionRepository sessions, GitWorktreeService worktrees, GitOpsService gitOps, GroupSnapshots snapshots,
 							   ReviewLoopService loop, SessionService sessionService, EventJournal journalStore, JournalPublisher journal,
 							   ObjectMapper mapper) {
@@ -211,7 +230,7 @@ public class ParentReviewService {
 					report.add(service + ": skipped (no commits beyond " + child.baseBranch() + ")");
 					continue;
 				}
-				String url = gitOps.createPullRequest(worktree, child.branch(), AggregatePrService.defang(parent.name()).replace('\n', ' ') + " (" + service + ")",
+				String url = gitOps.createPullRequest(worktree, child.branch(), AggregatePrService.prTitle(parent, parent.name(), draftTitle(child), gitOps.logVsBase(worktree, child.baseBranch(), 1)),
 						childBody(parent, child, service, outstanding, null, null));
 				sessions.attachPr(child.id(), url, gitOps.headSha(worktree));
 				startChildLoop(child);

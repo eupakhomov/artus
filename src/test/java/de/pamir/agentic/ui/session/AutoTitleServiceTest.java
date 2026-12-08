@@ -175,4 +175,23 @@ class AutoTitleServiceTest {
 		assertThat(client.invoked.getCount()).isEqualTo(1);
 		assertThat(journal.readAfterCalled).isFalse();
 	}
+
+	@Test
+	void aTicketNamedSessionOrAggregateCountsAsUntitledButAChildKeepsItsCoordinatorAddressableName() {
+		SessionEntity.Builder b = SessionEntity.builder().id(UUID.randomUUID()).provider("claude").repoPath("/r").branch("feat/x").baseBranch("main")
+				.worktreePath("/w").state(SessionState.IDLE).kind("user").sessionType("development");
+		assertThat(AutoTitleService.hasDefaultName(b.name("feat/x").build())).isTrue();
+		assertThat(AutoTitleService.hasDefaultName(b.name("ERP-384").ticketRef("ERP-384").build())).isTrue();
+		assertThat(AutoTitleService.hasDefaultName(b.name("Expose messages").build())).isFalse();
+		SessionEntity child = b.name("ERP-384").ticketRef("ERP-384").parentSessionId(UUID.randomUUID()).build();
+		assertThat(AutoTitleService.hasDefaultName(child)).isFalse(); // addressed by name through message_child
+	}
+
+	@Test
+	void aGeneratedTitleKeepsTheTicketIdInFront() {
+		SessionEntity s = SessionEntity.builder().id(UUID.randomUUID()).name("ERP-384").ticketRef("ERP-384").provider("claude").repoPath("/r")
+				.branch("b").baseBranch("main").worktreePath("/w").state(SessionState.IDLE).kind("user").sessionType("development").build();
+		assertThat(AutoTitleService.withTicket(s, "Expose compliance messages")).isEqualTo("ERP-384: Expose compliance messages");
+		assertThat(AutoTitleService.withTicket(s, "erp-384 expose messages")).isEqualTo("erp-384 expose messages");
+	}
 }

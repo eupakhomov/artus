@@ -43,7 +43,7 @@ public class AutoTitleService {
 
 	void maybeAutoTitle(UUID id) {
 		SessionEntity session = sessions.find(id).orElse(null);
-		if (session == null || !session.name().equals(session.branch()) || !settings.autoTitle()) {
+		if (session == null || !hasDefaultName(session) || !settings.autoTitle()) {
 			return;
 		}
 		// Targeted queries instead of journal.readAfter(id, 0): this runs on every turn_complete
@@ -75,13 +75,31 @@ public class AutoTitleService {
 			title = normalizeTitle(title);
 			if (looksLikeATitle(title)) {
 				SessionEntity current = sessions.find(id).orElse(null);
-				if (current != null && current.name().equals(current.branch())) {
+				if (current != null && hasDefaultName(current)) {
+					title = withTicket(current, title);
 					sessions.updateName(id, title);
 					journalPublisher.record(id, "session_renamed",
 							mapper.createObjectNode().put("name", title).put("auto", true).put("from", current.name()));
 				}
 			}
 		});
+	}
+
+	/**
+	 * Still carrying a name nobody chose: the branch, or — for a standalone session or an aggregate started from a ticket — the bare ticket
+	 * id. (A child of an aggregate / 7.4 parent keeps its "service: branch" name: its coordinator addresses it by that name.)
+	 */
+	static boolean hasDefaultName(SessionEntity s) {
+		if (s.parentSessionId() != null) {
+			return s.name().equals(s.branch());
+		}
+		return s.name().equals(s.branch()) || (s.ticketRef() != null && s.name().equalsIgnoreCase(s.ticketRef()));
+	}
+
+	/** "ERP-384: Expose compliance messages" — a ticket session keeps its ticket id in front of the generated title. */
+	static String withTicket(SessionEntity s, String title) {
+		String ref = s.ticketRef();
+		return ref == null || ref.isBlank() || title.regionMatches(true, 0, ref, 0, ref.length()) ? title : ref + ": " + title;
 	}
 
 	/** Strips what a model adds despite "no quotes": surrounding quotes/backticks and one trailing period. */

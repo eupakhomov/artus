@@ -40,6 +40,14 @@ public class AggregatePrService {
 		this.review = review;
 	}
 
+	/** Drafts a child's PR title from its whole branch. Null in unit tests built without it. */
+	private GitAssistService assist;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setAssist(GitAssistService assist) {
+		this.assist = assist;
+	}
+
 	public AggregatePrService(AggregateTaskRepository tasks, SessionRepository sessions, GitOpsService gitOps) {
 		this.tasks = tasks;
 		this.sessions = sessions;
@@ -96,8 +104,7 @@ public class AggregatePrService {
 			if (gitOps.status(worktree, child.baseBranch()).aheadOfBase() <= 0) {
 				return new PrResult(task.key(), "skipped", null, "no commits on the branch beyond " + child.baseBranch());
 			}
-			String serviceName = Path.of(task.servicePath()).getFileName().toString();
-			String url = gitOps.createPullRequest(worktree, child.branch(), title + " (" + serviceName + ")",
+			String url = gitOps.createPullRequest(worktree, child.branch(), prTitle(aggregate, title, draftTitle(child), gitOps.logVsBase(worktree, child.baseBranch(), 1)),
 					body(aggregate, task, null, null, outstanding));
 			sessions.attachPr(child.id(), url, gitOps.headSha(worktree)); // the CI poller tracks it from here on
 			startChildLoop(child);
@@ -259,6 +266,35 @@ public class AggregatePrService {
 	 * notify someone as the user. A zero-width space breaks the mention without changing how it reads.
 	 */
 	/** Capped and {@code @mention}-defanged ({@link Untrusted#defangMentions}) — for text Artus writes into a PR as the user. */
+	/**
+	 * A child's PR title. The PR already says which repository it is in, so no service suffix. When the coordinator's title is just its
+	 * own name (the automatic case: the session is named after the ticket) the title describes this child's change instead — its newest
+	 * commit's subject, "TICKET: " prefixed unless it already is. A title the aggregate chose itself (open_child_prs) is kept as given.
+	 */
+	static String prTitle(SessionEntity coordinator, String requested, String drafted, List<GitOpsService.LogEntry> newestFirst) {
+		boolean automatic = requested == null || requested.isBlank() || requested.equals(coordinator.name());
+		String subject = drafted != null && !drafted.isBlank() ? drafted.strip()
+				: newestFirst.isEmpty() ? "" : newestFirst.get(0).subject().strip();
+		if (!automatic || subject.isBlank()) {
+			return defang(requested == null ? coordinator.name() : requested).replace('\n', ' ');
+		}
+		String ticket = coordinator.ticketRef();
+		return defang(ticket == null || ticket.isBlank() ? subject : GitAssistService.withTicketPrefix(subject, ticket)).replace('\n', ' ');
+	}
+
+	/** The model's title for this child's PR (all its commits and its diff), or null when it cannot be drafted — never fails the PR. */
+	private String draftTitle(SessionEntity child) {
+		if (assist == null) {
+			return null;
+		}
+		try {
+			return assist.suggestPr(child.id(), SystemTurnLane.BACKGROUND).title();
+		} catch (RuntimeException e) {
+			log.debug("child {}: no drafted PR title, using its newest commit: {}", child.id(), e.getMessage());
+			return null;
+		}
+	}
+
 	static String defang(String text) {
 		String capped = text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) + "…" : text;
 		return Untrusted.defangMentions(capped);

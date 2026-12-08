@@ -80,7 +80,7 @@ class AggregatePrServiceTest {
 
 		assertThat(results).extracting(AggregatePrService.PrResult::key, AggregatePrService.PrResult::status)
 				.containsExactly(org.assertj.core.groups.Tuple.tuple("app", "opened"), org.assertj.core.groups.Tuple.tuple("lib", "opened"));
-		verify(gitOps).createPullRequest(eq(Path.of("/wt/lib")), eq("feat/lib"), eq("Add currency (lib)"), anyString());
+		verify(gitOps).createPullRequest(eq(Path.of("/wt/lib")), eq("feat/lib"), eq("Add currency"), anyString());
 		verify(sessions).attachPr(lib.id(), "https://gh/o/lib/pull/1", "abc123");   // the CI poller tracks it from here
 		verify(sessions).attachPr(app.id(), "https://gh/o/app/pull/7", "abc123");
 
@@ -293,5 +293,19 @@ class AggregatePrServiceTest {
 		assertThat(libBody).contains("Cross-service review — not re-reviewed", "R2-1", "`A.java:4`", "R2-2", "cents vs euros").doesNotContain("R2-3", "@octocat");
 		assertThat(appBody).contains("R2-2", "R2-3").doesNotContain("R2-1");
 		assertThat(AggregatePrService.body(aggregate, libTask, null, null, null)).doesNotContain("not re-reviewed");
+	}
+
+	@Test
+	void anAutomaticTitleDescribesTheChildsOwnChangeWithTheTicketPrefixAndNoServiceSuffix() {
+		SessionEntity coordinator = aggregate.toBuilder().name("ERP-384").ticketRef("ERP-384").build();
+		var log = List.of(new GitOpsService.LogEntry("h", "Expose compliance status messages", "a", "d"));
+
+		assertThat(AggregatePrService.prTitle(coordinator, "ERP-384", null, log)).isEqualTo("ERP-384: Expose compliance status messages");
+		var prefixed = List.of(new GitOpsService.LogEntry("h", "erp-384: already prefixed", "a", "d"));
+		assertThat(AggregatePrService.prTitle(coordinator, "ERP-384", null, prefixed)).isEqualTo("erp-384: already prefixed");
+		assertThat(AggregatePrService.prTitle(coordinator, "ERP-384", null, List.of())).isEqualTo("ERP-384"); // no commit to describe
+		// the model's title, written from all commits, beats the newest commit (which may be a small fix on a bigger change)
+		assertThat(AggregatePrService.prTitle(coordinator, "ERP-384", "Add compliance messages to expense tools", log)).isEqualTo("ERP-384: Add compliance messages to expense tools");
+		assertThat(AggregatePrService.prTitle(coordinator, "Currency rollout", "drafted", log)).isEqualTo("Currency rollout"); // the aggregate's own choice
 	}
 }

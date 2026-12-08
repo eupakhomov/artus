@@ -90,19 +90,24 @@ public class GitAssistService {
 		String prompt = ("Draft a GitHub pull request description for the following branch, based on its commits "
 				+ "and its diff against the base branch.\n\n" + logSection + "\nDiff vs base branch:\n```diff\n%s"
 				+ "\n```\n\n%sRespond with ONLY a single JSON object — no markdown fences, no commentary — of the "
-				+ "form {\"title\": \"a concise PR title\", \"body\": \"a short GitHub-flavored markdown "
+				+ "form {\"title\": \"a concise PR title (max 12 words) naming what the pull request does AS A WHOLE — across all the commits, not just the newest one\", \"body\": \"a short GitHub-flavored markdown "
 				+ "description: a 1-2 sentence summary followed by a bullet list of the key changes, no "
 				+ "top-level heading\"}.").formatted(SystemTurnClient.truncate(diff, MAX_DIFF_CHARS), ticketNote);
 		JsonNode node = systemTurnClient.json(prompt, lane, TIMEOUT);
 		String body = node.path("body").asText("").strip();
 		String llmTitle = node.path("title").asText("").strip();
-		// deterministic: a PR's title is the newest commit's subject when one exists, rather than a
-		// separately-generated title — only fall back to the model's own title with no commits yet
-		String title = !log.isEmpty() ? log.get(0).subject() : llmTitle;
+		// the model saw every commit and the whole diff, so its title names the PR's scope; the newest commit's subject may be a small fix on
+		// top of a larger change. Fall back to that subject only when the model gave no usable title (or there are no commits yet)
+		String title = usableTitle(llmTitle) ? llmTitle : (!log.isEmpty() ? log.get(0).subject() : llmTitle);
 		if (title.isBlank() || body.isBlank()) {
 			throw new IllegalStateException("PR suggestion missing title/body");
 		}
 		return new PrSuggestion(withTicketPrefix(title, ticketRef), body);
+	}
+
+	/** A one-line title of sensible length — a paragraph written back instead of a title is not used. */
+	static boolean usableTitle(String t) {
+		return t != null && !t.isBlank() && t.length() <= 120 && !t.contains("\n");
 	}
 
 	/** "ERP-475: title" — unless the title already starts with the ticket id (a commit written with the prefix). */

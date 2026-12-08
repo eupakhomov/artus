@@ -163,7 +163,7 @@ class ParentReviewServiceTest {
 
 		service.onGroupReviewFinished(new GroupReviewFinished(parent.id(), "I", true, "approved in round 1", null));
 
-		verify(gitOps).createPullRequest(eq(java.nio.file.Path.of("/wt/child")), eq("feat/y"), eq("rollout (billing)"), anyString());
+		verify(gitOps).createPullRequest(eq(java.nio.file.Path.of("/wt/child")), eq("feat/y"), eq("rollout"), anyString());
 		verify(sessions).attachPr(child.id(), "https://github.com/o/billing/pull/3", "b".repeat(40));
 		verify(loop).startStageB(child.id());
 		verify(loop).proceedAfterGroupReview(eq(parent.id()), anyString());
