@@ -232,10 +232,21 @@ public class GitGuard {
 		return dir;
 	}
 
+	/**
+	 * The real path of {@code p}. A path that does not exist (yet) is resolved through its nearest existing ancestor, so a symlinked
+	 * parent (macOS: {@code /var} → {@code /private/var}) cannot make it look like it lies outside the worktree root it is in.
+	 */
 	private static Path real(Path p) {
 		Path abs = p.toAbsolutePath().normalize();
+		Path existing = abs;
+		while (existing != null && !Files.exists(existing)) {
+			existing = existing.getParent();
+		}
+		if (existing == null) {
+			return abs;
+		}
 		try {
-			return abs.toRealPath();
+			return existing.toRealPath().resolve(existing.relativize(abs)).normalize();
 		} catch (IOException e) {
 			return abs;
 		}
