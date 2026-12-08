@@ -837,6 +837,27 @@ class ReviewLoopServiceTest {
 	}
 
 	@Test
+	void aDeveloperWhoCommittedButNeverCalledRequestReviewIsRemindedOnceAndToldNotToHandItToTheUser() {
+		assertThat(dev.reviewState()).isNull();
+
+		loop.turnSettled(dev.id());
+		verify(sessionService).sendUserMessage(eq(dev.id()), Mockito.contains("NOT something to hand to the user"));
+
+		loop.turnSettled(dev.id()); // the next idle turn is the user's: no second nudge
+		verify(sessionService, Mockito.times(1)).sendUserMessage(eq(dev.id()), any());
+	}
+
+	@Test
+	void noFirstReviewReminderWithoutCommitsOnTheBranchOrWithReviewOff() {
+		commitsAhead = 0; // a question / an exploration: nothing to review
+		loop.turnSettled(dev.id());
+		dev = dev.toBuilder().reviewConfig(null).build(); // review not configured
+		commitsAhead = 3;
+		loop.turnSettled(dev.id());
+		verify(sessionService, never()).sendUserMessage(any(), any());
+	}
+
+	@Test
 	void aSilentDeveloperWithNewCommitsIsNotAutoDeclinedItsWorkWaitsForTheUser() {
 		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
 		when(gitOps.botActivity(any(), any())).thenReturn(botSaid("bug"));

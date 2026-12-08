@@ -1119,7 +1119,9 @@ public class SessionConfigFactory {
 		StringBuilder sb = new StringBuilder();
 		if (ReviewConfig.selfEnabled(review)) {
 			int rounds = review.path("self").path("maxRounds").asInt(ReviewConfig.DEFAULT_SELF_ROUNDS);
-			sb.append("A reviewer will check your work before the pull request. When the work is complete: COMMIT everything (the "
+			sb.append("AUTOMATED REVIEW IS ON FOR THIS SESSION — you start it yourself; never hand the review to the user. Do not finish with "
+					+ "\"please review the diff\" or \"ready for your review\": finishing means COMMIT, then call `request_review`, then end the turn. "
+					+ "A reviewer will check your work before the pull request. When the work is complete: COMMIT everything (the "
 					+ "review looks at committed code only; the tool refuses a dirty worktree), then call `request_review` with "
 					+ "sessionId=").append(session.id()).append(" and optional notes (what to look at; later rounds: which finding ids you fixed "
 					+ "and which you declined, with a reason). Then END YOUR TURN — the findings arrive as a new message. Fix what is "

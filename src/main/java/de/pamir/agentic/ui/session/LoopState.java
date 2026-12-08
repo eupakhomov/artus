@@ -130,6 +130,11 @@ final class LoopState {
 		return reminders.merge(devId, 1, Integer::sum);
 	}
 
+	/** Whether this developer has already been reminded (in this run) — the first-review reminder is sent once. */
+	boolean reminded(UUID devId) {
+		return reminders.containsKey(devId);
+	}
+
 	/** A fix round started or was answered: the reminder count starts over. */
 	void resetReminders(UUID devId) {
 		reminders.remove(devId);

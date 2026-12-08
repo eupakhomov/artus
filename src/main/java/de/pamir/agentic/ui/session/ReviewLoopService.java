@@ -761,6 +761,51 @@ public class ReviewLoopService {
 			reviewerSettled(s);
 		} else if (s.reviewState() != null) {
 			developerSettled(s);
+		} else {
+			neverRequestedSettled(s);
+		}
+	}
+
+	/**
+	 * A review-enabled development session that ended a turn with committed work on its branch but never called
+	 * {@code request_review} (found live: it committed, summarised and asked the human to review). Nothing else starts the loop in that
+	 * case, so remind it ONCE (per backend run) — the later turns are the user's. Quiet for a session that is not a loop developer or has
+	 * nothing committed beyond its base (a question, an exploration).
+	 */
+	private void neverRequestedSettled(SessionEntity dev) {
+		if (dev.isAggregate() || dev.parentSessionId() != null || "system".equals(dev.kind()) || dev.reviewConfig() == null
+				|| dev.reviewConfig().isNull() || dev.worktreePath() == null) {
+			return;
+		}
+		var cfg = dev.reviewConfig();
+		if (!(ReviewConfig.selfEnabled(cfg) || ReviewConfig.botEnabled(cfg) || ReviewConfig.ciFix(cfg))) {
+			return;
+		}
+		synchronized (loopState.lock(dev.id())) {
+			if (sessions.get(dev.id()).reviewState() != null || loopState.reminded(dev.id())) {
+				return;
+			}
+			try {
+				Path worktree = Path.of(dev.worktreePath());
+				if (work.count(worktree, work.mergeBase(worktree, dev.baseBranch()) + "..HEAD") == 0) {
+					return;
+				}
+			} catch (RuntimeException e) {
+				log.debug("review loop {}: no first-review reminder: {}", dev.id(), e.getMessage());
+				return;
+			}
+			loopState.remind(dev.id());
+			try {
+				sessionService.sendUserMessage(dev.id(), "[review] You ended your turn without calling request_review. This session has automated "
+						+ "review switched on: the review is NOT something to hand to the user. If everything is committed, call request_review now "
+						+ "with sessionId=" + dev.id() + " (and `notes` on what to look at) — Artus runs the reviewer, then pushes and opens the pull "
+						+ "request. If something is still uncommitted, commit it first. If the work is not finished, carry on and call it when it is. "
+						+ "Then END YOUR TURN.");
+				journal.record(dev.id(), "warning", mapper.createObjectNode().put("message",
+						"ended the turn with committed work but without request_review — reminded to start the automated review"));
+			} catch (RuntimeException e) {
+				log.warn("review loop {}: could not send the first-review reminder: {}", dev.id(), e.getMessage());
+			}
 		}
 	}
 
