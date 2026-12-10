@@ -2,6 +2,7 @@ package de.pamir.agentic.ui.process;
 
 import de.pamir.agentic.ui.config.AppProperties;
 import de.pamir.agentic.ui.config.McpSessionTokens;
+import de.pamir.agentic.ui.docker.CodexConfigSubset;
 import de.pamir.agentic.ui.docker.DockerCommandBuilder;
 import de.pamir.agentic.ui.docker.DockerEngine;
 import de.pamir.agentic.ui.docker.DockerEnv;
@@ -298,6 +299,14 @@ public class DockerLauncher {
 				Path auth = userHome.resolve(".codex").resolve("auth.json");
 				if (Files.isRegularFile(auth)) {
 					writeOwnerOnly(home.resolve(".codex").resolve("auth.json"), Files.readAllBytes(auth));
+				}
+				// the model gateway (e.g. a LiteLLM provider) lives in the host's config.toml; carry only that part over
+				Path hostConfig = userHome.resolve(".codex").resolve("config.toml");
+				if (Files.isRegularFile(hostConfig)) {
+					String subset = CodexConfigSubset.of(Files.readString(hostConfig));
+					if (!subset.isEmpty()) {
+						writeOwnerOnly(home.resolve(".codex").resolve("config.toml"), subset.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+					}
 				}
 			}
 		} catch (IOException e) {

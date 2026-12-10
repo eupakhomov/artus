@@ -373,8 +373,13 @@ A Docker session runs its sidecar and agent inside a container, so `bypassPermis
    `CLAUDE_CODE_OAUTH_TOKEN`) in the environment Artus runs in. Settings → Docker → *Env passthrough* lists the variable
    **names** that are forwarded (default: the three above); values are never stored, logged or put on a command line. A
    gateway on the host's `localhost` is rewritten to `host.docker.internal` automatically; use *Env overrides*
-   (`NAME=value`, no secrets) for anything else. Codex: `codex login` on the host — its `auth.json` is copied into the
-   session's home.
+   (`NAME=value`, no secrets) for anything else. With a LiteLLM gateway that renames models, also forward the model-name
+   variables you export (`ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, …).
+   Codex: `codex login` on the host — its `auth.json` is copied into the session's home — **plus**, for a gateway
+   provider, the host's `~/.codex/config.toml` model provider: the top-level `model`, `model_reasoning_effort`,
+   `model_provider` and the `[model_providers.*]` tables are copied (nothing else: no `notify` hooks, project trust
+   or MCP servers; a loopback `base_url` is rewritten to the host gateway name). The provider's `env_key`
+   (e.g. `OPENAI_API_KEY`) must be in *Env passthrough*.
 4. **Turn it on:** Settings → Docker → *Default*, or the create dialog / template (the choice is baked into the session
    and inherited by duplicate and quick session).
 
@@ -404,6 +409,18 @@ be able to change them):
   creation with the reason.
 - `POST /api/maintenance/orphans/clean` also removes the homes of sessions that are no longer active (a Codex home holds a
   copy of `auth.json`).
+
+**A JVM toolchain (Gradle/Maven services).** The base image has no JDK. `docker/Dockerfile.jvm` adds Temurin 25 and Maven
+(Gradle comes from each project's `./gradlew`, which downloads its distribution into the per-session home on first use):
+`scripts/build-image.sh` then `scripts/build-image.sh artus-session-jvm:latest docker/Dockerfile.jvm`, and select
+`artus-session-jvm:latest` in Settings → Docker → Image. Tests that start Docker themselves (Testcontainers) cannot run in a
+session — the Docker socket is not mounted. Quick check of a build (as the host uid, like a session):
+`docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/h -v "$PWD":/work -w /work artus-session-jvm:latest ./gradlew --no-daemon test`.
+
+**GitHub access.** A container has **no** git/GitHub credentials (`gh auth status` says not logged in); public `git ls-remote`/`clone`
+work over the open network. To let a session's `gh` read GitHub, export a `GH_TOKEN` in the environment Artus runs in — use a
+fine-grained, read-only token, because a bypass-mode agent can use whatever the container holds — and add `GH_TOKEN` to *Env passthrough*.
+Check: `GH_TOKEN=… docker run --rm -e GH_TOKEN artus-session-jvm:latest gh api user -q .login`. Pushing stays outside the container.
 
 **Other things to know**
 - **System sessions** (ticket import, auto-title, commit/PR drafting, reflection, Visualize) run in Docker too when Settings →

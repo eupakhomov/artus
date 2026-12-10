@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1
+#
+# Artus session image with a JVM toolchain, for services that build with Gradle/Maven (Java 25 toolchain).
+# Build (after the base image):
+#     scripts/build-image.sh                                              # artus-session:latest
+#     scripts/build-image.sh artus-session-jvm:latest docker/Dockerfile.jvm
+# then select `artus-session-jvm:latest` in Settings -> Docker -> Image (or per session/template).
+#
+# Gradle: the services' `./gradlew` downloads its own distribution on first use (needs the open network the container has) into
+# $HOME/.gradle, which is the per-session home — so every session pays that download once. Tests that start Docker themselves
+# (Testcontainers) cannot run here: the Docker socket is deliberately not mounted.
+FROM artus-session:latest
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends wget unzip \
+ && install -d -m 0755 /etc/apt/keyrings \
+ && wget -qO- https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor -o /etc/apt/keyrings/adoptium.gpg \
+ && echo "deb [signed-by=/etc/apt/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb bookworm main" > /etc/apt/sources.list.d/adoptium.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends temurin-25-jdk \
+ && ln -s "$(dirname "$(dirname "$(readlink -f "$(which java)")")")" /opt/jdk \
+ && rm -rf /var/lib/apt/lists/*
+ARG MAVEN_VERSION=3.9.9
+RUN wget -qO /tmp/maven.tgz "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+ && tar -xzf /tmp/maven.tgz -C /opt && ln -s "/opt/apache-maven-${MAVEN_VERSION}" /opt/maven && rm /tmp/maven.tgz
+# A login shell (Codex runs its commands through one) resets PATH from /etc/profile: put the tools where it looks, and
+# export JAVA_HOME for it. MAVEN_OPTS only silences Maven's native-access warning that otherwise leads `mvn -v` output.
+RUN ln -s /opt/maven/bin/mvn /usr/local/bin/mvn \
+ && printf 'export JAVA_HOME=/opt/jdk\n' > /etc/profile.d/jvm.sh
+ENV JAVA_HOME=/opt/jdk \
+    PATH=/opt/maven/bin:/opt/jdk/bin:$PATH \
+    MAVEN_OPTS=--enable-native-access=ALL-UNNAMED
