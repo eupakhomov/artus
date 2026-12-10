@@ -137,6 +137,7 @@ export default function Sidebar({
                         disabled={sent || !reachable}
                         onClick={() => respond(item, 'deny')}
                       >Deny</button>
+                      <button onClick={() => onSelect(item.id)} title="open this session to see the full prompt">Open</button>
                     </>
                   )}
                 </div>
