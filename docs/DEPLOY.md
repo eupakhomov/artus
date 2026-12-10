@@ -431,8 +431,16 @@ separate rootless engine instead: `scripts/test-engine.sh start` creates the pri
 JUnit test (nginx, Ryuk on) from a Docker session; needs a Testcontainers version that speaks Docker's current API (2.x does; old 1.x does
 not). The network is shared by all sessions (they could already reach each other on the default bridge). `scripts/test-engine.sh clean` drops
 leftover test containers and cached images; `stop` stops the engine (tests then fail to connect, nothing else changes). A project whose
-build needs private package credentials (e.g. a GitHub Packages Maven repo) additionally needs them as `ORG_GRADLE_PROJECT_*` variables in the
-passthrough list — a read-only token.
+build needs private package credentials (e.g. a GitHub Packages Maven repo) needs them as Gradle properties passed by environment, named exactly
+`ORG_GRADLE_PROJECT_<property>` (case-sensitive; e.g. `public-mcp`/`customer-activity` read `githubUser` and `githubTokenPrivateRepo`):
+- the **user name** is not a secret: Settings → Docker → *Env overrides* `ORG_GRADLE_PROJECT_githubUser=<your GitHub login>` (stored per install, so every user sets their own);
+- the **token** is a secret: `export ORG_GRADLE_PROJECT_githubTokenPrivateRepo=…` in the shell that starts Artus (`~/.zshrc`, `chmod 600`; or fetch it from the
+  macOS Keychain with `security find-generic-password -s <name> -w`), and add only the *name* to *Env passthrough*. Restart Artus after exporting it.
+- Token type: GitHub Packages accepts only **classic** personal access tokens (fine-grained ones cannot read packages). Use a **new** token with just
+  `read:packages` (add `repo` only if downloads of packages from private repositories fail with 401/403/404 — it also grants write access), authorize it for the
+  organisation's SSO if enforced, give it an expiry, and do not reuse the token in your `~/.gradle/gradle.properties`: a bypass-mode session can use whatever the container
+  holds. A classic token cannot be limited to repositories, so the account behind it is the blast radius — prefer a machine account with read access to only the
+  packages the builds need. Verified: a Spring Boot + Postgres Testcontainers integration test of `public-mcp` passes in a Docker session this way.
 
 **GitHub access.** A container has **no** git/GitHub credentials (`gh auth status` says not logged in); public `git ls-remote`/`clone`
 work over the open network. To let a session's `gh` read GitHub, export a `GH_TOKEN` in the environment Artus runs in — use a

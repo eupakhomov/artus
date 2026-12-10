@@ -715,7 +715,14 @@ effect on the next use with no backend restart.
   entry's `enabledTools` server-side and never forwarding to Artus itself — **no MCP credential enters a container**; a legacy
   `sse` entry keeps its URL but loses its headers. Creation is a 400 (never a silent host fallback) for: no engine/image, no model credential, backend
   bound to loopback, code intelligence, a catalog stdio tool not marked `docker`. Needs `scripts/build-image.sh` and a
-  non-loopback `--server.address`. Cleanup: container exit revokes the token; close removes the home (aggregates too); startup sweep
+  non-loopback `--server.address`. **Toolchain and gateway** (see `docs/DEPLOY.md` §8g): the base image has no JDK — `docker/Dockerfile.jvm`
+  (Temurin 25 + Maven, `scripts/build-image.sh artus-session-jvm:latest docker/Dockerfile.jvm`) is the image for Gradle/Maven services; a Codex container gets,
+  besides `auth.json`, the host `~/.codex/config.toml` **subset** (`CodexConfigSubset`: `model`, `model_reasoning_effort`, `model_provider`, `[model_providers.*]`,
+  loopback `base_url` rewritten — never `notify`/projects/MCP) so a LiteLLM provider works; a gateway that renames models needs the model-name variables in the
+  passthrough list. The host Docker socket is **never** mounted: Testcontainers tests use `scripts/test-engine.sh` (a rootless dind engine on the private network
+  `artus-tc`, nothing published) selected through the `network` + `DOCKER_HOST`/`TESTCONTAINERS_*` env overrides; a shared Gradle cache is an extra mount +
+  `GRADLE_USER_HOME` override (writable by every session — see the DEPLOY caveat). Private package credentials: `ORG_GRADLE_PROJECT_<name>` (user = override,
+  token = passthrough name only). Cleanup: container exit revokes the token; close removes the home (aggregates too); startup sweep
   kills by name; `POST /api/maintenance/orphans/clean` also removes homes of sessions that are no longer active. `docker run`
   gets `--pull never` (a removed image is "No such image" on wake, never a registry pull). **System sessions in Docker**
   (`docker.system-sessions`, Settings → Docker "System sessions", decision 14): the three lanes run in the Settings image with only
