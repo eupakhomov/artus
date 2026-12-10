@@ -360,28 +360,66 @@ already has — `~/.claude.json` servers, installed Claude plugins, Codex plugin
 
 A Docker session runs its sidecar and agent inside a container, so `bypassPermissions` cannot reach the host
 (phase 27, `docs/plan/phase-27-docker-and-aggregate-sessions.md`). Needs a Docker engine reachable from the backend.
+Steps 1–3 and 8 are required; 4–7 are optional and independent of each other. Settings are under Settings → Docker.
 
-1. **Build the image once:** `scripts/build-image.sh` (→ `artus-session:latest`: Node, git, gh, the Codex CLI and both
-   sidecars; the Claude binary comes with the Agent SDK). Rebuild after updating Artus. A project needing a JDK or
-   other toolchain extends it (`FROM artus-session:latest`, see the header of `docker/Dockerfile`) and selects that image
-   per session/template or in Settings → Docker.
-2. **Bind the backend to a non-loopback address** — `start.sh` already passes `--server.address=0.0.0.0`. A container
-   reaches Artus through the host gateway, never through `127.0.0.1`; with the default loopback bind a Docker session is
-   refused at creation (the memory/orchestration MCP tools would otherwise fail silently). Keep the access token on.
-3. **Give the container a model credential.** A container cannot read the macOS Keychain login. Export
-   `ANTHROPIC_AUTH_TOKEN` (+ `ANTHROPIC_BASE_URL` for a LiteLLM gateway; or `ANTHROPIC_API_KEY` /
-   `CLAUDE_CODE_OAUTH_TOKEN`) in the environment Artus runs in. Settings → Docker → *Env passthrough* lists the variable
-   **names** that are forwarded (default: the three above); values are never stored, logged or put on a command line. A
-   gateway on the host's `localhost` is rewritten to `host.docker.internal` automatically; use *Env overrides*
-   (`NAME=value`, no secrets) for anything else. With a LiteLLM gateway that renames models, also forward the model-name
-   variables you export (`ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, …).
-   Codex: `codex login` on the host — its `auth.json` is copied into the session's home — **plus**, for a gateway
-   provider, the host's `~/.codex/config.toml` model provider: the top-level `model`, `model_reasoning_effort`,
-   `model_provider` and the `[model_providers.*]` tables are copied (nothing else: no `notify` hooks, project trust
-   or MCP servers; a loopback `base_url` is rewritten to the host gateway name). The provider's `env_key`
-   (e.g. `OPENAI_API_KEY`) must be in *Env passthrough*.
-4. **Turn it on:** Settings → Docker → *Default*, or the create dialog / template (the choice is baked into the session
-   and inherited by duplicate and quick session).
+1. **Build the image(s).** `scripts/build-image.sh` builds `artus-session:latest` (Node, git, gh, the Codex CLI and both sidecars; the
+   Claude binary comes with the Agent SDK). Services built with Gradle or Maven need a JDK, which the base image lacks:
+   `scripts/build-image.sh artus-session-jvm:latest docker/Dockerfile.jvm` adds Temurin 25 and Maven (Gradle comes from each project's
+   `./gradlew`). Other toolchains: extend the base image (`FROM artus-session:latest`, see the header of `docker/Dockerfile`). Select the
+   image in Settings → Docker → *Image* (or per session/template). Rebuild after updating Artus.
+2. **Bind the backend to a non-loopback address** — `start.sh` already passes `--server.address=0.0.0.0`. A container reaches Artus through
+   the host gateway, never through `127.0.0.1`; with the default loopback bind a Docker session is refused at creation (the
+   memory/orchestration MCP tools would otherwise fail silently). Keep the access token on.
+3. **Give the container a model credential.** A container cannot read the macOS Keychain login. Export `ANTHROPIC_AUTH_TOKEN`
+   (+ `ANTHROPIC_BASE_URL` for a LiteLLM gateway; or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`) in the environment Artus runs in.
+   *Env passthrough* lists the variable **names** that are forwarded (default: the three above); values are never stored, logged or put on a
+   command line. A gateway on the host's `localhost` is rewritten to `host.docker.internal` automatically; use *Env overrides*
+   (`NAME=value`, no secrets) for anything else. With a gateway that renames models, also forward the model-name variables you export
+   (`ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, …).
+   Codex: `codex login` on the host — its `auth.json` is copied into the session's home — **plus**, for a gateway provider, the host's
+   `~/.codex/config.toml` model provider: the top-level `model`, `model_reasoning_effort`, `model_provider` and the `[model_providers.*]`
+   tables are copied (nothing else: no `notify` hooks, project trust or MCP servers; a loopback `base_url` is rewritten to the host gateway
+   name). The provider's `env_key` (e.g. `OPENAI_API_KEY`) must be in *Env passthrough*.
+4. **Optional — faster Gradle builds: a shared cache.** Every session has its own home, so each would download Gradle and its dependencies
+   again. Mount one dedicated host folder (**not** your own `~/.gradle`): *Extra mounts* `$HOME/agentic-gradle-cache:/gradle-cache:rw` and
+   *Env overrides* `GRADLE_USER_HOME=/gradle-cache`. The first session fills it, later ones reuse it (a build went from a ~12 s download run
+   to ~5 s). Caveat: it is writable by every session, so a bypass-mode agent could plant a bad artifact for the next one; for untrusted
+   work warm the cache once and mount it `:ro` with `GRADLE_RO_DEP_CACHE` instead.
+5. **Optional — tests that start containers (Testcontainers).** The host's Docker socket is never mounted (it would be root on your Mac).
+   Give sessions a separate rootless engine instead: `scripts/test-engine.sh start` creates the private network `artus-tc` and the engine
+   container `artus-tc-engine` (nothing is published to the host; only containers on that network reach it). Then set *Network* `artus-tc`
+   and the *Env overrides* printed by `scripts/test-engine.sh settings` (`DOCKER_HOST=tcp://artus-tc-engine:2375`,
+   `TESTCONTAINERS_HOST_OVERRIDE=artus-tc-engine`, `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/run/user/1000/docker.sock`). Needs a Testcontainers
+   version that speaks Docker's current API (2.x does; 1.x does not). The network is shared by all sessions (they could already reach each
+   other on the default bridge). `scripts/test-engine.sh clean` drops leftover test containers and cached images; `stop` stops the engine
+   (tests then fail to connect, nothing else changes).
+6. **Optional — private package credentials** (e.g. a GitHub Packages Maven repository that the build resolves). Pass them as Gradle
+   properties by environment, named exactly `ORG_GRADLE_PROJECT_<property>` (case-sensitive; `<property>` is what the build reads with
+   `findProperty`/`gradleProperty`):
+   - a **user name** is not a secret: *Env overrides* `ORG_GRADLE_PROJECT_<user property>=<your login>` (stored per install, so every user
+     sets their own);
+   - a **token** is a secret: `export ORG_GRADLE_PROJECT_<token property>=…` in the shell that starts Artus (`~/.zshrc`, `chmod 600`; or fetch
+     it from the macOS Keychain with `security find-generic-password -s <name> -w`) and add only the *name* to *Env passthrough*. Restart
+     Artus after exporting it.
+   - GitHub Packages accepts only **classic** personal access tokens (fine-grained ones cannot read packages). Use a **new** token with just
+     `read:packages` (add `repo` only if downloads of packages from private repositories fail with 401/403/404 — it also grants write
+     access), authorize it for the organisation's SSO if enforced, give it an expiry, and do not reuse the token in your
+     `~/.gradle/gradle.properties`: a bypass-mode session can use whatever the container holds. A classic token cannot be limited to
+     repositories, so the account behind it is the blast radius — prefer a machine account with read access to only the packages the builds need.
+7. **Optional — GitHub access from a session.** A container has **no** git/GitHub credentials (`gh auth status` says not logged in); public
+   `git ls-remote`/`clone` work over the open network. To let a session's `gh` read GitHub, export a `GH_TOKEN` in the environment Artus runs
+   in — a fine-grained, read-only token, because a bypass-mode agent can use whatever the container holds — and add `GH_TOKEN` to *Env
+   passthrough*. Pushing always stays outside the container.
+8. **Turn it on:** *Default* in Settings → Docker, or the create dialog / template (the choice is baked into the session and inherited by
+   duplicate and quick session). Restart Artus after changing anything it reads from its environment.
+
+**Check the setup** (as the host user, like a session — every command should succeed):
+- JDK and build: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/h -v "$PWD":/work -w /work artus-session-jvm:latest ./gradlew --no-daemon test`
+- Testcontainers: the same with `--network artus-tc -e DOCKER_HOST=tcp://artus-tc-engine:2375 -e TESTCONTAINERS_HOST_OVERRIDE=artus-tc-engine
+  -e TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/run/user/1000/docker.sock` and a project that has a Testcontainers test.
+- GitHub: `GH_TOKEN=… docker run --rm -e GH_TOKEN artus-session-jvm:latest gh api user -q .login`.
+- Verified end to end (Claude and Codex sessions in containers through a LiteLLM gateway; JDK, Maven and Gradle builds; Testcontainers; a shared
+  Gradle cache; private package resolution) against a Spring Boot service whose integration tests use a Postgres Testcontainer.
 
 What a container sees: its worktree (rw), the repo's `.git` (rw, with `hooks/` and `config` read-only), the ecosystem
 folder and context dirs (ro), the per-session MCP file (ro), and a per-session home under `~/agentic-docker-home/<id>`
@@ -409,43 +447,6 @@ be able to change them):
   creation with the reason.
 - `POST /api/maintenance/orphans/clean` also removes the homes of sessions that are no longer active (a Codex home holds a
   copy of `auth.json`).
-
-**A JVM toolchain (Gradle/Maven services).** The base image has no JDK. `docker/Dockerfile.jvm` adds Temurin 25 and Maven
-(Gradle comes from each project's `./gradlew`, which downloads its distribution into the per-session home on first use):
-`scripts/build-image.sh` then `scripts/build-image.sh artus-session-jvm:latest docker/Dockerfile.jvm`, and select
-`artus-session-jvm:latest` in Settings → Docker → Image. Tests that start Docker themselves (Testcontainers) cannot run in a
-session — the Docker socket is not mounted. Quick check of a build (as the host uid, like a session):
-`docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/h -v "$PWD":/work -w /work artus-session-jvm:latest ./gradlew --no-daemon test`.
-
-**Faster Gradle builds: a shared cache.** Every session has its own home, so each one would download Gradle and its dependencies
-again. Mount one dedicated host folder (NOT your own `~/.gradle`) and point Gradle at it — Settings → Docker → *Extra mounts*
-`$HOME/agentic-gradle-cache:/gradle-cache:rw` and *Env overrides* `GRADLE_USER_HOME=/gradle-cache`. The first session fills it, later ones
-reuse it (a build went from a ~12 s download run to ~5 s). Caveat: it is writable by every session, so a bypass-mode agent could plant
-a bad artifact for the next one; for untrusted work warm the cache once and mount it `:ro` with `GRADLE_RO_DEP_CACHE` instead.
-
-**Tests that start containers (Testcontainers).** The host's Docker socket is never mounted (it would be root on your Mac). Give sessions a
-separate rootless engine instead: `scripts/test-engine.sh start` creates the private network `artus-tc` and the engine container
-`artus-tc-engine` (nothing is published to the host; only containers on that network reach it). Then set, in Settings → Docker, *Network*
-`artus-tc` and the *Env overrides* printed by `scripts/test-engine.sh settings` (`DOCKER_HOST=tcp://artus-tc-engine:2375`,
-`TESTCONTAINERS_HOST_OVERRIDE=artus-tc-engine`, `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/run/user/1000/docker.sock`). Verified with a Testcontainers 2.x
-JUnit test (nginx, Ryuk on) from a Docker session; needs a Testcontainers version that speaks Docker's current API (2.x does; old 1.x does
-not). The network is shared by all sessions (they could already reach each other on the default bridge). `scripts/test-engine.sh clean` drops
-leftover test containers and cached images; `stop` stops the engine (tests then fail to connect, nothing else changes). A project whose
-build needs private package credentials (e.g. a GitHub Packages Maven repo) needs them as Gradle properties passed by environment, named exactly
-`ORG_GRADLE_PROJECT_<property>` (case-sensitive; e.g. `public-mcp`/`customer-activity` read `githubUser` and `githubTokenPrivateRepo`):
-- the **user name** is not a secret: Settings → Docker → *Env overrides* `ORG_GRADLE_PROJECT_githubUser=<your GitHub login>` (stored per install, so every user sets their own);
-- the **token** is a secret: `export ORG_GRADLE_PROJECT_githubTokenPrivateRepo=…` in the shell that starts Artus (`~/.zshrc`, `chmod 600`; or fetch it from the
-  macOS Keychain with `security find-generic-password -s <name> -w`), and add only the *name* to *Env passthrough*. Restart Artus after exporting it.
-- Token type: GitHub Packages accepts only **classic** personal access tokens (fine-grained ones cannot read packages). Use a **new** token with just
-  `read:packages` (add `repo` only if downloads of packages from private repositories fail with 401/403/404 — it also grants write access), authorize it for the
-  organisation's SSO if enforced, give it an expiry, and do not reuse the token in your `~/.gradle/gradle.properties`: a bypass-mode session can use whatever the container
-  holds. A classic token cannot be limited to repositories, so the account behind it is the blast radius — prefer a machine account with read access to only the
-  packages the builds need. Verified: a Spring Boot + Postgres Testcontainers integration test of `public-mcp` passes in a Docker session this way.
-
-**GitHub access.** A container has **no** git/GitHub credentials (`gh auth status` says not logged in); public `git ls-remote`/`clone`
-work over the open network. To let a session's `gh` read GitHub, export a `GH_TOKEN` in the environment Artus runs in — use a
-fine-grained, read-only token, because a bypass-mode agent can use whatever the container holds — and add `GH_TOKEN` to *Env passthrough*.
-Check: `GH_TOKEN=… docker run --rm -e GH_TOKEN artus-session-jvm:latest gh api user -q .login`. Pushing stays outside the container.
 
 **Other things to know**
 - **System sessions** (ticket import, auto-title, commit/PR drafting, reflection, Visualize) run in Docker too when Settings →
