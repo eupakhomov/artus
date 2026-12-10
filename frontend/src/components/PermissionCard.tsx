@@ -15,16 +15,22 @@ type PermissionItem = Extract<TranscriptItem, { kind: 'permission' }>;
 
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
 
-function PlanTable({ tasks, full = false }: { tasks: Record<string, unknown>[]; full?: boolean }) {
+function PlanTable({ tasks, full = false, selected, onSelect }: {
+  tasks: Record<string, unknown>[]; full?: boolean; selected?: number; onSelect?: (i: number) => void;
+}) {
   return (
     <table className={`plan-table${full ? ' full' : ''}`}>
-      <thead><tr><th>Task</th><th>Service</th><th>Branch</th><th>After</th><th>Model</th><th>Publishes</th><th>Replaces</th><th>Prompt</th></tr></thead>
+      <thead><tr><th>Task</th><th>Service</th><th>Branch</th><th>After</th><th>Model</th><th>Publishes</th><th>Replaces</th>{!full && <th>Prompt</th>}</tr></thead>
       <tbody>
         {tasks.map((t, i) => {
           const deps = Array.isArray(t['dependsOn']) ? (t['dependsOn'] as unknown[]).map(String) : [];
           const prompt = text(t['prompt']);
           return (
-            <tr key={`${text(t['key'])}-${i}`}>
+            <tr
+              key={`${text(t['key'])}-${i}`}
+              className={onSelect ? `selectable${selected === i ? ' selected' : ''}` : undefined}
+              onClick={onSelect ? () => onSelect(i) : undefined}
+            >
               <td><b>{text(t['key'])}</b></td>
               <td title={text(t['servicePath'])}>{text(t['servicePath']).split('/').filter(Boolean).pop()}</td>
               <td>{text(t['branch'])}</td>
@@ -34,9 +40,11 @@ function PlanTable({ tasks, full = false }: { tasks: Record<string, unknown>[]; 
                 {t['publishes'] === true ? 'yes — waits for merge + version' : 'no'}
               </td>
               <td title="a failed or blocked task this one replaces — it leaves the plan when you approve">{text(t['supersedes']) || '—'}</td>
-              <td className="prompt" title={full ? undefined : prompt}>
-                {full ? prompt : prompt.length > 140 ? `${prompt.slice(0, 140)}…` : prompt}
-              </td>
+              {!full && (
+                <td className="prompt" title={prompt}>
+                  {prompt.length > 140 ? `${prompt.slice(0, 140)}…` : prompt}
+                </td>
+              )}
             </tr>
           );
         })}
@@ -48,6 +56,8 @@ function PlanTable({ tasks, full = false }: { tasks: Record<string, unknown>[]; 
 /** Read-only large view of an aggregate plan: the card's table is cramped and truncates prompts. */
 function PlanDialog({ tasks, drops, onClose }: { tasks: Record<string, unknown>[]; drops: string[]; onClose: () => void }) {
   const backdropDismiss = useBackdropDismiss(onClose);
+  const [sel, setSel] = useState(0);
+  const current = tasks[sel] ?? tasks[0];
   return (
     <div className="modal-backdrop" {...backdropDismiss}>
       <div className="modal plan-dialog" onClick={(e) => e.stopPropagation()}>
@@ -55,10 +65,12 @@ function PlanDialog({ tasks, drops, onClose }: { tasks: Record<string, unknown>[
           <b>Plan: {tasks.length} child session{tasks.length === 1 ? '' : 's'}</b>
           <button onClick={onClose}>Close</button>
         </div>
-        <div className="plan-dialog-body">
-          <PlanTable tasks={tasks} full />
+        <div className="plan-dialog-top">
+          <PlanTable tasks={tasks} full selected={sel} onSelect={setSel} />
           {drops.length > 0 && <div className="t-text plan-drops">Leaves the plan: <b>{drops.join(', ')}</b></div>}
         </div>
+        <div className="plan-prompt-label">Prompt — <b>{text(current?.['key'])}</b></div>
+        <div className="plan-prompt" tabIndex={0}>{text(current?.['prompt'])}</div>
       </div>
     </div>
   );

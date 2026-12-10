@@ -309,10 +309,14 @@ svg.task-badge { display: inline-block; vertical-align: -2px; margin-right: 2px;
 .perm-card:has(.plan-expand) { position: relative; }
 .perm-card:has(.plan-expand) > .head { padding-right: 32px; }
 .plan-expand { position: absolute; top: 6px; right: 6px; }
-.plan-dialog { width: min(1200px, 96vw); max-height: 90vh; display: flex; flex-direction: column; }
+.modal.plan-dialog { width: min(1200px, 96vw); height: min(85vh, 860px); max-height: 90vh; overflow: hidden; display: flex; flex-direction: column; }
 .plan-dialog-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.plan-dialog-body { overflow: auto; }
-.plan-table.full td.prompt { max-width: 560px; white-space: pre-wrap; color: var(--text); }
+.plan-dialog-top { flex: none; max-height: 40%; overflow: auto; }
+.plan-table tr.selectable { cursor: pointer; }
+.plan-table tr.selectable:hover { background: var(--panel2); }
+.plan-table tr.selected { background: var(--panel2); box-shadow: inset 2px 0 0 var(--accent); }
+.plan-prompt-label { flex: none; color: var(--muted); font-size: calc(11.5px * var(--font-scale)); margin: 10px 0 4px; }
+.plan-prompt { flex: 1 1 auto; min-height: 120px; overflow: auto; white-space: pre-wrap; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; font-size: calc(13px * var(--font-scale)); line-height: 1.5; }
 .perm-card .head { color: var(--amber); font-weight: 600; margin-bottom: 6px; }
 /* a decided prompt no longer needs attention — amber is reserved for the pending one */
 .perm-card.resolved .head { color: var(--muted); }
