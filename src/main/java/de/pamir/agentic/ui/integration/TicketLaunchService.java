@@ -37,7 +37,10 @@ public class TicketLaunchService {
 	private static final Logger log = LoggerFactory.getLogger(TicketLaunchService.class);
 	static final String TEAM_SERVICES_KEY = "ticket.team-services";
 	static final String WAITING_FOR_SLOT = "waiting for a free session slot";
-	private static final List<String> CHILD_KEYS = List.of("provider", "model", "effort", "permissionMode", "tools");
+	private static final List<String> CHILD_KEYS = List.of("provider", "model", "effort", "tools");
+	/** Launch override (not a session field): the permission mode an aggregate's children start in; the dialog's choice, bypass when absent. */
+	static final String CHILD_PERMISSION_KEY = "childPermissionMode";
+	static final String DEFAULT_CHILD_PERMISSION = "bypassPermissions";
 
 	public record Item(String ticketRef, String title, String team, List<String> servicePaths, String baseBranch, String branch, String prompt, String model) {
 	}
@@ -231,6 +234,7 @@ public class TicketLaunchService {
 		Path repo = worktrees.repoRootOf(service).orElseThrow(() -> new IllegalArgumentException("not a git service: " + service));
 		String base = blank(l.baseBranch()) != null ? l.baseBranch() : worktrees.defaultBranch(repo);
 		overrides.put("kickoffPrompt", l.prompt());
+		overrides.remove(CHILD_PERMISSION_KEY); // only meaningful for an aggregate's children
 		return sessionService.create(new SessionService.CreateOptions(sessionName(l), l.branch(), base, repo.toString(), l.templateId(), overrides, null, false)
 				.withServicePath(service.toString()));
 	}
@@ -246,6 +250,10 @@ public class TicketLaunchService {
 				childConfig.set(key, overrides.get(key));
 			}
 		}
+		// the children's permissions are chosen explicitly (the aggregate itself can never bypass); bypass unless the launch says otherwise
+		String childPermission = blank(overrides.path(CHILD_PERMISSION_KEY).asText(null));
+		childConfig.put("permissionMode", childPermission != null ? childPermission : DEFAULT_CHILD_PERMISSION);
+		overrides.remove(CHILD_PERMISSION_KEY);
 		if (l.templateId() != null) {
 			childConfig.put("templateId", l.templateId().toString());
 		}

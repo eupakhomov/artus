@@ -29,6 +29,7 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [included, setIncluded] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(tickets.map((t) => [t.ref, !hasOpenWork(t.ref, board.sessions, board.launches)])));
+  const [childPermission, setChildPermission] = useState('bypassPermissions');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -84,6 +85,7 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
         overrides['review'] = configFromDraft(reviewDraft);
       }
       delete overrides['ticketRef'];
+      overrides['childPermissionMode'] = childPermission;
       overrides['kickoffPrompt'] = '';
       const items: TicketLaunchItem[] = chosen.map((t) => ({ ticketRef: t.ref, title: t.title, team: t.team ?? null, servicePaths: picked[t.ref] ?? [] }));
       await api.launchTickets(items, overrides, template?.id ?? null);
@@ -115,6 +117,17 @@ export default function TicketLaunchDialog({ tickets, board, onLaunched, onCance
             </>
           )}
         </div>
+        {counts.agg > 0 && (
+          <div className="form-grid">
+            <label>Aggregate children</label>
+            <select value={childPermission} onChange={(e) => setChildPermission(e.target.value)}
+                    title="The permission mode the child sessions of the aggregates start in (the aggregates themselves never bypass permissions)">
+              <option value="bypassPermissions">Bypass permissions — no prompts</option>
+              <option value="acceptEdits">Accept edits — still asks for commands</option>
+              <option value="default">Default — asks for edits and commands</option>
+            </select>
+          </div>
+        )}
         {!(template && 'review' in template.config) && (
           <details className="advanced-toggle">
             <summary>Review — {summarizeReview(configFromDraft(reviewDraft))}</summary>

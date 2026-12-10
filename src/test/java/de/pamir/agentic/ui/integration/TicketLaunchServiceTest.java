@@ -207,6 +207,40 @@ class TicketLaunchServiceTest {
 	}
 
 	@Test
+	void anAggregatesChildrenBypassPermissionsByDefaultButTheAggregateItselfNeverDoes() {
+		service.create(launch(List.of("/eco/orders", "/eco/billing"), "eng-1-fix", "Fix it", "{\"permissionMode\":\"acceptEdits\"}"));
+
+		ArgumentCaptor<SessionService.CreateOptions> opts = ArgumentCaptor.forClass(SessionService.CreateOptions.class);
+		verify(sessionService).create(opts.capture());
+		JsonNode ov = opts.getValue().overrides();
+		assertThat(ov.path("childConfig").path("permissionMode").asText()).isEqualTo("bypassPermissions");
+		assertThat(ov.path("permissionMode").asText()).isEqualTo("acceptEdits"); // its own mode is the shared config's
+		assertThat(ov.has("childPermissionMode")).isFalse();
+	}
+
+	@Test
+	void theLaunchDialogsChildPermissionChoiceWinsAndBypassOnTheAggregateBecomesDefault() {
+		service.create(launch(List.of("/eco/orders", "/eco/billing"), "eng-1-fix", "Fix it",
+				"{\"childPermissionMode\":\"acceptEdits\",\"permissionMode\":\"bypassPermissions\"}"));
+
+		ArgumentCaptor<SessionService.CreateOptions> opts = ArgumentCaptor.forClass(SessionService.CreateOptions.class);
+		verify(sessionService).create(opts.capture());
+		JsonNode ov = opts.getValue().overrides();
+		assertThat(ov.path("childConfig").path("permissionMode").asText()).isEqualTo("acceptEdits");
+		assertThat(ov.path("permissionMode").asText()).isEqualTo("default");
+		assertThat(ov.has("childPermissionMode")).isFalse();
+	}
+
+	@Test
+	void aDevelopmentSessionNeverSeesTheChildPermissionChoice() {
+		service.create(launch(List.of("/eco/orders"), "eng-1-fix", "Fix it", "{\"childPermissionMode\":\"bypassPermissions\"}"));
+
+		ArgumentCaptor<SessionService.CreateOptions> opts = ArgumentCaptor.forClass(SessionService.CreateOptions.class);
+		verify(sessionService).create(opts.capture());
+		assertThat(opts.getValue().overrides().has("childPermissionMode")).isFalse();
+	}
+
+	@Test
 	void sessionNameIsTheTicketIdPlusTheStartOfItsTitleOrBranchSlug() {
 		assertThat(TicketLaunchService.sessionName("ENG-1", "Fix login redirect", "x")).isEqualTo("ENG-1 Fix login redirect");
 		assertThat(TicketLaunchService.sessionName("ENG-1", "Fix the login redirect that loops forever for SSO users", "x"))

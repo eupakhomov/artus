@@ -524,6 +524,13 @@ public class SessionService {
 		}
 	}
 
+	/** An aggregate child's one way to hand its work back; the backend answers it (Codex has no allowedTools), never a prompt for the user. */
+	static final String REPORT_RESULT_TOOL = "mcp__memory__report_result";
+
+	private boolean isAggregateChild(SessionEntity session) {
+		return session.parentSessionId() != null && sessions.find(session.parentSessionId()).map(SessionEntity::isAggregate).orElse(false);
+	}
+
 	/** The review loop's own tools: answered by the backend (phase 28 proposal 10a) — Codex has no allowedTools to pre-approve them. */
 	static final java.util.Set<String> LOOP_TOOLS = java.util.Set.of("mcp__memory__request_review", "mcp__memory__submit_review",
 			"mcp__memory__message_child");
@@ -535,11 +542,18 @@ public class SessionService {
 	 * @return true when the request was answered here
 	 */
 	private boolean autoApproveLoopTool(UUID id, JsonNode event) {
-		if (!LOOP_TOOLS.contains(event.path("toolName").asText(""))) {
+		String tool = event.path("toolName").asText("");
+		if (!LOOP_TOOLS.contains(tool) && !REPORT_RESULT_TOOL.equals(tool)) {
 			return false;
 		}
 		SessionEntity session = sessions.find(id).orElse(null);
-		if (session == null || (session.reviewOf() == null && session.reviewConfig() == null)) {
+		if (session == null) {
+			return false;
+		}
+		boolean allowed = REPORT_RESULT_TOOL.equals(tool)
+				? isAggregateChild(session)
+				: session.reviewOf() != null || session.reviewConfig() != null;
+		if (!allowed) {
 			return false;
 		}
 		try {
