@@ -17,7 +17,7 @@ import Transcript from './Transcript';
 import CloseDialog from './CloseDialog';
 import DuplicateDialog from './DuplicateDialog';
 import GitPanel from './GitPanel';
-import AggregateStrip from './AggregateStrip';
+import AggregateStrip, { AggregateSummary } from './AggregateStrip';
 import { isAggregatePlan } from '../permissions';
 import ReviewStrip from './ReviewStrip';
 import { reviewChip, REVIEW_FINISHED } from '../reviewModel';
@@ -728,6 +728,7 @@ export default function SessionWidget({
         <Transcript
           items={view.transcript}
           cwd={entity?.worktreePath}
+          header={entity?.sessionType === 'aggregate' && view.aggregate?.summary ? <AggregateSummary summary={view.aggregate.summary} /> : undefined}
           onPermission={(requestId, response) => send({ type: 'permission_response', requestId, ...response })}
           markCtx={memoryEnabled && entity?.kind !== 'system' ? {
             marks: view.marks,

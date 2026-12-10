@@ -101,7 +101,27 @@ function TaskRow({ sessionId, task, all, onOpen }: { sessionId: string; task: Ag
   );
 }
 
-/** The aggregate's plan (one row per task, click opens the child) and, once recorded, its cross-service summary. */
+/**
+ * The aggregate's cross-service summary. Rendered at the top of the transcript's own scroll flow (not in the pinned
+ * plan strip): it is long, and pinning it left the conversation squeezed into a small scroll area underneath.
+ */
+export function AggregateSummary({ summary }: { summary: string }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div className="agg-summary">
+      <button className="agg-summary-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        Cross-service summary <span className="agg-toggle">({open ? 'hide' : 'show'})</span>
+      </button>
+      {open && (
+        <div className="t-text agg-summary-body">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{summary}</ReactMarkdown>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The aggregate's plan: one row per task, click opens the child (the summary is {@link AggregateSummary}). */
 export default function AggregateStrip({ sessionId, aggregate, onOpen, awaitingApproval = false, review = null, onOpenReview }: {
   sessionId: string; aggregate: AggregateView | null; onOpen: (id: string) => void;
   /** phase 28 track X: the aggregate's own cross-service review (integration / contract), null when none is configured */
@@ -110,8 +130,8 @@ export default function AggregateStrip({ sessionId, aggregate, onOpen, awaitingA
   /** a `plan_children` prompt is open: the plan exists, it just is not stored yet */
   awaitingApproval?: boolean;
 }) {
-  const [summaryOpen, setSummaryOpen] = useState(true);
-  if (!aggregate || (aggregate.tasks.length === 0 && !aggregate.summary)) {
+  if (aggregate && aggregate.tasks.length === 0 && aggregate.summary) return null; // only a summary: it shows in the transcript
+  if (!aggregate || aggregate.tasks.length === 0) {
     return (
       <div className="agg-strip agg-empty">
         {awaitingApproval
@@ -140,18 +160,6 @@ export default function AggregateStrip({ sessionId, aggregate, onOpen, awaitingA
         );
       })()}
       {aggregate.tasks.map((t) => <TaskRow key={t.key} sessionId={sessionId} task={t} all={aggregate.tasks} onOpen={onOpen} />)}
-      {aggregate.summary && (
-        <div className="agg-summary">
-          <button className="agg-summary-head" onClick={() => setSummaryOpen((v) => !v)} aria-expanded={summaryOpen}>
-            Cross-service summary <span className="agg-toggle">({summaryOpen ? 'hide' : 'show'})</span>
-          </button>
-          {summaryOpen && (
-            <div className="t-text agg-summary-body">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{aggregate.summary}</ReactMarkdown>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

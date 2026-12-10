@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -288,6 +288,7 @@ export default function Transcript({
   onPermission,
   markCtx,
   cwd = '',
+  header,
 }: {
   items: TranscriptItem[];
   /** omit for a read-only transcript (no permission buttons) */
@@ -295,6 +296,8 @@ export default function Transcript({
   markCtx?: MarkContext;
   /** the session's worktree — tool rows show paths relative to it */
   cwd?: string;
+  /** scrolls with the conversation, above its first item (e.g. an aggregate's cross-service summary) */
+  header?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -326,6 +329,7 @@ export default function Transcript({
         stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
       }}
     >
+      {header}
       {items.map((item, i) => renderItem(item, i, onPermission, markCtx))}
     </div>
     </CwdContext.Provider>
