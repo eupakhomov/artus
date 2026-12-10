@@ -417,6 +417,23 @@ be able to change them):
 session — the Docker socket is not mounted. Quick check of a build (as the host uid, like a session):
 `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/h -v "$PWD":/work -w /work artus-session-jvm:latest ./gradlew --no-daemon test`.
 
+**Faster Gradle builds: a shared cache.** Every session has its own home, so each one would download Gradle and its dependencies
+again. Mount one dedicated host folder (NOT your own `~/.gradle`) and point Gradle at it — Settings → Docker → *Extra mounts*
+`$HOME/agentic-gradle-cache:/gradle-cache:rw` and *Env overrides* `GRADLE_USER_HOME=/gradle-cache`. The first session fills it, later ones
+reuse it (a build went from a ~12 s download run to ~5 s). Caveat: it is writable by every session, so a bypass-mode agent could plant
+a bad artifact for the next one; for untrusted work warm the cache once and mount it `:ro` with `GRADLE_RO_DEP_CACHE` instead.
+
+**Tests that start containers (Testcontainers).** The host's Docker socket is never mounted (it would be root on your Mac). Give sessions a
+separate rootless engine instead: `scripts/test-engine.sh start` creates the private network `artus-tc` and the engine container
+`artus-tc-engine` (nothing is published to the host; only containers on that network reach it). Then set, in Settings → Docker, *Network*
+`artus-tc` and the *Env overrides* printed by `scripts/test-engine.sh settings` (`DOCKER_HOST=tcp://artus-tc-engine:2375`,
+`TESTCONTAINERS_HOST_OVERRIDE=artus-tc-engine`, `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/run/user/1000/docker.sock`). Verified with a Testcontainers 2.x
+JUnit test (nginx, Ryuk on) from a Docker session; needs a Testcontainers version that speaks Docker's current API (2.x does; old 1.x does
+not). The network is shared by all sessions (they could already reach each other on the default bridge). `scripts/test-engine.sh clean` drops
+leftover test containers and cached images; `stop` stops the engine (tests then fail to connect, nothing else changes). A project whose
+build needs private package credentials (e.g. a GitHub Packages Maven repo) additionally needs them as `ORG_GRADLE_PROJECT_*` variables in the
+passthrough list — a read-only token.
+
 **GitHub access.** A container has **no** git/GitHub credentials (`gh auth status` says not logged in); public `git ls-remote`/`clone`
 work over the open network. To let a session's `gh` read GitHub, export a `GH_TOKEN` in the environment Artus runs in — use a
 fine-grained, read-only token, because a bypass-mode agent can use whatever the container holds — and add `GH_TOKEN` to *Env passthrough*.
