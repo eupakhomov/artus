@@ -166,12 +166,13 @@ public class AutoModeService {
 	}
 
 	/** What the filters would pick up right now, without queueing anything (Settings → "Test filters"). */
-	public List<TriageTicket> preview() {
+	public LinearApiClient.Listing preview() {
 		AutoConfig config = settings.current();
 		if (config.filters().isEmpty()) {
 			throw new IllegalStateException("no filter is configured yet");
 		}
-		return fetch(config);
+		List<TriageTicket> tickets = fetch(config);
+		return new LinearApiClient.Listing(viewerId, tickets);
 	}
 
 	/** Tickets of {@code found} that already have a non-closed session or a launch in flight: auto mode does not start them a second time. */

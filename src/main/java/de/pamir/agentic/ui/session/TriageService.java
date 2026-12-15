@@ -73,6 +73,8 @@ public class TriageService {
 	private final ObjectMapper mapper;
 	/** router id → times it went idle without a verdict. */
 	private final Map<UUID, Integer> silences = new ConcurrentHashMap<>();
+	/** routers whose cost was already added to their ticket's row (a router settles once after its verdict; this guards a repeat). */
+	private final java.util.Set<UUID> costed = ConcurrentHashMap.newKeySet();
 
 	public TriageService(TicketTriageRepository triage, SessionService sessionService, SessionRepository sessions, AutoSettingsService settings,
 						 LinearApiClient linear, ServiceCatalog serviceCatalog, ToolCatalogService toolCatalog, EventJournal journal,
@@ -205,8 +207,8 @@ public class TriageService {
 			case "needs_info" -> TicketTriageRepository.NEEDS_INFO;
 			default -> TicketTriageRepository.REJECTED;
 		};
-		BigDecimal cost = journal.costToDate(sessionId);
-		if (!triage.recordVerdict(row.ticketRef(), state, verdict, cost)) {
+		// no cost yet: a turn's cost reaches the journal only when the turn ends, i.e. after this call — it is added in settled()
+		if (!triage.recordVerdict(row.ticketRef(), state, verdict, BigDecimal.ZERO)) {
 			throw new IllegalStateException("a verdict for " + row.ticketRef() + " was already recorded — end your turn");
 		}
 		publisher.record(sessionId, "triage_verdict", mapper.createObjectNode().put("ticketRef", row.ticketRef()).put("state", state)
@@ -332,6 +334,9 @@ public class TriageService {
 			return; // the row is linked to its router a moment after the session exists — not an orphan yet
 		}
 		if (row == null || !TicketTriageRepository.TRIAGING.equals(row.state())) {
+			if (row != null && costed.add(id)) {
+				triage.addCost(row.ticketRef(), journal.costToDate(id)); // the verdict is in and the turn is over: now the cost is known
+			}
 			close(id);
 			return;
 		}
@@ -351,6 +356,7 @@ public class TriageService {
 	@EventListener
 	public void onSessionClosed(SessionClosed event) {
 		silences.remove(event.sessionId());
+		costed.remove(event.sessionId());
 		triage.findByRouter(event.sessionId()).ifPresent(row -> {
 			if (fail(row, event.sessionId(), "the router session was closed before it reported")) {
 				log.warn("ticket {}: router {} closed without a verdict", row.ticketRef(), event.sessionId());

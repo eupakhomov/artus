@@ -45,7 +45,8 @@ public class AutoController {
 	/** What the configured filters match right now; queues nothing. */
 	@GetMapping("/preview")
 	public List<Matched> preview() {
-		return auto.preview().stream().map(AutoController::matched).toList();
+		var listing = auto.preview();
+		return listing.tickets().stream().map(t -> matched(t, listing.viewerId())).toList();
 	}
 
 	@PostMapping("/poll")
@@ -66,7 +67,9 @@ public class AutoController {
 		auto.skip(ticketRef);
 	}
 
-	private static Matched matched(TriageTicket t) {
-		return new Matched(t.identifier(), t.title(), t.stateName(), t.teamKey(), t.project(), t.labels(), t.assigneeId() != null);
+	/** Assigned to somebody OTHER than the API key's owner: those tickets are not ours to start. */
+	static Matched matched(TriageTicket t, String viewerId) {
+		boolean other = t.assigneeId() != null && viewerId != null && !t.assigneeId().equals(viewerId);
+		return new Matched(t.identifier(), t.title(), t.stateName(), t.teamKey(), t.project(), t.labels(), other);
 	}
 }

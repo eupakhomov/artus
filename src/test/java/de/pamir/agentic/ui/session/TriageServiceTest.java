@@ -139,7 +139,8 @@ class TriageServiceTest {
 		String answer = service.submit(routerId, ready(null));
 
 		assertThat(answer).contains("Recorded: ready").contains("End your turn");
-		verify(triage).recordVerdict(eq("PAY-1"), eq("ready"), any(JsonNode.class), eq(new BigDecimal("0.42")));
+		// the cost is not read here: the turn that called the tool has not been booked yet
+		verify(triage).recordVerdict(eq("PAY-1"), eq("ready"), any(JsonNode.class), eq(BigDecimal.ZERO));
 		verify(publisher).record(eq(routerId), eq("triage_verdict"), any(JsonNode.class));
 	}
 
@@ -200,6 +201,17 @@ class TriageServiceTest {
 		service.settled(routerId);
 		verify(triage).transition(eq("PAY-1"), eq("triaging"), eq("failed"), anyString());
 		verify(triage).addCost("PAY-1", new BigDecimal("0.42"));
+	}
+
+	@Test
+	void theRoutersCostIsAddedOnceItsTurnHasSettledAfterTheVerdict() {
+		when(sessions.find(routerId)).thenReturn(Optional.of(router()));
+		when(triage.findByRouter(routerId)).thenReturn(Optional.of(row(TicketTriageRepository.READY)));
+
+		service.settled(routerId);
+		service.settled(routerId); // a repeat must not count it twice
+
+		verify(triage, org.mockito.Mockito.times(1)).addCost("PAY-1", new BigDecimal("0.42"));
 	}
 
 	@Test

@@ -1,6 +1,6 @@
 # Phase 29 — Auto mode (ticket triage and unattended launches)
 
-Status: **gate S (shadow) implemented 2026-12-15 — live run pending** (see "As built — gate S"); gates P and A planned. Decisions D1–D15
+Status: **gate S (shadow) implemented and live-verified 2026-12-15 (no data tools yet)** (see "As built — gate S"); gates P and A planned. Decisions D1–D15
 agreed with the user on 2026-12-15 (D10–D15 resolved the first draft's open questions); no open questions left.
 Feasibility checked against the code as of commit `5d59f15`. Three gates, each with its own DoD and manual script:
 **S** (shadow — triage only, nothing is written or started), **P** (approve — a human clicks Start / Post questions),
@@ -211,8 +211,14 @@ and the right session(s) start. Otherwise the ticket is marked as needing more i
 
 ## As built — gate S (2026-12-15)
 
-Done and unit/DB tested (1151 backend tests, 242 frontend, both frontend builds, full Spring context boot); **not yet run live** (needs the Linear key, a
-built session image and a labelled test ticket — manual script steps 1–3). Where it differs from the proposals above:
+Done, unit/DB tested (1157 backend tests, 242 frontend, both frontend builds, full Spring context boot) and **run live** on the Linear project "Test automation
+project" (label "Automation run", tickets TES-1/TES-2): both routers started in Docker, reported within ~15 s ($0.15–0.17 each, Sonnet-tier "standard"), were
+closed and hidden, and no container was left; TES-2 ("Investigate performance issue.") came back `needs_info` with five targeted questions, TES-1 (count Java files, post
+as a comment) `rejected` as not code work; Re-triage added a second run to the history; the poll query passes Linear's complexity limit. Found live and fixed: the
+per-ticket cost was read before the turn was booked (now added once the router's turn settles; the daily budget always read the journal); the preview flagged any
+assignee as "someone else". **Not verified live: the data tools** — the catalog's `bigquery` (local command) and `datadog` (plugin) entries are refused for Docker, as
+proposal 22–23 predicted; they need an HTTP catalog entry each (Datadog with `${DD_API_KEY}`/`${DD_APPLICATION_KEY}` headers, BigQuery through the host bridge).
+Where it differs from the proposals above:
 - **V30 holds `ticket_triage` only.** `session.dod` and `ticket_launch.origin/dod` come with gate P (nothing reads them before).
 - **`approve` and `auto` cannot be saved yet** (400 naming the gate) — saving them would look like it works while nothing starts or posts.
 - **`limits.maxInFlight` means "routers at once" in gate S**; its proposal-18 meaning (auto sessions without a PR) arrives with the launches.
