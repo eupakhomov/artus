@@ -99,7 +99,8 @@ public class AutoSettingsService {
 				throw new IllegalArgumentException(String.join("; ", problems));
 			}
 		}
-		repo.set(KEY, mapper.writeValueAsString(next));
+		// a rubric equal to the shipped default is stored blank, so installs that never edited it get a better default later
+		repo.set(KEY, mapper.writeValueAsString(AutoConfig.DEFAULT_RUBRIC.equals(next.rubric()) ? next.withRubric("") : next));
 		return new View(next, problems(next), tools.entries().stream().map(ToolEntry::name).toList());
 	}
 

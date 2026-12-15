@@ -119,4 +119,18 @@ class AutoSettingsServiceTest {
 		assertThat(view.config().router().effort()).isEqualTo("low");
 		assertThat(view.config().router().model()).isEqualTo("standard");
 	}
+
+	@Test
+	void aRubricEqualToTheDefaultIsStoredBlankSoItFollowsFutureDefaults() {
+		service.patch(patch("{\"rubric\":\"custom rubric\"}"));
+		ArgumentCaptor<String> custom = ArgumentCaptor.forClass(String.class);
+		verify(repo).set(eq("auto.config"), custom.capture());
+		assertThat(custom.getValue()).contains("custom rubric");
+
+		org.mockito.Mockito.clearInvocations(repo);
+		service.patch(patch("{\"rubric\":" + mapper.writeValueAsString(AutoConfig.DEFAULT_RUBRIC) + "}"));
+		ArgumentCaptor<String> stored = ArgumentCaptor.forClass(String.class);
+		verify(repo).set(eq("auto.config"), stored.capture());
+		assertThat(mapper.readTree(stored.getValue()).path("rubric").asText()).isEmpty();
+	}
 }

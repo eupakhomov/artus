@@ -68,4 +68,15 @@ class AutoConfigTest {
 		assertThat(c.router().tools()).containsExactly("bigquery", "datadog");
 		assertThat(c.router().effort()).isEqualTo("high");
 	}
+
+	@Test
+	void theRubricFollowsTheDefaultUnlessTheUserEditedIt() {
+		AutoConfig d = AutoConfig.defaults();
+		java.util.function.Function<String, AutoConfig> with = r -> new AutoConfig("off", List.of(), 10, r, 0.5, d.router(), d.session(), d.linear(), d.limits());
+
+		assertThat(with.apply("").validated().rubric()).isEqualTo(AutoConfig.DEFAULT_RUBRIC);
+		assertThat(with.apply(AutoConfig.RUBRIC_V1).validated().rubric()).isEqualTo(AutoConfig.DEFAULT_RUBRIC); // an earlier default, never edited
+		assertThat(with.apply("my own rubric").validated().rubric()).isEqualTo("my own rubric");
+		assertThat(AutoConfig.DEFAULT_RUBRIC).contains("INVESTIGATION").doesNotContain("not code work");
+	}
 }

@@ -33,7 +33,7 @@ public record AutoConfig(
 	static final Set<String> TIERS = Set.of("cheap", "standard", "premium");
 	public static final int MIN_POLL_MINUTES = 5;
 
-	public static final String DEFAULT_RUBRIC = """
+	static final String RUBRIC_V1 = """
 			A ticket is READY when a developer who has never seen it could start work from it alone. Check:
 			1. Problem — what is wrong or missing, and for whom. A one-line title with no context is not enough.
 			2. Expected outcome — what must be true when the work is done, concretely enough to verify.
@@ -44,6 +44,26 @@ public record AutoConfig(
 			NOT knowing which services are involved is NOT a reason to ask for more information — the next stage works that out.
 			Ask for more information (needs_info) only when a missing answer would change WHAT is built; ask specific questions, at most five.
 			Reject (rejected) tickets that are not code work, duplicate another ticket, or are clearly out of scope.""";
+
+	public static final String DEFAULT_RUBRIC = """
+			A ticket is READY when a developer who has never seen it could start work from it alone. Check:
+			1. Problem — what is wrong or missing, and for whom. A one-line title with no context is not enough.
+			2. Expected outcome — what must be true when the work is done, concretely enough to verify.
+			3. Scope — what is in and what is explicitly out; no open design question that changes the result.
+			4. How to check it — tests, a query, a log line, a screen: something a reviewer can run or read.
+			Verify claims against reality instead of trusting them: the code in the ecosystem (does the thing the ticket names exist?) and,
+			when the tools are available, the data (error rates, affected entities, when it started).
+			INVESTIGATION tickets ("look into X", "find out why Y", "count Z", "check whether W") are real work, not rejections: the deliverable is a
+			written finding instead of a change. Such a ticket is READY when the question is specific enough to answer; its definition of done is the
+			questions to answer and where the answer goes (a comment on the ticket, unless it says otherwise), and its checks are what a reader can
+			verify in that answer (a number, a query, the files it came from). It needs more information only when the question itself is unclear.
+			NOT knowing which services are involved is NOT a reason to ask for more information — the next stage works that out.
+			Ask for more information (needs_info) only when a missing answer would change WHAT is built or answered; ask specific questions, at most five.
+			Reject (rejected) tickets that need neither code, nor an investigation, nor data (pure admin, a meeting, a decision to be made by people),
+			that duplicate another ticket, or that are clearly out of scope.""";
+
+	/** Earlier shipped defaults: a stored copy of one of these is "the default", so a better default reaches installs that never edited it. */
+	static final java.util.List<String> LEGACY_RUBRICS = java.util.List.of(RUBRIC_V1);
 
 	/** One Linear selection: tickets of {@code team}/{@code project} carrying every label, in one of the workflow {@code states} (types). */
 	public record Filter(String team, String project, List<String> labels, List<String> states) {
@@ -128,8 +148,19 @@ public record AutoConfig(
 		if (li.maxInFlight() < 1 || li.reserveSlots() < 0 || li.queueLimit() < 0 || li.dailyBudgetUsd() <= 0) {
 			throw new IllegalArgumentException("limits: maxInFlight >= 1, reserveSlots >= 0, queueLimit >= 0, dailyBudgetUsd > 0");
 		}
-		return new AutoConfig(m, List.copyOf(fs), pollMinutes, blankToNull(rubric) == null ? DEFAULT_RUBRIC : rubric.strip(), confidence, router2,
+		return new AutoConfig(m, List.copyOf(fs), pollMinutes, effectiveRubric(rubric), confidence, router2,
 				session2, linear2, li);
+	}
+
+	/** Blank, or a copy of an earlier shipped default, means "the default": it follows improvements to it. */
+	static String effectiveRubric(String stored) {
+		String text = blankToNull(stored);
+		return text == null || LEGACY_RUBRICS.contains(text) ? DEFAULT_RUBRIC : text;
+	}
+
+	/** The same config with {@code rubric} replaced (what is persisted: a rubric equal to the default is stored blank). */
+	AutoConfig withRubric(String rubric) {
+		return new AutoConfig(mode, filters, pollMinutes, rubric, confidence, router, session, linear, limits);
 	}
 
 	private static Filter validFilter(Filter f) {
