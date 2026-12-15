@@ -682,7 +682,7 @@ effect on the next use with no backend restart.
   Web fetch / Notebook edit) over `disallowedTools`: ticking one sends the *rest* of `DEFAULT_DISALLOWED_TOOLS`, so the
   others stay blocked; hidden for a provider whose `/api/providers` capabilities report `toolPresets: false`.
   `sidecar-codex/capabilities.json` is **generated** from `CODEX_CAPABILITIES` in `src/protocol.ts` by `npm run build`
-  — edit the TypeScript, never the JSON.
+  — edit the TypeScript, never the JSON. **Managed bridges** (phase 29, `docs/plan/phase-29-auto-mode.md`, `docs/DEPLOY.md` §8f-1): an `http` entry may carry a `bridge` block (`command`, `args`, `env`, `port`, `autostart`, `signInPattern`) — `BridgeSupervisor` starts that host process on a loopback port (`{port}` in the url/args), probes it, restarts it with backoff, stops it with the backend (env = `PATH`/`HOME`-class + the entry's own); `ToolCatalogService.resolve` writes the real url; `GET /api/tools/bridges`, `POST …/{name}/restart|stop`, state chips in Settings → Tools. Per-entry **usage notes** (`notes`) are appended to the system prompt of every session/router that selects the tool.
 - **Docker** (Settings dialog → "Docker"; phase 27 track A, `docs/plan/phase-27-docker-and-aggregate-sessions.md`, setup in
   `docs/DEPLOY.md` §8g; `docker.config` setting, own REST under `/api/docker/{settings,status}`) — run a session's whole sidecar
   in `docker run -i` (`DockerCommandBuilder`/`DockerLauncher`; no protocol change). `session.docker_enabled`/`docker_image` are

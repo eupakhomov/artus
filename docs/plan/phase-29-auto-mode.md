@@ -369,3 +369,13 @@ instead of blocking the ticket).
 - `mcp-proxy` stateful mode with several concurrent sessions over one `mcp-remote` child — fine for one router + a few sessions in the proof; check it under
   parallel use before relying on it for a queue of routers.
 
+### As built — managed bridges (2026-12-15)
+
+T1–T3 and the T4 live conversion are done: `BridgeSpec` (on `ToolEntry`, validated in `ToolCatalog`), `BridgeSupervisor`, `/api/tools/bridges`, Settings → Tools chips,
+auto-mode `problems()` via `ToolCatalogService.bridgeProblem`, session creation → 400. Both hand-started processes were replaced by `autostart` bridge entries
+(`bigquery-http`, `datadog-http`): they came up by themselves with no new Datadog sign-in (`mcp-remote`'s cached token), a killed bridge came back on the same
+port within a tick, and one Docker session called a BigQuery and a Datadog tool through the Artus proxy. Differences from the plan: the supervisor stops with phase
+`DEFAULT_PHASE - 100` (after the sidecars, before the web server); `ensure()` starts a lazy bridge and waits up to 90 s for the handshake; a bridge that is up
+but not answering is shown (error text) rather than restarted. Still open: the two questions above (mcp-remote's sign-in URL on later runs, stateful bridge under
+parallel routers) and a restart-the-backend check of `autostart`.
+
