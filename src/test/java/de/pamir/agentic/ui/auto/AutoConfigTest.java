@@ -30,7 +30,8 @@ class AutoConfigTest {
 	void anEnabledModeNeedsAFilterAndEveryFilterNeedsALabel() {
 		assertThatThrownBy(() -> with("shadow", List.of()).validated()).hasMessageContaining("at least one filter");
 		assertThatThrownBy(() -> with("shadow", List.of(filter("PAY", null, List.of(), null))).validated()).hasMessageContaining("label");
-		assertThatThrownBy(() -> with("shadow", List.of(filter(null, null, List.of("artus"), null))).validated()).hasMessageContaining("team or a project");
+		assertThat(with("shadow", List.of(filter(null, null, List.of("artus"), null))).validated().filters().getFirst().team()).isNull(); // label-only: workspace-wide
+		assertThatThrownBy(() -> with("shadow", List.of(filter(null, null, List.of(), null))).validated()).hasMessageContaining("label");
 	}
 
 	@Test

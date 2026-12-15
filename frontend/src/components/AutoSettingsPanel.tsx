@@ -110,7 +110,7 @@ export default function AutoSettingsPanel() {
             </div>
           ))}
           <div><button onClick={() => setFilters([...filters, emptyFilterDraft()])}>Add filter</button></div>
-          <div style={small}>team and/or project, plus at least one label; states are Linear workflow state <em>types</em> (default: unstarted, backlog).</div>
+          <div style={small}>team and/or project (leave both empty to match the label in every team and project), plus at least one label; states are Linear workflow state <em>types</em> (default: unstarted, backlog).</div>
         </div>
 
         <label>Poll every</label>

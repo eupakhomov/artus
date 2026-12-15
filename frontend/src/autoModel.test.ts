@@ -46,7 +46,7 @@ describe('settings draft', () => {
   it('hints at the obvious mistakes before the round trip', () => {
     expect(configProblem({ mode: 'off', filters: [] })).toBeNull();
     expect(configProblem({ mode: 'shadow', filters: [] })).toContain('at least one filter');
-    expect(configProblem({ mode: 'shadow', filters: [{ team: null, project: null, labels: ['a'], states: [] }] })).toContain('team or a project');
+    expect(configProblem({ mode: 'shadow', filters: [{ team: null, project: null, labels: ['a'], states: [] }] })).toBeNull(); // label only = whole workspace
     expect(configProblem({ mode: 'shadow', filters: [{ team: 'PAY', project: null, labels: [], states: [] }] })).toContain('label');
     expect(configProblem({ mode: 'shadow', filters: [{ team: 'PAY', project: null, labels: ['a'], states: [] }] })).toBeNull();
   });

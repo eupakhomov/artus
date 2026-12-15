@@ -185,9 +185,7 @@ public record AutoConfig(
 				labels.add(label.strip());
 			}
 		}
-		if (team == null && project == null) {
-			throw new IllegalArgumentException("a filter needs a team or a project");
-		}
+		// no team and no project = the label alone selects, in every team and project of the workspace
 		if (labels.isEmpty()) {
 			// the label is the human act that hands a ticket to Artus (decision 3): a filter without one would take every ticket
 			throw new IllegalArgumentException("a filter needs at least one label — adding it is what hands a ticket to Artus");

@@ -87,7 +87,6 @@ export function configProblem(c: Pick<AutoConfig, 'mode' | 'filters'>): string |
   if (c.mode === 'off') return null;
   if (c.filters.length === 0) return 'add at least one filter';
   for (const f of c.filters) {
-    if (!f.team && !f.project) return 'every filter needs a team or a project';
     if (f.labels.length === 0) return 'every filter needs a label — adding it is what hands a ticket to Artus';
   }
   return null;

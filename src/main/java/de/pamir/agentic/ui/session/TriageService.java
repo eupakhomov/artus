@@ -169,7 +169,7 @@ public class TriageService {
 		sb.append("Triage ticket ").append(ticketRef).append(".\n\n## Rubric\n").append(config.rubric()).append("\n\n");
 		List<ServiceCatalog.Service> services = serviceCatalog.services();
 		if (!services.isEmpty()) {
-			sb.append("## Services in the ecosystem (a hint at most — naming them is optional)\n");
+			sb.append("## Services in the ecosystem\n");
 			for (ServiceCatalog.Service s : services) {
 				sb.append("- ").append(s.name()).append(" — ").append(s.path()).append('\n');
 			}
@@ -177,8 +177,9 @@ public class TriageService {
 		}
 		sb.append("## The ticket\n").append(Untrusted.wrap("ticket", ticketRef, "a Linear user", issue.render(24_000))).append("\n\n");
 		sb.append("## Report\nCall `submit_triage` once with verdict `ready`, `needs_info` or `rejected`:\n"
-				+ "- `ready`: `dod` = 1–" + MAX_DOD + " items, each {item: what must be true, check: how a reviewer verifies it}; optional `services` "
-				+ "(path + why) if you know which services it touches — not knowing is fine; optional `branchName`, `kickoffPrompt` (what the developer "
+				+ "- `ready`: `dod` = 1–" + MAX_DOD + " items, each {item: what must be true, check: how a reviewer verifies it}; `services` "
+				+ "(path + why): name every service the ticket mentions or clearly concerns, even for a read-only investigation — leave it empty only when "
+				+ "you really cannot tell; optional `branchName`, `kickoffPrompt` (what the developer "
 				+ "session should be told, beyond the DoD) and `recommendedModel` (cheap | standard | premium).\n"
 				+ "- `needs_info`: `questions` = 1–" + MAX_QUESTIONS + " specific questions to the ticket's author; only what would change WHAT is built.\n"
 				+ "- `rejected`: not code work, a duplicate, or out of scope — say which in the summary.\n"
