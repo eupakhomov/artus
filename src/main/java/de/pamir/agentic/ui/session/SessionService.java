@@ -1227,6 +1227,14 @@ public class SessionService {
 		return props.maxSessions();
 	}
 
+	/** Of these sessions, how many are still open and have no pull request yet (phase 29's in-flight cap on auto sessions). */
+	public long countOpenWithoutPr(java.util.Collection<UUID> ids) {
+		return ids.stream().map(sessions::find).flatMap(java.util.Optional::stream)
+				.filter(s -> s.state() != SessionState.CLOSED && s.state() != SessionState.CLOSING && s.state() != SessionState.FAILED
+						&& (s.prUrl() == null || s.prUrl().isBlank()))
+				.count();
+	}
+
 	/** True when no further user session may start right now (phase 27: the aggregate scheduler queues instead of failing). */
 	public boolean atSessionLimit() {
 		return sessions.countByStates(List.copyOf(SessionState.LIVE)) >= props.maxSessions();

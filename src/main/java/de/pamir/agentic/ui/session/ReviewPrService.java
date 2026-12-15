@@ -91,7 +91,8 @@ public class ReviewPrService {
 			body = fallback.toString();
 		}
 		ParentReviewService parentReview = parents == null ? null : parents.getIfAvailable();
-		String full = AggregatePrService.defang(body) + reviewSection(rounds.list(dev.id())) + (parentReview == null ? "" : parentReview.relatedSection(dev));
+		String checklist = de.pamir.agentic.ui.auto.Dod.prChecklist(dev.dod());
+		String full = AggregatePrService.defang(body) + (checklist.isEmpty() ? "" : "\n\n" + AggregatePrService.defang(checklist)) + reviewSection(rounds.list(dev.id())) + (parentReview == null ? "" : parentReview.relatedSection(dev));
 		String url = gitOps.createPullRequest(worktree, dev.branch(), AggregatePrService.defang(title).replace('\n', ' '), full);
 		sessions.attachPr(dev.id(), url, gitOps.headSha(worktree)); // the CI poller tracks it from here on
 		return new Outcome(url, true);

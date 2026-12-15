@@ -760,7 +760,7 @@ effect on the next use with no backend restart.
   `POST /api/tickets/launches/{id}/retry`, `DELETE …`); a restart redoes an `importing` row and marks a `starting` one failed rather than guess (it may have created
   the session). A ticket whose launch is still in flight is not queued twice (the existing launch is returned). No writes to Linear; no standalone review
   sessions from the board.
-- **Auto mode** (phase 29, `docs/plan/phase-29-auto-mode.md`; **gate S — shadow — implemented**, gates P/A planned; Settings dialog → "Auto mode",
+- **Auto mode** (phase 29, `docs/plan/phase-29-auto-mode.md`; **gates S (shadow) and P (approve) implemented** — in `approve` the ticket board's Auto section offers Start / Post questions / Start anyway (`AutoActions`: Linear label+comment, state change, Docker sessions carrying the verdict's definition of done via `session.dod`, auto launches held by `reserveSlots`/`maxInFlight`; V31), Slack cards deferred; gate A planned; Settings dialog → "Auto mode",
   `auto.config` setting, `GET|PATCH /api/auto/settings`, runtime `GET /api/auto/{status,triage,preview}`, `POST /api/auto/poll`, `/triage/{ref}/{retriage,skip}`;
   V30 `ticket_triage`; needs `ARTUS_LINEAR_API_KEY` (OAuth mode cannot run it) and a usable Docker setup) — `AutoModeService` ticks every 60 s and polls
   Linear every `pollMinutes` (`LinearApiClient.listByFilter`: team/project + **every** label + workflow state types, paginated). Per ticket one

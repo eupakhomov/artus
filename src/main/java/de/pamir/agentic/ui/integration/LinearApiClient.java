@@ -234,6 +234,119 @@ public class LinearApiClient {
 		return new Listing(viewerId, out);
 	}
 
+	// ------------------------------------------------------------------ writes (phase 29 gate P: the only ones Artus makes)
+
+	/** Linear's {@code position} orders a team's states; the first state of a type is where a ticket of that type naturally goes. */
+	public String workflowStateId(String teamId, String stateType) {
+		var vars = mapper.createObjectNode().put("teamId", teamId).put("type", stateType);
+		JsonNode nodes = query("query($teamId: ID!, $type: String!) { workflowStates(first: 20, filter: { team: { id: { eq: $teamId } }, "
+				+ "type: { eq: $type } }) { nodes { id name position } } }", vars).path("workflowStates").path("nodes");
+		String best = null;
+		double bestPosition = Double.MAX_VALUE;
+		for (JsonNode n : nodes) {
+			double position = n.path("position").asDouble(Double.MAX_VALUE);
+			if (best == null || position < bestPosition) {
+				best = n.path("id").asText(null);
+				bestPosition = position;
+			}
+		}
+		if (best == null) {
+			throw new LinearApiException("the team has no '" + stateType + "' workflow state", false);
+		}
+		return best;
+	}
+
+	/** The API key owner's user id (the assignee of tickets auto mode starts). */
+	public String viewerId() {
+		String id = blankToNull(query("query { viewer { id } }", null).path("viewer").path("id").asText(null));
+		if (id == null) {
+			throw new LinearApiException("Linear did not say who the API key belongs to", false);
+		}
+		return id;
+	}
+
+	/** The id of the label named {@code name} for this team (a workspace label counts); created for the team when it does not exist yet. */
+	public String labelId(String teamId, String name) {
+		String found = findLabelId(teamId, name);
+		return found != null ? found : createLabel(teamId, name);
+	}
+
+	/** Like {@link #labelId} but never creates: null when no such label exists. */
+	public String findLabelId(String teamId, String name) {
+		var vars = mapper.createObjectNode().put("name", name);
+		JsonNode nodes = query("query($name: String!) { issueLabels(first: 25, filter: { name: { eqIgnoreCase: $name } }) "
+				+ "{ nodes { id team { id } } } }", vars).path("issueLabels").path("nodes");
+		String workspace = null;
+		for (JsonNode n : nodes) {
+			String team = n.path("team").path("id").asText("");
+			if (team.equals(teamId)) {
+				return n.path("id").asText();
+			}
+			if (team.isEmpty() && workspace == null) {
+				workspace = n.path("id").asText();
+			}
+		}
+		return workspace;
+	}
+
+	private String createLabel(String teamId, String name) {
+		var input = mapper.createObjectNode();
+		input.putObject("input").put("name", name).put("teamId", teamId);
+		JsonNode created = query("mutation($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { success issueLabel { id } } }", input)
+				.path("issueLabelCreate");
+		if (!created.path("success").asBoolean(false)) {
+			throw new LinearApiException("could not create the label '" + name + "'", false);
+		}
+		return created.path("issueLabel").path("id").asText();
+	}
+
+	public void addLabel(String issueId, String labelId) {
+		success(query("mutation($id: String!, $labelId: String!) { issueAddLabel(id: $id, labelId: $labelId) { success } }",
+				mapper.createObjectNode().put("id", issueId).put("labelId", labelId)).path("issueAddLabel"), "add the label");
+	}
+
+	public void removeLabel(String issueId, String labelId) {
+		success(query("mutation($id: String!, $labelId: String!) { issueRemoveLabel(id: $id, labelId: $labelId) { success } }",
+				mapper.createObjectNode().put("id", issueId).put("labelId", labelId)).path("issueRemoveLabel"), "remove the label");
+	}
+
+	/** @return the new comment's id */
+	public String createComment(String issueId, String body) {
+		var vars = mapper.createObjectNode();
+		vars.putObject("input").put("issueId", issueId).put("body", body);
+		JsonNode created = query("mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }", vars)
+				.path("commentCreate");
+		success(created, "post the comment");
+		return created.path("comment").path("id").asText();
+	}
+
+	public void updateComment(String commentId, String body) {
+		var vars = mapper.createObjectNode().put("id", commentId);
+		vars.putObject("input").put("body", body);
+		success(query("mutation($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success } }", vars)
+				.path("commentUpdate"), "edit the comment");
+	}
+
+	/** Moves the ticket to {@code stateId} and/or assigns it; a null argument is left as it is. */
+	public void updateIssue(String issueId, String stateId, String assigneeId) {
+		var vars = mapper.createObjectNode().put("id", issueId);
+		var input = vars.putObject("input");
+		if (stateId != null) {
+			input.put("stateId", stateId);
+		}
+		if (assigneeId != null) {
+			input.put("assigneeId", assigneeId);
+		}
+		success(query("mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }", vars)
+				.path("issueUpdate"), "update the ticket");
+	}
+
+	private static void success(JsonNode result, String what) {
+		if (!result.path("success").asBoolean(false)) {
+			throw new LinearApiException("Linear did not " + what, false);
+		}
+	}
+
 	private static String blankToNull(String s) {
 		return s == null || s.isBlank() ? null : s.strip();
 	}

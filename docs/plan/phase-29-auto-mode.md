@@ -1,6 +1,6 @@
 # Phase 29 — Auto mode (ticket triage and unattended launches)
 
-Status: **gate S (shadow) implemented and live-verified 2026-12-15 (no data tools yet)** (see "As built — gate S"); gates P and A planned. Decisions D1–D15
+Status: **gate S (shadow) implemented and live-verified 2026-12-15 (no data tools yet); gate P (approve) implemented, not yet live-verified** (see "As built"); gate A planned. Decisions D1–D15
 agreed with the user on 2026-12-15 (D10–D15 resolved the first draft's open questions); no open questions left.
 Feasibility checked against the code as of commit `5d59f15`. Three gates, each with its own DoD and manual script:
 **S** (shadow — triage only, nothing is written or started), **P** (approve — a human clicks Start / Post questions),
@@ -300,3 +300,14 @@ frontend tests, `npm run build` + `build:demo`, CI green.
 
 The first draft's questions Q1–Q6 are decisions D10–D15 above (Q1 widened by D10: unknown services start an aggregate
 instead of blocking the ticket).
+
+## As built — gate P (2026-12-15)
+
+- **Schema:** V31 adds `ticket_launch.origin` ('board' | 'auto'), `ticket_launch.dod` and `session.dod` (the plan's V30 columns went into V31 because V30 was already shipped with gate S).
+- **Actions** (`AutoActions`, `POST /api/auto/triage/{ref}/start` with `{anyway}` and `…/post-questions`; board buttons Start / Post questions · Update questions / Start anyway, shown only in `approve`/`auto`):
+  - *Post questions* (needs_info): adds the needs-info label and posts ONE comment, edited in place on a re-post (`comment_id`).
+  - *Start* (ready; `anyway` also for needs_info/rejected): one service with confidence ≥ `confidence` → a development session, otherwise an aggregate (D10; service hints go into the prompt). Always Docker, the configured permission mode, tools, cost budget and review block (else the Review defaults). On launch the ticket moves to the started state (assigned to the API key owner when `assignOnStart`) and the needs-info label is removed.
+  - A Linear failure after a session started only sets a note — the session is never undone.
+- **Capacity:** auto-origin launches wait in the existing queue while live sessions ≥ `ARTUS_MAX_SESSIONS − reserveSlots` or `limits.maxInFlight` auto sessions are open without a PR; routers are capped separately by `limits.maxRouters` (absent in older stored configs → `maxInFlight`); routers are not queued while `limits.queueLimit` auto launches wait. Board launches are never held by these.
+- **Definition of done** travels with the launch into the session (`session.dod`): a `## Definition of done` block in the kickoff prompt, a reviewer instruction (a `major` finding per unmet item) and an unticked checklist in the PR body (`auto/Dod`). Items are never pre-ticked — a human ticks them.
+- **Not built:** Slack approval cards (plan S2) — deferred; the board is the approval surface for now. `auto` mode is still refused until gate A.

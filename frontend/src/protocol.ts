@@ -893,7 +893,7 @@ export interface AutoConfig {
   router: { model: string; effort: string; tools: string[] };
   session: { templateId: string | null; tools: string[]; review: Record<string, unknown> | null; dockerImage: string | null; costBudgetUsd: number | null; permissionMode: string };
   linear: { needsInfoLabel: string; assignOnStart: boolean; startedState: string; prOpenedState: string | null };
-  limits: { maxInFlight: number; dailyBudgetUsd: number; reserveSlots: number; queueLimit: number };
+  limits: { maxInFlight: number; dailyBudgetUsd: number; reserveSlots: number; queueLimit: number; maxRouters?: number | null };
 }
 
 export interface AutoSettingsView {
@@ -939,6 +939,8 @@ export interface TicketTriage {
   state: TriageState;
   verdict: TriageVerdict | null;
   routerSessionId: string | null;
+  /** set once questions were posted to Linear (the same comment is edited on a re-post) */
+  commentId?: string | null;
   note: string | null;
   costUsd: number;
   /** every earlier verdict of this ticket: [{at, state, verdict}] */

@@ -108,7 +108,9 @@ public record SessionEntity(
 		/** Phase 28: for a reviewer session, the developer session it reviews; null for every other session. */
 		UUID reviewOf,
 		/** Phase 28: the review loop's state on a developer session ({@code ReviewLoopService}); null until a loop starts. */
-		String reviewState
+		String reviewState,
+		/** Phase 29: the definition of done auto mode's router wrote for the ticket — [{item, check}]; null for every other session. */
+		JsonNode dod
 ) {
 
 	/**
@@ -199,7 +201,7 @@ public record SessionEntity(
 				.createdAt(createdAt).updatedAt(updatedAt).closedAt(closedAt).hidden(hidden)
 				.tools(tools).pluginDirs(pluginDirs).crashReason(crashReason)
 				.dockerEnabled(dockerEnabled).dockerImage(dockerImage).childConfig(childConfig)
-				.reviewConfig(reviewConfig).reviewOf(reviewOf).reviewState(reviewState);
+				.reviewConfig(reviewConfig).reviewOf(reviewOf).reviewState(reviewState).dod(dod);
 	}
 
 	/**
@@ -272,6 +274,7 @@ public record SessionEntity(
 		private JsonNode childConfig;
 		private JsonNode reviewConfig;
 		private UUID reviewOf;
+		private JsonNode dod;
 		private String reviewState;
 
 		private Builder() {
@@ -335,6 +338,7 @@ public record SessionEntity(
 		public Builder childConfig(JsonNode v) { this.childConfig = v; return this; }
 		public Builder reviewConfig(JsonNode v) { this.reviewConfig = v; return this; }
 		public Builder reviewOf(UUID v) { this.reviewOf = v; return this; }
+		public Builder dod(JsonNode v) { this.dod = v; return this; }
 		public Builder reviewState(String v) { this.reviewState = v; return this; }
 
 		public SessionEntity build() {
@@ -344,7 +348,7 @@ public record SessionEntity(
 					thinking, effort, maxTurns, fallbackModel, costBudgetUsd, kickoffPrompt, state, kind, sessionType,
 					ticketRef, continuedFromId, parentSessionId, prUrl, prHeadSha, prCheckStatus, prCheckedAt,
 					reflectionEnabled, reflectedSeq, codeIntel, contextTokens, contextWindow, slackEnabled, slackChannel, slackThreadTs, createdAt, updatedAt, closedAt, hidden, tools, pluginDirs, crashReason,
-					dockerEnabled, dockerImage, childConfig, reviewConfig, reviewOf, reviewState);
+					dockerEnabled, dockerImage, childConfig, reviewConfig, reviewOf, reviewState, dod);
 		}
 	}
 }

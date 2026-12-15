@@ -7,7 +7,7 @@ import type { FilterDraft } from '../autoModel';
 const MODES: { id: AutoMode; label: string; ready: boolean }[] = [
   { id: 'off', label: 'off — nothing is polled', ready: true },
   { id: 'shadow', label: 'shadow — triage only, nothing is written or started', ready: true },
-  { id: 'approve', label: 'approve — one click starts it (not built yet)', ready: false },
+  { id: 'approve', label: 'approve — a click on the board starts sessions or posts questions', ready: true },
   { id: 'auto', label: 'auto — starts by itself (not built yet)', ready: false },
 ];
 
@@ -144,11 +144,39 @@ export default function AutoSettingsPanel() {
         <label>Limits</label>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <span style={small}>routers at once</span>
+          <input type="number" min={1} style={{ width: 60 }} value={config.limits.maxRouters ?? config.limits.maxInFlight} onChange={(e) => patch('limits', { ...config.limits, maxRouters: Number(e.target.value) })} />
+          <span style={small}>sessions without a PR</span>
           <input type="number" min={1} style={{ width: 60 }} value={config.limits.maxInFlight} onChange={(e) => patch('limits', { ...config.limits, maxInFlight: Number(e.target.value) })} />
+          <span style={small}>queued starts</span>
+          <input type="number" min={1} style={{ width: 60 }} value={config.limits.queueLimit} onChange={(e) => patch('limits', { ...config.limits, queueLimit: Number(e.target.value) })} />
           <span style={small}>slots kept free</span>
           <input type="number" min={0} style={{ width: 60 }} value={config.limits.reserveSlots} onChange={(e) => patch('limits', { ...config.limits, reserveSlots: Number(e.target.value) })} />
           <span style={small}>$ per day</span>
           <input type="number" min={1} style={{ width: 80 }} value={config.limits.dailyBudgetUsd} onChange={(e) => patch('limits', { ...config.limits, dailyBudgetUsd: Number(e.target.value) })} />
+        </div>
+
+        <label>Linear</label>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <input style={{ width: 130 }} placeholder="needs-info label" title="label added when questions are posted" value={config.linear.needsInfoLabel}
+            onChange={(e) => patch('linear', { ...config.linear, needsInfoLabel: e.target.value })} />
+          <input style={{ width: 100 }} placeholder="started" title="workflow state type a started ticket moves to" value={config.linear.startedState}
+            onChange={(e) => patch('linear', { ...config.linear, startedState: e.target.value })} />
+          <label style={{ display: 'inline-flex', gap: 5, alignItems: 'center', cursor: 'pointer' }}>
+            <input type="checkbox" checked={config.linear.assignOnStart} onChange={(e) => patch('linear', { ...config.linear, assignOnStart: e.target.checked })} /> assign to me on start
+          </label>
+        </div>
+
+        <label>Sessions</label>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <select value={config.session.permissionMode} onChange={(e) => patch('session', { ...config.session, permissionMode: e.target.value })} title="permission mode of started sessions (they always run in Docker)">
+            <option value="bypassPermissions">bypass permissions</option>
+            <option value="acceptEdits">accept edits</option>
+            <option value="default">ask</option>
+          </select>
+          <span style={small}>$ budget per session</span>
+          <input type="number" min={0} style={{ width: 80 }} placeholder="none" value={config.session.costBudgetUsd ?? ''}
+            onChange={(e) => patch('session', { ...config.session, costBudgetUsd: e.target.value === '' ? null : Number(e.target.value) })} />
+          <span style={small}>started sessions always run in Docker; one service with enough confidence starts a session, anything else starts an aggregate</span>
         </div>
 
         <label>Rubric</label>

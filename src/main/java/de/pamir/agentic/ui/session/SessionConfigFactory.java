@@ -337,6 +337,7 @@ public class SessionConfigFactory {
 				.tools(tools).pluginDirs(pluginDirs)
 				.dockerEnabled(dockerImage != null).dockerImage(dockerImage).childConfig(childConfig)
 				.reviewConfig(reviewConfig).reviewOf(options.reviewOf())
+				.dod(config.hasNonNull("dod") && config.get("dod").isArray() && !config.get("dod").isEmpty() ? config.get("dod") : null)
 				.build();
 		return new Prepared(entity, warnings);
 	}

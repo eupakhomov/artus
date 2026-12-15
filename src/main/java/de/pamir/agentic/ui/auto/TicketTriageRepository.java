@@ -123,6 +123,20 @@ public class TicketTriageRepository {
 				.param(ticketRef).update() == 1;
 	}
 
+	/** The launch queued for this ticket, remembered on its row. */
+	public void setLaunch(String ticketRef, UUID launchId) {
+		jdbc.sql("UPDATE ticket_triage SET launch_id = ?, updated_at = now() WHERE ticket_ref = ?").params(launchId, ticketRef).update();
+	}
+
+	/** The questions comment auto mode posted (edited in place on a later verdict), with a note the board shows. */
+	public void setComment(String ticketRef, String commentId, String note) {
+		jdbc.sql("UPDATE ticket_triage SET comment_id = ?, note = ?, updated_at = now() WHERE ticket_ref = ?").params(commentId, note, ticketRef).update();
+	}
+
+	public void setNote(String ticketRef, String note) {
+		jdbc.sql("UPDATE ticket_triage SET note = ?, updated_at = now() WHERE ticket_ref = ?").params(note, ticketRef).update();
+	}
+
 	public void delete(String ticketRef) {
 		jdbc.sql("DELETE FROM ticket_triage WHERE ticket_ref = ?").param(ticketRef).update();
 	}

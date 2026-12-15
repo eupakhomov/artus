@@ -1,5 +1,6 @@
 package de.pamir.agentic.ui.web;
 
+import de.pamir.agentic.ui.auto.AutoActions;
 import de.pamir.agentic.ui.auto.AutoModeService;
 import de.pamir.agentic.ui.auto.TicketTriageRepository;
 import de.pamir.agentic.ui.auto.TicketTriageRepository.Triage;
@@ -8,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -23,11 +25,16 @@ public class AutoController {
 	public record Matched(String ref, String title, String state, String team, String project, List<String> labels, boolean assignedToOther) {
 	}
 
+	public record StartRequest(boolean anyway) {
+	}
+
 	private final AutoModeService auto;
+	private final AutoActions actions;
 	private final TicketTriageRepository triage;
 
-	public AutoController(AutoModeService auto, TicketTriageRepository triage) {
+	public AutoController(AutoModeService auto, AutoActions actions, TicketTriageRepository triage) {
 		this.auto = auto;
+		this.actions = actions;
 		this.triage = triage;
 	}
 
@@ -59,6 +66,20 @@ public class AutoController {
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	public void retriage(@PathVariable String ticketRef) {
 		auto.retriage(ticketRef);
+	}
+
+	/** Approve mode: queue the ticket's launch. {@code anyway} overrides a needs_info / rejected verdict. */
+	@PostMapping("/triage/{ticketRef}/start")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	public Triage start(@PathVariable String ticketRef, @RequestBody(required = false) StartRequest request) {
+		return actions.start(ticketRef, request != null && request.anyway());
+	}
+
+	/** Approve mode: label the ticket and post the router's questions as one comment (edited in place next time). */
+	@PostMapping("/triage/{ticketRef}/post-questions")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	public void postQuestions(@PathVariable String ticketRef) {
+		actions.postQuestions(ticketRef);
 	}
 
 	@PostMapping("/triage/{ticketRef}/skip")

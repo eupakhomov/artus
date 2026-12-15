@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../api/rest';
 import { Refresh } from '../icons';
 import type { AutoStatus, TicketTriage } from '../protocol';
-import { canRetriage, canSkip, hasHistory, statusLine, triageChip } from '../autoModel';
+import { actionsEnabled, canPostQuestions, canRetriage, canSkip, canStart, canStartAnyway, hasHistory, questionsPosted, statusLine, triageChip } from '../autoModel';
 
 const POLL_MS = 10_000;
 
@@ -69,6 +69,18 @@ export default function AutoSection() {
                   <td className="tb-auto-summary" title={r.verdict?.summary ?? r.note ?? ''}>{r.verdict?.summary ?? r.note ?? ''}</td>
                   <td>{r.costUsd > 0 && <span className="rv-hint">${r.costUsd.toFixed(2)}</span>}</td>
                   <td className="tb-auto-actions">
+                    {actionsEnabled(status.mode) && canStart(r) && (
+                      <button className="primary" disabled={busy} onClick={() => act(() => api.startTicket(r.ticketRef))}
+                        title="move the ticket to started and start Docker sessions with this definition of done">Start</button>
+                    )}
+                    {actionsEnabled(status.mode) && canPostQuestions(r) && (
+                      <button disabled={busy} onClick={() => act(() => api.postQuestions(r.ticketRef))}
+                        title="label the ticket and post the questions as one comment (edited in place on a re-post)">{questionsPosted(r) ? 'Update questions' : 'Post questions'}</button>
+                    )}
+                    {actionsEnabled(status.mode) && canStartAnyway(r) && (
+                      <button disabled={busy} onClick={() => act(() => api.startTicket(r.ticketRef, true))}
+                        title="start despite the verdict — you take the router's concerns on yourself">Start anyway</button>
+                    )}
                     {r.verdict && <button onClick={() => setOpen(expanded ? null : r.ticketRef)}>{expanded ? 'Hide' : 'Details'}</button>}
                     {canRetriage(r) && <button disabled={busy} onClick={() => act(() => api.retriageTicket(r.ticketRef))} title="have the router look at it again">Re-triage</button>}
                     {canSkip(r) && <button disabled={busy} onClick={() => act(() => api.skipTicket(r.ticketRef))} title="leave this ticket alone until you ask for a fresh look">Skip</button>}

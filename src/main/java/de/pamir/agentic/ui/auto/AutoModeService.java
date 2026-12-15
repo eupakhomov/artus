@@ -198,10 +198,13 @@ public class AutoModeService {
 		if (budgetReached(config)) {
 			return;
 		}
+		if (launches.countQueuedAuto() >= config.limits().queueLimit()) {
+			return; // enough verdicts are already waiting for a session slot: a fresher one would only go stale
+		}
 		int active = triage.count(TicketTriageRepository.TRIAGING);
 		for (Triage row : triage.inState(TicketTriageRepository.QUEUED)) {
 			// a router is a session: it never takes the slots kept free for interactive work, and at most maxInFlight run at once
-			if (active >= config.limits().maxInFlight()
+			if (active >= config.limits().routers()
 					|| sessionService.liveSessionCount() >= sessionService.maxSessions() - config.limits().reserveSlots()) {
 				return;
 			}

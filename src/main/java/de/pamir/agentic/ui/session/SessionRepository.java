@@ -39,9 +39,9 @@ public class SessionRepository {
 							instructions, thinking, effort, max_turns, fallback_model, cost_budget_usd,
 							kickoff_prompt, state, kind, session_type, ticket_ref, continued_from_id, parent_session_id,
 							reflection_enabled, code_intel, slack_enabled, tools, plugin_dirs, docker_enabled, docker_image, child_config,
-							review_config, review_of)
+							review_config, review_of, dod)
 						VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb,
-							?::jsonb, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?::jsonb, ?::jsonb, ?)
+							?::jsonb, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?::jsonb, ?::jsonb, ?, ?::jsonb)
 						""")
 				.params(s.id(), s.name(), s.provider(), json(s.providerConfig()), s.repoPath(), s.rawServicePath(),
 						s.ecosystemPath(), json(s.contextDirs()), s.branch(), s.baseBranch(), s.worktreePath(),
@@ -50,7 +50,7 @@ public class SessionRepository {
 						s.instructions(), s.thinking(), s.effort(), s.maxTurns(), s.fallbackModel(), s.costBudgetUsd(),
 						s.kickoffPrompt(), s.state().name(), s.kind(), s.sessionType(), s.ticketRef(), s.continuedFromId(),
 						s.parentSessionId(), s.reflectionEnabled(), s.codeIntel(), s.slackEnabled(), json(s.tools()), json(s.pluginDirs()),
-						s.dockerEnabled(), s.dockerImage(), json(s.childConfig()), json(s.reviewConfig()), s.reviewOf())
+						s.dockerEnabled(), s.dockerImage(), json(s.childConfig()), json(s.reviewConfig()), s.reviewOf(), json(s.dod()))
 				.update();
 	}
 
@@ -402,6 +402,7 @@ public class SessionRepository {
 				readNode(rs.getString("child_config")),
 				readNode(rs.getString("review_config")),
 				rs.getObject("review_of", UUID.class),
-				rs.getString("review_state"));
+				rs.getString("review_state"),
+				readNode(rs.getString("dod")));
 	}
 }

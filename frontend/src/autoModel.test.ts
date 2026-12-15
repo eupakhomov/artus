@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canRetriage, canSkip, configProblem, draftFromFilter, filterFromDraft, splitList, statusLine, triageChip } from './autoModel';
+import { actionsEnabled, canPostQuestions, canStart, canStartAnyway, questionsPosted, canRetriage, canSkip, configProblem, draftFromFilter, filterFromDraft, splitList, statusLine, triageChip } from './autoModel';
 import type { AutoStatus, TriageVerdict } from './protocol';
 
 const verdict = (c: number): TriageVerdict => ({ verdict: 'ready', summary: 's', confidence: c, dod: [], questions: [], services: [], droppedServices: [] });
@@ -49,5 +49,28 @@ describe('settings draft', () => {
     expect(configProblem({ mode: 'shadow', filters: [{ team: null, project: null, labels: ['a'], states: [] }] })).toContain('team or a project');
     expect(configProblem({ mode: 'shadow', filters: [{ team: 'PAY', project: null, labels: [], states: [] }] })).toContain('label');
     expect(configProblem({ mode: 'shadow', filters: [{ team: 'PAY', project: null, labels: ['a'], states: [] }] })).toBeNull();
+  });
+});
+
+describe('gate P actions', () => {
+  const verdict = (questions: string[]) => ({ verdict: 'needs_info', summary: '', confidence: 0.5, dod: [], questions, services: [], droppedServices: [] }) as never;
+  it('offers actions only in approve and auto mode', () => {
+    expect(actionsEnabled('shadow')).toBe(false);
+    expect(actionsEnabled('approve')).toBe(true);
+    expect(actionsEnabled('auto')).toBe(true);
+  });
+  it('maps each verdict to its actions', () => {
+    expect(canStart({ state: 'ready' })).toBe(true);
+    expect(canStart({ state: 'needs_info' })).toBe(false);
+    expect(canStartAnyway({ state: 'needs_info' })).toBe(true);
+    expect(canStartAnyway({ state: 'rejected' })).toBe(true);
+    expect(canStartAnyway({ state: 'ready' })).toBe(false);
+    expect(canPostQuestions({ state: 'needs_info', verdict: verdict(['why?']) })).toBe(true);
+    expect(canPostQuestions({ state: 'needs_info', verdict: verdict([]) })).toBe(false);
+    expect(canPostQuestions({ state: 'ready', verdict: verdict(['why?']) })).toBe(false);
+  });
+  it('knows when questions were already posted', () => {
+    expect(questionsPosted({ commentId: 'c1' })).toBe(true);
+    expect(questionsPosted({ commentId: null })).toBe(false);
   });
 });

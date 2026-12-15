@@ -26,8 +26,8 @@ public class AutoSettingsService {
 
 	private static final Logger log = LoggerFactory.getLogger(AutoSettingsService.class);
 	static final String KEY = "auto.config";
-	/** The modes that do something so far: gate S (shadow) triages and shows verdicts. Gates P and A add approve and auto. */
-	static final java.util.Set<String> IMPLEMENTED_MODES = java.util.Set.of(AutoConfig.OFF, AutoConfig.SHADOW);
+	/** The modes that exist so far: shadow triages and shows verdicts, approve adds the board's Start / Post questions. Gate A adds auto. */
+	static final java.util.Set<String> IMPLEMENTED_MODES = java.util.Set.of(AutoConfig.OFF, AutoConfig.SHADOW, AutoConfig.APPROVE);
 
 	/** What the Settings dialog renders: the stored config plus why auto mode cannot run right now (empty = it can). */
 	public record View(AutoConfig config, List<String> problems, List<String> toolNames) {
@@ -90,8 +90,8 @@ public class AutoSettingsService {
 					next.linear(), next.limits());
 		}
 		if (!IMPLEMENTED_MODES.contains(next.mode())) {
-			// gate S only triages: saving approve/auto would look like it works while nothing ever starts or posts
-			throw new IllegalArgumentException("mode '" + next.mode() + "' arrives with the next gates of phase 29 — only off and shadow exist so far");
+			// the mode must do what it says: auto starts and posts without a click, which is gate A
+			throw new IllegalArgumentException("mode '" + next.mode() + "' arrives with gate A of phase 29 — off, shadow and approve exist so far");
 		}
 		if (next.enabled()) {
 			List<String> problems = problems(next);

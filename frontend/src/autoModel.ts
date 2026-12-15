@@ -36,6 +36,14 @@ export const canRetriage = (t: Pick<TicketTriage, 'state'>): boolean =>
   ['ready', 'needs_info', 'rejected', 'failed', 'skipped'].includes(t.state);
 export const canSkip = (t: Pick<TicketTriage, 'state'>): boolean => t.state !== 'triaging' && t.state !== 'skipped';
 
+/** Gate P: which board actions a verdict offers. They only exist while the mode is approve or auto — shadow writes nothing. */
+export const actionsEnabled = (mode: string): boolean => mode === 'approve' || mode === 'auto';
+export const canStart = (t: Pick<TicketTriage, 'state'>): boolean => t.state === 'ready';
+export const canStartAnyway = (t: Pick<TicketTriage, 'state'>): boolean => t.state === 'needs_info' || t.state === 'rejected';
+export const canPostQuestions = (t: Pick<TicketTriage, 'state' | 'verdict'>): boolean =>
+  t.state === 'needs_info' && (t.verdict?.questions.length ?? 0) > 0;
+export const questionsPosted = (t: Pick<TicketTriage, 'commentId'>): boolean => !!t.commentId;
+
 /** The one line under the board's Auto header: what it is doing or why it is not. */
 export function statusLine(s: AutoStatus): string {
   if (s.mode === 'off') return 'off';

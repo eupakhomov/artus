@@ -82,7 +82,16 @@ public record AutoConfig(
 	}
 
 	/** Capacity and spend: see proposal 18. */
-	public record Limits(int maxInFlight, double dailyBudgetUsd, int reserveSlots, int queueLimit) {
+	public record Limits(int maxInFlight, double dailyBudgetUsd, int reserveSlots, int queueLimit, Integer maxRouters) {
+
+		public Limits(int maxInFlight, double dailyBudgetUsd, int reserveSlots, int queueLimit) {
+			this(maxInFlight, dailyBudgetUsd, reserveSlots, queueLimit, null);
+		}
+
+		/** Routers at once; configs saved before this existed (null) used {@code maxInFlight} for it. */
+		public int routers() {
+			return maxRouters == null ? maxInFlight : maxRouters;
+		}
 	}
 
 	public static AutoConfig defaults() {
@@ -90,7 +99,7 @@ public record AutoConfig(
 				new Router("standard", "high", List.of()),
 				new Session(null, List.of(), null, null, 15.0, "bypassPermissions"),
 				new Linear("needs-info", true, "started", null),
-				new Limits(2, 60.0, 1, 3));
+				new Limits(2, 60.0, 1, 3, 2));
 	}
 
 	public boolean enabled() {
@@ -145,9 +154,10 @@ public record AutoConfig(
 		}
 		Linear linear2 = new Linear(label == null ? d.linear().needsInfoLabel() : label, l.assignOnStart(), started, opened);
 		Limits li = limits == null ? d.limits() : limits;
-		if (li.maxInFlight() < 1 || li.reserveSlots() < 0 || li.queueLimit() < 0 || li.dailyBudgetUsd() <= 0) {
-			throw new IllegalArgumentException("limits: maxInFlight >= 1, reserveSlots >= 0, queueLimit >= 0, dailyBudgetUsd > 0");
+		if (li.maxInFlight() < 1 || li.reserveSlots() < 0 || li.queueLimit() < 0 || li.dailyBudgetUsd() <= 0 || li.routers() < 1) {
+			throw new IllegalArgumentException("limits: maxInFlight >= 1, maxRouters >= 1, reserveSlots >= 0, queueLimit >= 0, dailyBudgetUsd > 0");
 		}
+		li = new Limits(li.maxInFlight(), li.dailyBudgetUsd(), li.reserveSlots(), li.queueLimit(), li.routers());
 		return new AutoConfig(m, List.copyOf(fs), pollMinutes, effectiveRubric(rubric), confidence, router2,
 				session2, linear2, li);
 	}

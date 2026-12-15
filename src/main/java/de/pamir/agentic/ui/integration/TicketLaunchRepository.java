@@ -24,9 +24,24 @@ public class TicketLaunchRepository {
 	public static final String STARTED = "started";
 	public static final String FAILED = "failed";
 
+	public static final String ORIGIN_BOARD = "board";
+	public static final String ORIGIN_AUTO = "auto";
+
+	/** {@code origin}: who queued it (the board, or auto mode — phase 29); {@code dod}: the router's definition of done, [{item, check}], or null. */
 	public record Launch(UUID id, String ticketRef, String title, String team, List<String> servicePaths, String baseBranch, String branch,
 						 String prompt, String model, JsonNode overrides, UUID templateId, String state, String note, UUID sessionId,
-						 String error, Instant createdAt, Instant updatedAt) {
+						 String error, Instant createdAt, Instant updatedAt, String origin, JsonNode dod) {
+
+		public Launch(UUID id, String ticketRef, String title, String team, List<String> servicePaths, String baseBranch, String branch,
+					  String prompt, String model, JsonNode overrides, UUID templateId, String state, String note, UUID sessionId,
+					  String error, Instant createdAt, Instant updatedAt) {
+			this(id, ticketRef, title, team, servicePaths, baseBranch, branch, prompt, model, overrides, templateId, state, note, sessionId,
+					error, createdAt, updatedAt, ORIGIN_BOARD, null);
+		}
+
+		public boolean auto() {
+			return ORIGIN_AUTO.equals(origin);
+		}
 	}
 
 	private final JdbcClient jdbc;
@@ -40,14 +55,33 @@ public class TicketLaunchRepository {
 
 	public Launch insert(String ticketRef, String title, String team, List<String> servicePaths, String baseBranch, String branch, String prompt,
 						 String model, JsonNode overrides, UUID templateId) {
+		return insert(ticketRef, title, team, servicePaths, baseBranch, branch, prompt, model, overrides, templateId, ORIGIN_BOARD, null);
+	}
+
+	public Launch insert(String ticketRef, String title, String team, List<String> servicePaths, String baseBranch, String branch, String prompt,
+						 String model, JsonNode overrides, UUID templateId, String origin, JsonNode dod) {
 		UUID id = UUID.randomUUID();
 		jdbc.sql("""
-						INSERT INTO ticket_launch (id, ticket_ref, title, team, service_paths, base_branch, branch, prompt, model, overrides, template_id, state)
-						VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, 'queued')
+						INSERT INTO ticket_launch (id, ticket_ref, title, team, service_paths, base_branch, branch, prompt, model, overrides, template_id, state,
+							origin, dod)
+						VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, 'queued', ?, ?::jsonb)
 						""")
 				.params(id, ticketRef, title, team, mapper.writeValueAsString(servicePaths), baseBranch, branch, prompt, model,
-						mapper.writeValueAsString(overrides == null ? mapper.createObjectNode() : overrides), templateId).update();
+						mapper.writeValueAsString(overrides == null ? mapper.createObjectNode() : overrides), templateId, origin,
+						dod == null || dod.isNull() ? null : mapper.writeValueAsString(dod)).update();
 		return get(id);
+	}
+
+	/** Auto-origin launches still waiting to start (the "working ahead" queue of proposal 18). */
+	public int countQueuedAuto() {
+		return jdbc.sql("SELECT count(*) FROM ticket_launch WHERE origin = 'auto' AND state IN ('queued', 'importing', 'starting')")
+				.query(Integer.class).single();
+	}
+
+	/** Sessions started by auto-origin launches (to count the ones that have not opened a PR yet). */
+	public List<UUID> autoSessionIds() {
+		return jdbc.sql("SELECT session_id FROM ticket_launch WHERE origin = 'auto' AND state = 'started' AND session_id IS NOT NULL")
+				.query(UUID.class).list();
 	}
 
 	public Launch get(UUID id) {
@@ -97,6 +131,7 @@ public class TicketLaunchRepository {
 				rs.getString("base_branch"), rs.getString("branch"), rs.getString("prompt"), rs.getString("model"),
 				mapper.readTree(rs.getString("overrides")), rs.getObject("template_id", UUID.class), rs.getString("state"), rs.getString("note"),
 				rs.getObject("session_id", UUID.class), rs.getString("error"), rs.getTimestamp("created_at").toInstant(),
-				rs.getTimestamp("updated_at").toInstant());
+				rs.getTimestamp("updated_at").toInstant(), rs.getString("origin"),
+				rs.getString("dod") == null ? null : mapper.readTree(rs.getString("dod")));
 	}
 }

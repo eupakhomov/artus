@@ -70,10 +70,26 @@ class AutoSettingsServiceTest {
 	}
 
 	@Test
-	void approveAndAutoAreRefusedUntilTheirGatesExist() {
-		assertThatThrownBy(() -> service.patch(patch(SHADOW.replace("shadow", "auto")))).hasMessageContaining("only off and shadow");
-		assertThatThrownBy(() -> service.patch(patch(SHADOW.replace("shadow", "approve")))).hasMessageContaining("only off and shadow");
+	void autoIsRefusedUntilItsGateExistsButApproveIsSaved() {
+		assertThatThrownBy(() -> service.patch(patch(SHADOW.replace("shadow", "auto")))).hasMessageContaining("gate A");
 		verify(repo, never()).set(anyString(), anyString());
+
+		assertThat(service.patch(patch(SHADOW.replace("shadow", "approve"))).config().mode()).isEqualTo("approve");
+		verify(repo).set(eq("auto.config"), anyString());
+	}
+
+	@Test
+	void aConfigStoredBeforeMaxRoutersExistedStillLoadsAndRoutersFollowMaxInFlight() {
+		when(repo.get("auto.config")).thenReturn(Optional.of("{\"mode\":\"shadow\",\"filters\":[{\"team\":\"PAY\",\"labels\":[\"a\"],\"states\":[\"backlog\"]}],"
+				+ "\"pollMinutes\":10,\"rubric\":\"\",\"confidence\":0.75,\"router\":{\"model\":\"standard\",\"effort\":\"high\",\"tools\":[]},"
+				+ "\"session\":{\"permissionMode\":\"bypassPermissions\",\"tools\":[]},\"linear\":{\"needsInfoLabel\":\"needs-info\",\"assignOnStart\":true,\"startedState\":\"started\"},"
+				+ "\"limits\":{\"maxInFlight\":3,\"dailyBudgetUsd\":60.0,\"reserveSlots\":1,\"queueLimit\":3}}"));
+
+		AutoConfig c = service.current();
+
+		assertThat(c.mode()).isEqualTo("shadow");
+		assertThat(c.limits().routers()).isEqualTo(3);
+		assertThat(c.limits().maxRouters()).isEqualTo(3);
 	}
 
 	@Test

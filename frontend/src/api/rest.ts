@@ -141,6 +141,8 @@ export const api = {
   autoPreview: () => request<AutoMatchedTicket[]>('GET', '/api/auto/preview'),
   autoPoll: () => request<null>('POST', '/api/auto/poll'),
   retriageTicket: (ref: string) => request<null>('POST', `/api/auto/triage/${encodeURIComponent(ref)}/retriage`),
+  startTicket: (ref: string, anyway = false) => request<null>('POST', `/api/auto/triage/${encodeURIComponent(ref)}/start`, { anyway }),
+  postQuestions: (ref: string) => request<null>('POST', `/api/auto/triage/${encodeURIComponent(ref)}/post-questions`),
   skipTicket: (ref: string) => request<null>('POST', `/api/auto/triage/${encodeURIComponent(ref)}/skip`),
   dockerSettings: () => request<DockerSettings>('GET', '/api/docker/settings'),
   /** partial: only the fields present change */
