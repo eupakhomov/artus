@@ -1,4 +1,4 @@
-import type { Envelope, AssetKind, AuthStatus, AutoConfig, AutoMatchedTicket, AutoSettingsView, AutoStatus, TicketTriage, ChangeList, ChangedFileView, DiagramStatus, DiagramType, ChildCloseResult, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ReviewConfigBlock, ReviewFinding, ReviewLoopView, ReviewSettings, ScanResult, TicketBoard, TicketLaunch, TicketLaunchItem, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
+import type { BridgeView, Envelope, AssetKind, AuthStatus, AutoConfig, AutoMatchedTicket, AutoSettingsView, AutoStatus, TicketTriage, ChangeList, ChangedFileView, DiagramStatus, DiagramType, ChildCloseResult, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ReviewConfigBlock, ReviewFinding, ReviewLoopView, ReviewSettings, ScanResult, TicketBoard, TicketLaunch, TicketLaunchItem, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
 
 let authToken: string | null = localStorage.getItem('artus.token');
 
@@ -151,6 +151,9 @@ export const api = {
     request<DockerStatus>('GET', `/api/docker/status${image ? `?image=${encodeURIComponent(image)}` : ''}`),
   toolCatalog: () => request<ToolCatalogRow[]>('GET', '/api/tools/catalog'),
   saveToolCatalog: (entries: ToolEntry[]) => request<ToolCatalogRow[]>('PUT', '/api/tools/catalog', entries),
+  toolBridges: () => request<BridgeView[]>('GET', '/api/tools/bridges'),
+  restartBridge: (name: string) => request<null>('POST', `/api/tools/bridges/${encodeURIComponent(name)}/restart`),
+  stopBridge: (name: string) => request<null>('POST', `/api/tools/bridges/${encodeURIComponent(name)}/stop`),
   testTool: (name: string) => request<Record<string, ToolProbeResult>>('POST', '/api/tools/test', { name }),
   importableTools: () => request<ToolCandidate[]>('GET', '/api/tools/import'),
   sessionChanges: (sessionId: string) => request<ChangeList>('GET', `/api/sessions/${sessionId}/changes`),

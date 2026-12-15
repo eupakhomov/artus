@@ -4,6 +4,7 @@ import de.pamir.agentic.ui.tools.McpProbe;
 import de.pamir.agentic.ui.tools.ToolCatalogService;
 import de.pamir.agentic.ui.tools.ToolEntry;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -45,6 +46,22 @@ public class ToolCatalogController {
 	@PostMapping("/test")
 	public Map<String, McpProbe.Result> test(@RequestBody TestRequest request) {
 		return service.test(request.name());
+	}
+
+	/** What each bridge entry is doing (state, address, sign-in link, last output) and whether its program exists on this host. */
+	@GetMapping("/bridges")
+	public List<ToolCatalogService.BridgeView> bridges() {
+		return service.bridges();
+	}
+
+	@PostMapping("/bridges/{name}/restart")
+	public void restartBridge(@PathVariable String name) {
+		service.restartBridge(name);
+	}
+
+	@PostMapping("/bridges/{name}/stop")
+	public void stopBridge(@PathVariable String name) {
+		service.stopBridge(name);
 	}
 
 	@GetMapping("/import")

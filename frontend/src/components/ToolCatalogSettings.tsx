@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api/rest';
 import { Close } from '../icons';
-import type { ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult } from '../protocol';
+import type { BridgeView, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult } from '../protocol';
 
 const BLANK_SERVER = '{\n  "command": "npx",\n  "args": ["-y", "some-mcp-server"],\n  "env": { "API_KEY": "${MY_API_KEY}" }\n}';
 
-type Draft = { original: string | null; entry: ToolEntry; serverText: string; enabledText: string };
+type Draft = { original: string | null; entry: ToolEntry; serverText: string; enabledText: string; bridgeText: string };
 
 function summary(e: ToolEntry): string {
   if (e.kind === 'plugin') return `${e.source} plugin · ${e.path}`;
@@ -32,6 +32,23 @@ export default function ToolCatalogSettings() {
   const [candidates, setCandidates] = useState<ToolCandidate[] | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [scanning, setScanning] = useState(false);
+  const [bridges, setBridges] = useState<Record<string, BridgeView>>({});
+  const [bridgeBusy, setBridgeBusy] = useState<string | null>(null);
+
+  const loadBridges = () => {
+    api.toolBridges().then((list) => setBridges(Object.fromEntries(list.map((b) => [b.name, b])))).catch(() => undefined);
+  };
+  useEffect(() => {
+    loadBridges();
+    const timer = setInterval(loadBridges, 5000); // a bridge changes state by itself (starts, dies, needs a sign-in)
+    return () => clearInterval(timer);
+  }, []);
+  const bridgeAction = async (name: string, fn: () => Promise<unknown>) => {
+    setBridgeBusy(name);
+    try { await fn(); } catch (e) { setError(e instanceof ApiError ? e.message : String(e)); }
+    setBridgeBusy(null);
+    loadBridges();
+  };
 
   useEffect(() => {
     api.toolCatalog().then(setRows).catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
@@ -59,6 +76,7 @@ export default function ToolCatalogSettings() {
       original: entry?.name ?? null, entry: e,
       serverText: e.server ? JSON.stringify(e.server, null, 2) : BLANK_SERVER,
       enabledText: e.enabledTools.join(', '),
+      bridgeText: e.bridge ? JSON.stringify(e.bridge, null, 2) : '',
     });
     setError('');
   };
@@ -74,8 +92,17 @@ export default function ToolCatalogSettings() {
         return;
       }
     }
+    let bridge: ToolEntry['bridge'] = null;
+    if (draft.entry.kind === 'mcp' && draft.bridgeText.trim()) {
+      try {
+        bridge = JSON.parse(draft.bridgeText) as ToolEntry['bridge'];
+      } catch (e) {
+        setError(`bridge block is not valid JSON: ${String(e)}`);
+        return;
+      }
+    }
     const next: ToolEntry = {
-      ...draft.entry, name: draft.entry.name.trim(), server,
+      ...draft.entry, name: draft.entry.name.trim(), server, bridge,
       enabledTools: draft.enabledText.split(',').map((t) => t.trim()).filter(Boolean),
     };
     const list = draft.original === null ? [...entries, next] : entries.map((e) => (e.name === draft.original ? next : e));
@@ -136,6 +163,9 @@ export default function ToolCatalogSettings() {
                     {missingEnv.length > 0 && (
                       <div style={{ color: 'var(--amber)' }}>needs {missingEnv.map((v) => '${' + v + '}').join(' ')} on this host</div>
                     )}
+                    {bridges[entry.name] && <BridgeLine view={bridges[entry.name]!} busy={bridgeBusy === entry.name}
+                      onRestart={() => void bridgeAction(entry.name, () => api.restartBridge(entry.name))}
+                      onStop={() => void bridgeAction(entry.name, () => api.stopBridge(entry.name))} />}
                     {res && Object.entries(res).map(([server, r]) => (
                       <div key={server} style={{ color: r.ok ? 'var(--green)' : 'var(--red)' }}>
                         {server}: {r.ok ? `${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}` : r.error}
@@ -187,6 +217,13 @@ export default function ToolCatalogSettings() {
               <label>Only these tools</label>
               <input value={draft.enabledText} placeholder="comma-separated allow-list; empty = every tool the server offers"
                      onChange={(e) => setDraft({ ...draft, enabledText: e.target.value })} />
+              <label>Bridge</label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+                <textarea style={{ fontFamily: 'monospace' }} rows={5} value={draft.bridgeText}
+                          placeholder={'optional — a host process Artus starts and supervises, e.g.\n{"command":"uvx","args":["mcp-proxy","--host","127.0.0.1","--port","{port}","--","…"],"autostart":true}'}
+                          onChange={(e) => setDraft({ ...draft, bridgeText: e.target.value })} />
+                <div style={small}>serves this entry's http url on loopback only; it runs as you and holds your credentials (gcloud, a sign-in) — add it only if you would run that command yourself. {'{port}'} in the url and args is the port Artus picks.</div>
+              </div>
               <label>Pre-approve</label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 'normal' }}>
                 <input type="checkbox" checked={draft.entry.preApprove}
@@ -242,5 +279,25 @@ export default function ToolCatalogSettings() {
       )}
       {error && <div className="error-text" style={{ marginTop: 6 }}>{error}</div>}
     </>
+  );
+}
+
+const BRIDGE_TONE: Record<string, string> = { RUNNING: 'var(--green)', STARTING: 'var(--amber)', NEEDS_SIGN_IN: 'var(--amber)', FAILED: 'var(--red)', STOPPED: 'var(--muted)' };
+
+/** One line under a bridge entry: what its host process is doing, the sign-in link when it needs one, Restart/Stop. */
+function BridgeLine({ view, busy, onRestart, onStop }: { view: BridgeView; busy: boolean; onRestart: () => void; onStop: () => void }) {
+  const st = view.status;
+  const state = st?.state ?? 'STOPPED';
+  const label = state === 'NEEDS_SIGN_IN' ? 'needs sign-in' : state.toLowerCase();
+  return (
+    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      <span className="chip" style={{ color: BRIDGE_TONE[state] }} title="a host process Artus starts and supervises for this entry">bridge {label}</span>
+      {view.missingProgram && <span style={{ color: 'var(--amber)' }}>`{view.missingProgram}` not found on this host</span>}
+      {st?.port != null && state === 'RUNNING' && <span>port {st.port}</span>}
+      {st?.signInUrl && state === 'NEEDS_SIGN_IN' && <a href={st.signInUrl} target="_blank" rel="noreferrer">sign in</a>}
+      {st?.error && state !== 'RUNNING' && <span style={{ color: 'var(--red)', wordBreak: 'break-word' }}>{st.error}</span>}
+      <button className={busy ? 'pulse' : ''} disabled={busy} onClick={onRestart}>Restart</button>
+      {state !== 'STOPPED' && <button disabled={busy} onClick={onStop}>Stop</button>}
+    </div>
   );
 }

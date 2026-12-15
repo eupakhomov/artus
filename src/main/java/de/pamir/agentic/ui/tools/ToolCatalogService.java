@@ -49,6 +49,8 @@ public class ToolCatalogService {
 		this.home = home;
 	}
 
+	private org.springframework.beans.factory.ObjectProvider<BridgeSupervisor> bridgeSupervisor;
+
 	public Function<String, String> env() {
 		return env;
 	}
@@ -112,8 +114,77 @@ public class ToolCatalogService {
 	}
 
 	public ToolCatalog.Resolution resolve(List<String> selected, boolean pluginDirsSupported, boolean allowedToolsSupported) {
-		return ToolCatalog.resolve(selected, entries(), pluginDirsSupported, allowedToolsSupported, env, mapper,
+		List<ToolEntry> all = entries();
+		ToolCatalog.Resolution r = ToolCatalog.resolve(selected, all, pluginDirsSupported, allowedToolsSupported, env, mapper,
 				stored -> PluginPaths.current(stored, home));
+		// a bridge entry's url holds {port}: make sure its process serves, then write the real address
+		for (ToolEntry e : all) {
+			if (e.bridge() != null && selected.contains(e.name()) && r.servers().path(e.name()).isObject()) {
+				try {
+					((ObjectNode) r.servers().get(e.name())).put("url", supervisor().ensure(e));
+				} catch (IllegalStateException ex) {
+					throw new IllegalArgumentException(ex.getMessage()); // a session cannot start without its tool: a 400, never a silent drop
+				}
+			}
+		}
+		return r;
+	}
+
+	/** Why the bridge behind {@code name} cannot serve right now (program missing, failed, needs sign-in), else null; null for a non-bridge tool. */
+	public String bridgeProblem(String name) {
+		BridgeSupervisor sup = bridgeSupervisor == null ? null : bridgeSupervisor.getIfAvailable();
+		if (sup == null) {
+			return null;
+		}
+		ToolEntry e = entries().stream().filter(x -> x.name().equals(name) && x.bridge() != null).findFirst().orElse(null);
+		if (e == null) {
+			return null;
+		}
+		String missing = sup.missingProgram(e);
+		if (missing != null) {
+			return "tool '" + name + "' needs '" + missing + "' on this host (its bridge cannot start)";
+		}
+		return sup.status(name).map(s -> switch (s.state()) {
+			case FAILED -> "tool '" + name + "': its bridge failed (" + s.error() + ") — restart it in Settings → Tools";
+			case NEEDS_SIGN_IN -> "tool '" + name + "' needs a sign-in: " + s.signInUrl();
+			default -> null;
+		}).orElse(null);
+	}
+
+	public record BridgeView(String name, BridgeSupervisor.Status status, String missingProgram, boolean autostart) {
+	}
+
+	public List<BridgeView> bridges() {
+		BridgeSupervisor sup = bridgeSupervisor == null ? null : bridgeSupervisor.getIfAvailable();
+		if (sup == null) {
+			return List.of();
+		}
+		return entries().stream().filter(e -> e.bridge() != null)
+				.map(e -> new BridgeView(e.name(), sup.status(e.name()).orElse(null), sup.missingProgram(e), e.bridge().autostart())).toList();
+	}
+
+	public void restartBridge(String name) {
+		bridges().stream().filter(b -> b.name().equals(name)).findFirst().orElseThrow(() -> new IllegalArgumentException("no bridge entry '" + name + "'"));
+		supervisor().restart(name);
+	}
+
+	public void stopBridge(String name) {
+		bridges().stream().filter(b -> b.name().equals(name)).findFirst().orElseThrow(() -> new IllegalArgumentException("no bridge entry '" + name + "'"));
+		supervisor().stop(name);
+	}
+
+	/** Bridges are started lazily by the first session that selects them; absent in unit tests that never select one. */
+	private BridgeSupervisor supervisor() {
+		BridgeSupervisor b = bridgeSupervisor == null ? null : bridgeSupervisor.getIfAvailable();
+		if (b == null) {
+			throw new IllegalStateException("tool bridges are not available in this context");
+		}
+		return b;
+	}
+
+	@Autowired(required = false)
+	void setBridgeSupervisor(org.springframework.beans.factory.ObjectProvider<BridgeSupervisor> provider) {
+		this.bridgeSupervisor = provider;
 	}
 
 	/** Starts one catalog server and lists its tools; a plugin tests each of its servers. */
@@ -147,7 +218,18 @@ public class ToolCatalogService {
 					+ String.join(", ", missing) + " is not set on the Artus host"));
 			return out;
 		}
-		out.put(e.name(), probe.probe(ToolCatalog.expand(e.server(), env, mapper)));
+		JsonNode server = e.server();
+		if (e.bridge() != null) {
+			try {
+				ObjectNode withUrl = ((ObjectNode) server).deepCopy();
+				withUrl.put("url", supervisor().ensure(e)); // starts the bridge when it is not running, like a session would
+				server = withUrl;
+			} catch (IllegalStateException ex) {
+				out.put(e.name(), new McpProbe.Result(false, List.of(), ex.getMessage()));
+				return out;
+			}
+		}
+		out.put(e.name(), probe.probe(ToolCatalog.expand(server, env, mapper)));
 		return out;
 	}
 

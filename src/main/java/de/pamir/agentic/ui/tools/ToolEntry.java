@@ -17,11 +17,18 @@ public record ToolEntry(String name, String kind, String description, JsonNode s
 						/** Phase 27: the server's command exists inside the Docker image (a {@code url} entry needs no flag). */
 						boolean docker,
 						/** Usage notes appended to the system prompt of every session/router that selects this tool (limits, how to narrow queries). */
-						String notes) {
+						String notes,
+						/** The host process Artus supervises behind this {@code http} entry; null = none (the server runs elsewhere). */
+						BridgeSpec bridge) {
 
 	public ToolEntry(String name, String kind, String description, JsonNode server, List<String> enabledTools, boolean preApprove,
 					 String source, String path, boolean docker) {
-		this(name, kind, description, server, enabledTools, preApprove, source, path, docker, "");
+		this(name, kind, description, server, enabledTools, preApprove, source, path, docker, "", null);
+	}
+
+	public ToolEntry(String name, String kind, String description, JsonNode server, List<String> enabledTools, boolean preApprove,
+					 String source, String path, boolean docker, String notes) {
+		this(name, kind, description, server, enabledTools, preApprove, source, path, docker, notes, null);
 	}
 
 	public static final String MCP = "mcp";

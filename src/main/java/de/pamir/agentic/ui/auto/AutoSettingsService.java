@@ -145,6 +145,12 @@ public class AutoSettingsService {
 		for (String name : tools.dockerIncompatible(concat(config.router().tools(), config.session().tools()))) {
 			out.add("tool '" + name + "' starts a local command that is not in the Docker image — expose it as an HTTP endpoint instead");
 		}
+		for (String name : concat(config.router().tools(), config.session().tools())) {
+			String bridge = tools.bridgeProblem(name);
+			if (bridge != null) {
+				out.add(bridge);
+			}
+		}
 		return out.stream().distinct().toList();
 	}
 

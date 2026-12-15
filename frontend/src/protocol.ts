@@ -822,6 +822,37 @@ export interface DiagramStatus {
 }
 
 /** One tool-catalog entry (phase 26): an MCP server, or a reference to an installed plugin directory. */
+export type BridgeState = 'STOPPED' | 'STARTING' | 'RUNNING' | 'NEEDS_SIGN_IN' | 'FAILED';
+
+export interface BridgeStatus {
+  name: string;
+  state: BridgeState;
+  pid: number | null;
+  port: number | null;
+  url: string | null;
+  signInUrl: string | null;
+  lastProbeAt: string | null;
+  error: string | null;
+  lastLines: string[];
+}
+
+export interface BridgeView {
+  name: string;
+  status: BridgeStatus | null;
+  /** the first word of the bridge command when it is not on this host's PATH */
+  missingProgram: string | null;
+  autostart: boolean;
+}
+
+export interface BridgeSpec {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  port?: number | null;
+  autostart: boolean;
+  signInPattern?: string;
+}
+
 export interface ToolEntry {
   name: string;
   kind: 'mcp' | 'plugin';
@@ -834,6 +865,8 @@ export interface ToolEntry {
   docker?: boolean;
   /** usage notes appended to the system prompt of every session/router that selects this tool */
   notes?: string;
+  /** host process Artus supervises behind this http entry (phase 29 managed bridges); `{port}` in args and url is the port Artus picked */
+  bridge?: BridgeSpec | null;
   source: 'claude' | 'codex' | null;
   path: string | null;
 }

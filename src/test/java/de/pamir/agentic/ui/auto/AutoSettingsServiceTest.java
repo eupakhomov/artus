@@ -70,6 +70,14 @@ class AutoSettingsServiceTest {
 	}
 
 	@Test
+	void aSelectedToolWhoseBridgeIsDownIsAProblemAndBlocksSaving() {
+		when(tools.bridgeProblem("bigquery")).thenReturn("tool 'bigquery': its bridge failed (exited) — restart it in Settings → Tools");
+
+		assertThatThrownBy(() -> service.patch(patch(SHADOW))).hasMessageContaining("its bridge failed");
+		verify(repo, never()).set(anyString(), anyString());
+	}
+
+	@Test
 	void autoIsRefusedUntilItsGateExistsButApproveIsSaved() {
 		assertThatThrownBy(() -> service.patch(patch(SHADOW.replace("shadow", "auto")))).hasMessageContaining("gate A");
 		verify(repo, never()).set(anyString(), anyString());
