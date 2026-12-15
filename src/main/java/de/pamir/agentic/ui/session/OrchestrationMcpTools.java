@@ -119,6 +119,9 @@ public class OrchestrationMcpTools {
 		if (parent.reviewOf() != null) {
 			throw new IllegalStateException("a review-loop reviewer only reads and reports with submit_review — it cannot spawn sessions");
 		}
+		if (parent.triage()) {
+			throw new IllegalStateException("a triage router only reads and reports with submit_triage — it cannot spawn sessions");
+		}
 		int maxChildren = limits == null ? OrchestrationSettingsService.DEFAULT_MAX_CHILDREN : limits.maxChildren();
 		if (sessions.countChildren(parent.id()) >= maxChildren) {
 			throw new IllegalStateException(

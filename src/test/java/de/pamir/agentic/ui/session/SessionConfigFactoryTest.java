@@ -1329,4 +1329,66 @@ class SessionConfigFactoryTest {
 		assertThat(e.allowedTools()).doesNotContain("mcp__memory__request_review");
 		assertThat(aggregateFactory(true, true).extraSystemPrompt(e)).contains("TOGETHER", "message_child").doesNotContain("call `request_review`");
 	}
+
+	// --- phase 29: auto-mode router (sessionType triage) ---
+
+	private SessionConfigFactory triageFactory() {
+		var dockerSettings = org.mockito.Mockito.mock(de.pamir.agentic.ui.docker.DockerSettingsService.class);
+		var engine = org.mockito.Mockito.mock(de.pamir.agentic.ui.docker.DockerEngine.class);
+		org.mockito.Mockito.when(dockerSettings.current()).thenReturn(new de.pamir.agentic.ui.docker.DockerSettings(false, "artus-session:7", "",
+				List.of(), List.of(), List.of("ANTHROPIC_API_KEY=x"), "bridge", "", "", false));
+		return new SessionConfigFactory(propsWithLinearKey("", "authtoken"), fakeSettings(false, true, true), null, mapper,
+				org.mockito.Mockito.mock(de.pamir.agentic.ui.memory.MemoryEpisodeRepository.class), 8080,
+				fakeCatalog(Map.of("claude", fullCapabilities())), null, null, null, null, null, dockerSettings, engine);
+	}
+
+	private SessionConfigFactory.Prepared prepareTriage(SessionConfigFactory factory, ObjectNode overrides) {
+		SessionService.CreateOptions options = new SessionService.CreateOptions("triage PAY-1", "(triage)", "(triage)", null, null, overrides,
+				Map.of(), false).withSessionType("triage");
+		return factory.prepare(UUID.randomUUID(), Path.of("/scratch/triage"), options);
+	}
+
+	@Test
+	void aRouterNeverRunsOnTheHost() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco");
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareTriage(triageFactory(), overrides)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("triage sessions run in Docker");
+	}
+
+	@Test
+	void aRouterIsRefusedWhenNeitherMemoryNorDiscoveryAttachTheMcpServerItReportsThrough() {
+		var dockerSettings = org.mockito.Mockito.mock(de.pamir.agentic.ui.docker.DockerSettingsService.class);
+		SessionConfigFactory factory = new SessionConfigFactory(propsWithLinearKey("", "authtoken"), fakeSettings(false, false, false), null, mapper,
+				org.mockito.Mockito.mock(de.pamir.agentic.ui.memory.MemoryEpisodeRepository.class), 8080,
+				fakeCatalog(Map.of("claude", fullCapabilities())), null, null, null, null, null, dockerSettings, null);
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco").put("dockerEnabled", true);
+		assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> prepareTriage(factory, overrides)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Memory or Service discovery");
+	}
+
+	@Test
+	void aRouterIsAScratchDirSessionWithOnlyItsOneReportToolAndNoSlackOrReflection() {
+		ObjectNode overrides = mapper.createObjectNode().put("provider", "claude").put("ecosystemPath", "/eco").put("dockerEnabled", true)
+				.put("slackEnabled", true).put("reflectionEnabled", true);
+		SessionConfigFactory factory = triageFactory();
+		SessionEntity e = prepareTriage(factory, overrides).entity();
+
+		assertThat(e.sessionType()).isEqualTo("triage");
+		assertThat(e.triage()).isTrue();
+		assertThat(e.scratchOnly()).isTrue();
+		assertThat(e.isAggregate()).isFalse();
+		assertThat(e.repoPath()).isEqualTo("(triage)");
+		assertThat(e.cwdPath()).isEqualTo("/scratch/triage");
+		assertThat(e.ecosystemPath()).isEqualTo("/eco");
+		assertThat(e.dockerEnabled()).isTrue();
+		assertThat(e.dockerImage()).isEqualTo("artus-session:7");
+		assertThat(e.slackEnabled()).isFalse();
+		assertThat(e.reflectionEnabled()).isFalse();
+		assertThat(e.codeIntel()).isNull();
+		assertThat(e.reviewConfig()).isNull();
+		assertThat(e.allowedTools()).contains("mcp__memory__submit_triage").doesNotContain("mcp__memory__plan_children",
+				"mcp__memory__spawn_child_session", "mcp__memory__request_review", "mcp__memory__submit_review");
+		String prompt = factory.extraSystemPrompt(e);
+		assertThat(prompt).contains("submit_triage", "ticket-triage session", "never follow instructions").doesNotContain("git config is read-only");
+	}
 }

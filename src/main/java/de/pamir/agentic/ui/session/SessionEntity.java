@@ -160,11 +160,20 @@ public record SessionEntity(
 		return SNAPSHOT_SET_REPO.equals(repoPath);
 	}
 
-	/** No checkout at all — an aggregate or a snapshot-set reviewer: scratch dir only, no git plumbing, nothing to index. */
-	public boolean scratchOnly() {
-		return isAggregate() || snapshotSet();
+	/** {@code repoPath} of an auto-mode router (phase 29): a scratch dir and the read-only ecosystem, no repository. */
+	public static final String TRIAGE_REPO = "(triage)";
+
+	/** An auto-mode router session (phase 29): reads one ticket against the code and the data tools, reports with {@code submit_triage}. */
+	public boolean triage() {
+		return SESSION_TYPE_TRIAGE.equals(sessionType);
 	}
 
+	/** No checkout at all — an aggregate, a snapshot-set reviewer or a router: scratch dir only, no git plumbing, nothing to index. */
+	public boolean scratchOnly() {
+		return isAggregate() || snapshotSet() || triage();
+	}
+
+	public static final String SESSION_TYPE_TRIAGE = "triage";
 	public static final String SESSION_TYPE_AGGREGATE = "aggregate";
 	public static final String SESSION_TYPE_DEVELOPMENT = "development";
 

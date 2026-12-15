@@ -35,6 +35,12 @@ public class LinearApiClient {
 			+ "filter: { state: { type: { nin: [\"completed\", \"canceled\"] } } }) "
 			+ "{ nodes { identifier title url priority priorityLabel updatedAt state { name type } team { key name } "
 			+ "project { name } labels { nodes { name } } } } } }";
+	/** Phase 29: the auto-mode poll — one filtered page of issues with what the content hash and the verdict need. */
+	private static final String FILTER_QUERY = "query($filter: IssueFilter, $after: String) { viewer { id } "
+			+ "issues(first: 25, after: $after, orderBy: updatedAt, filter: $filter) { pageInfo { hasNextPage endCursor } "
+			+ "nodes { id identifier title description url updatedAt state { name type } team { id key name } project { name } "
+			+ "assignee { id } labels { nodes { name } } comments(first: 50) { nodes { id body createdAt user { id name } } } } } }";
+	private static final int MAX_PAGES = 4;
 	private static final String ISSUE_QUERY = "query($id: String!) { issue(id: $id) { identifier title url description "
 			+ "state { name } labels { nodes { name } } "
 			+ "comments(first: 100) { nodes { body createdAt user { name } } } } }";
@@ -52,7 +58,7 @@ public class LinearApiClient {
 	public static class LinearApiException extends RuntimeException {
 		private final boolean auth;
 
-		LinearApiException(String message, boolean auth) {
+		public LinearApiException(String message, boolean auth) {
 			super(message);
 			this.auth = auth;
 		}
@@ -72,6 +78,20 @@ public class LinearApiClient {
 	}
 
 	public record Comment(String author, String createdAt, String body) {
+	}
+
+	/** A comment with the id of its author (so auto mode can leave its own comments out of the content hash) and its own id (to edit it). */
+	public record TriageComment(String id, String authorId, String author, String createdAt, String body) {
+	}
+
+	/** An issue as auto mode sees it. {@code linearId} is the UUID the mutations need; {@code assigneeId} null = unassigned. */
+	public record TriageTicket(String linearId, String identifier, String title, String description, String url, String updatedAt,
+							   String stateName, String stateType, String teamId, String teamKey, String project, String assigneeId,
+							   List<String> labels, List<TriageComment> comments) {
+	}
+
+	/** {@code viewerId}: the API key's owner. */
+	public record Listing(String viewerId, List<TriageTicket> tickets) {
 	}
 
 	public record Issue(String identifier, String title, String state, String description,
@@ -150,6 +170,68 @@ public class LinearApiClient {
 					blankToNull(n.path("updatedAt").asText(null))));
 		}
 		return out;
+	}
+
+	/**
+	 * Tickets matching one auto-mode selection: team (key or name) and/or project (name), carrying EVERY label, in one of the workflow
+	 * state types. Up to {@value #MAX_PAGES} pages of 25 (newest-updated first); comments are the first 50 of each.
+	 */
+	public Listing listByFilter(String team, String project, List<String> labels, List<String> stateTypes) {
+		var filter = mapper.createObjectNode();
+		var and = filter.putArray("and");
+		if (team != null) {
+			var or = and.addObject().putArray("or");
+			or.addObject().putObject("team").putObject("key").put("eqIgnoreCase", team);
+			or.addObject().putObject("team").putObject("name").put("eqIgnoreCase", team);
+		}
+		if (project != null) {
+			and.addObject().putObject("project").putObject("name").put("eqIgnoreCase", project);
+		}
+		for (String label : labels) {
+			and.addObject().putObject("labels").putObject("name").put("eqIgnoreCase", label);
+		}
+		var types = and.addObject().putObject("state").putObject("type").putArray("in");
+		stateTypes.forEach(types::add);
+
+		List<TriageTicket> out = new ArrayList<>();
+		String viewerId = null;
+		String after = null;
+		for (int page = 0; page < MAX_PAGES; page++) {
+			var variables = mapper.createObjectNode();
+			variables.set("filter", filter);
+			if (after != null) {
+				variables.put("after", after);
+			}
+			JsonNode data = query(FILTER_QUERY, variables);
+			viewerId = blankToNull(data.path("viewer").path("id").asText(null));
+			JsonNode issues = data.path("issues");
+			for (JsonNode n : issues.path("nodes")) {
+				String ref = n.path("identifier").asText("").strip();
+				String title = n.path("title").asText("").strip();
+				if (ref.isBlank() || title.isBlank()) {
+					continue;
+				}
+				List<String> issueLabels = new ArrayList<>();
+				n.path("labels").path("nodes").forEach(l -> issueLabels.add(l.path("name").asText()));
+				List<TriageComment> comments = new ArrayList<>();
+				n.path("comments").path("nodes").forEach(c -> comments.add(new TriageComment(c.path("id").asText(""),
+						c.path("user").path("id").asText(""), c.path("user").path("name").asText("unknown"), c.path("createdAt").asText(""),
+						c.path("body").asText(""))));
+				comments.sort(Comparator.comparing(TriageComment::createdAt));
+				out.add(new TriageTicket(n.path("id").asText(""), ref, title, n.path("description").asText(""), blankToNull(n.path("url").asText(null)),
+						blankToNull(n.path("updatedAt").asText(null)), n.path("state").path("name").asText(""), n.path("state").path("type").asText(""),
+						n.path("team").path("id").asText(""), n.path("team").path("key").asText(""), blankToNull(n.path("project").path("name").asText(null)),
+						blankToNull(n.path("assignee").path("id").asText(null)), issueLabels, comments));
+			}
+			if (!issues.path("pageInfo").path("hasNextPage").asBoolean(false)) {
+				break;
+			}
+			after = blankToNull(issues.path("pageInfo").path("endCursor").asText(null));
+			if (after == null) {
+				break;
+			}
+		}
+		return new Listing(viewerId, out);
 	}
 
 	private static String blankToNull(String s) {

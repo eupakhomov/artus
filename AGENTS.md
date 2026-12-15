@@ -760,6 +760,24 @@ effect on the next use with no backend restart.
   `POST /api/tickets/launches/{id}/retry`, `DELETE …`); a restart redoes an `importing` row and marks a `starting` one failed rather than guess (it may have created
   the session). A ticket whose launch is still in flight is not queued twice (the existing launch is returned). No writes to Linear; no standalone review
   sessions from the board.
+- **Auto mode** (phase 29, `docs/plan/phase-29-auto-mode.md`; **gate S — shadow — implemented**, gates P/A planned; Settings dialog → "Auto mode",
+  `auto.config` setting, `GET|PATCH /api/auto/settings`, runtime `GET /api/auto/{status,triage,preview}`, `POST /api/auto/poll`, `/triage/{ref}/{retriage,skip}`;
+  V30 `ticket_triage`; needs `ARTUS_LINEAR_API_KEY` (OAuth mode cannot run it) and a usable Docker setup) — `AutoModeService` ticks every 60 s and polls
+  Linear every `pollMinutes` (`LinearApiClient.listByFilter`: team/project + **every** label + workflow state types, paginated). Per ticket one
+  `ticket_triage` row; a ticket is (re)queued only when its **content hash** (title + description + other people's comments — never `updatedAt`, never the
+  API key owner's own comments) is new or changed (`TriageDecisions`); tickets assigned to someone else, with an open session or a launch in flight, or
+  `skipped` are left alone. A queued row gets a **router**: `sessionType: triage` (`TriageService`, session package for `Untrusted`) — scratch dir only
+  (`scratchOnly()`, repo `(triage)`), **always Docker** (creation is a 400 otherwise), hidden, never bypass, Claude only, read-only `allowedTools` + the
+  catalog data tools named in `router.tools` as `mcp__<name>`, every other prompt auto-denied (`autoDenyForLoopReviewer`, `ROUTER_DENIAL`), excluded from
+  history / `lastSessionConfig`, no Slack/reflection/code-intel, `spawn_child_session` refused. It reports through the backend-answered MCP tool
+  `submit_triage(verdict ready|needs_info|rejected, summary, confidence, dod[], services[], questions[], branchName?, kickoffPrompt?, recommendedModel?)`
+  (`TriageMcpTools`; validated in `TriageService.validate` — a ready ticket needs a DoD, needs_info 1–5 questions; unknown service hints are dropped, and
+  naming no service is fine: decision D10, an unknown-services ticket becomes an aggregate in gate P). A silent router is reminded once, then its row fails;
+  a router that reported is closed when its turn settles; `reconcile()` (every tick) fails/re-queues rows whose router is gone or crashed. Ticket text reaches
+  the router wrapped with `Untrusted.wrap`. Capacity: a router starts only while live sessions < `ARTUS_MAX_SESSIONS − reserveSlots`, at most
+  `limits.maxInFlight` at once (gate S meaning), and not once today's router cost (journal, running ones included) reaches `dailyBudgetUsd`. Only `off` and
+  `shadow` can be saved so far; **shadow writes nothing to Linear and starts no session other than routers**. The ticket board shows an "Auto" section
+  (status line, verdict chip with confidence, details: summary/DoD/questions, Re-triage, Skip) — its tickets need not be assigned to you.
 - **OAuth toggle** (Settings dialog → "Linear integration") — alternative to
   `ARTUS_LINEAR_API_KEY` for SSO-gated Linear accounts (e.g. Google identity): omits
   the Authorization header, relying on the ambient `claude` CLI's own cached OAuth

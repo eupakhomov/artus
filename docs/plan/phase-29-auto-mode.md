@@ -1,7 +1,7 @@
 # Phase 29 — Auto mode (ticket triage and unattended launches)
 
-Status: **planned (2026-12-15)**. Decisions D1–D15 agreed with the user on 2026-12-15 (D10–D15 resolved the first
-draft's open questions); no open questions left.
+Status: **gate S (shadow) implemented 2026-12-15 — live run pending** (see "As built — gate S"); gates P and A planned. Decisions D1–D15
+agreed with the user on 2026-12-15 (D10–D15 resolved the first draft's open questions); no open questions left.
 Feasibility checked against the code as of commit `5d59f15`. Three gates, each with its own DoD and manual script:
 **S** (shadow — triage only, nothing is written or started), **P** (approve — a human clicks Start / Post questions),
 **A** (auto — Artus acts on confident verdicts by itself). S is useful on its own: run it for a week and compare the
@@ -208,6 +208,20 @@ and the right session(s) start. Otherwise the ticket is marked as needing more i
 27. **Settings → Auto mode** (proposal 10) with a "Test filters" button listing what would be picked up now.
 28. **Slack** (approve mode, when Slack is on): one message per verdict with Start / Post questions / Skip; first-wins with
     the board.
+
+## As built — gate S (2026-12-15)
+
+Done and unit/DB tested (1151 backend tests, 242 frontend, both frontend builds, full Spring context boot); **not yet run live** (needs the Linear key, a
+built session image and a labelled test ticket — manual script steps 1–3). Where it differs from the proposals above:
+- **V30 holds `ticket_triage` only.** `session.dod` and `ticket_launch.origin/dod` come with gate P (nothing reads them before).
+- **`approve` and `auto` cannot be saved yet** (400 naming the gate) — saving them would look like it works while nothing starts or posts.
+- **`limits.maxInFlight` means "routers at once" in gate S**; its proposal-18 meaning (auto sessions without a PR) arrives with the launches.
+- **A `ready` verdict is requeued when the ticket changes** (proposal 12 listed only needs_info/rejected/failed): an edit before anyone acted makes it stale.
+- **Router approvals**: the router's catalog tools are pre-approved as `mcp__<server>` (not via the entry's `preApprove`), so the catalog needs no flag.
+- **Daily spend** is computed from the journal cost of router sessions created today (running ones included), not stored on the row.
+- **The board's Auto section is its own table**, not a column: auto tickets need not be assigned to you. Linear links are `linear.app/issue/<ref>`.
+- Settings PATCH deep-merges nested objects (`{"limits":{"maxInFlight":3}}` changes one key).
+- Not built in S (as planned): confidence threshold use, Linear writes, launches, DoD propagation, Slack cards, kill-switch chip, `queueLimit` (no auto launches yet).
 
 ## Steps
 

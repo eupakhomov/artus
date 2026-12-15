@@ -871,3 +871,87 @@ export function catalogModelFor(models: ModelInfo[], model: string | null | unde
     .filter((c) => c.id.endsWith('[1m]') === extended && m.includes(c.id.replace('[1m]', '').toLowerCase()))
     .sort((a, b) => b.id.length - a.id.length)[0];
 }
+
+// ---- phase 29: auto mode ----
+
+export type AutoMode = 'off' | 'shadow' | 'approve' | 'auto';
+
+export interface AutoFilter {
+  team: string | null;
+  project: string | null;
+  labels: string[];
+  /** Linear workflow state types: triage | backlog | unstarted | started */
+  states: string[];
+}
+
+export interface AutoConfig {
+  mode: AutoMode;
+  filters: AutoFilter[];
+  pollMinutes: number;
+  rubric: string;
+  confidence: number;
+  router: { model: string; effort: string; tools: string[] };
+  session: { templateId: string | null; tools: string[]; review: Record<string, unknown> | null; dockerImage: string | null; costBudgetUsd: number | null; permissionMode: string };
+  linear: { needsInfoLabel: string; assignOnStart: boolean; startedState: string; prOpenedState: string | null };
+  limits: { maxInFlight: number; dailyBudgetUsd: number; reserveSlots: number; queueLimit: number };
+}
+
+export interface AutoSettingsView {
+  config: AutoConfig;
+  /** why auto mode cannot run in this environment right now (empty = it can) */
+  problems: string[];
+  toolNames: string[];
+}
+
+export interface AutoStatus {
+  mode: AutoMode;
+  problems: string[];
+  lastPollAt: string | null;
+  lastPollError: string | null;
+  lastPollTickets: number;
+  spentToday: number;
+  dailyBudgetUsd: number;
+  budgetReached: boolean;
+  queued: number;
+  triaging: number;
+  /** a banner: why nothing new starts (cannot run / daily budget reached), else null */
+  paused: string | null;
+}
+
+export type TriageState = 'queued' | 'triaging' | 'ready' | 'needs_info' | 'rejected' | 'approved' | 'launched' | 'skipped' | 'failed';
+
+export interface TriageVerdict {
+  verdict: 'ready' | 'needs_info' | 'rejected';
+  summary: string;
+  confidence: number;
+  dod: { item: string; check: string }[];
+  questions: string[];
+  services: { name: string; path: string; why: string }[];
+  droppedServices: string[];
+  branchName?: string;
+  kickoffPrompt?: string;
+  recommendedModel?: string;
+}
+
+export interface TicketTriage {
+  ticketRef: string;
+  title: string | null;
+  state: TriageState;
+  verdict: TriageVerdict | null;
+  routerSessionId: string | null;
+  note: string | null;
+  costUsd: number;
+  /** every earlier verdict of this ticket: [{at, state, verdict}] */
+  runs: { at: string; state: string; verdict: TriageVerdict }[];
+  updatedAt: string;
+}
+
+export interface AutoMatchedTicket {
+  ref: string;
+  title: string;
+  state: string;
+  team: string | null;
+  project: string | null;
+  labels: string[];
+  assignedToOther: boolean;
+}

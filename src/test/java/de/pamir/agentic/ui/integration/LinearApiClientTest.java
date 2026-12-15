@@ -129,4 +129,49 @@ class LinearApiClientTest {
 		assertThat(list.get(1).labels()).isEmpty();
 		assertThat(bodies.get(bodies.size() - 1)).contains("first: 100"); // more than the old 20
 	}
+
+	@Test
+	void listByFilterBuildsTheFilterPagesAndMapsCommentsWithTheirAuthors() {
+		respond(200, "{\"data\":{\"viewer\":{\"id\":\"u-me\"},\"issues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":["
+				+ "{\"id\":\"i-1\",\"identifier\":\"PAY-1\",\"title\":\"Fix\",\"description\":\"d\",\"updatedAt\":\"2026-12-15T10:00:00Z\","
+				+ "\"state\":{\"name\":\"Todo\",\"type\":\"unstarted\"},\"team\":{\"id\":\"t-1\",\"key\":\"PAY\"},\"project\":{\"name\":\"Checkout\"},"
+				+ "\"assignee\":null,\"labels\":{\"nodes\":[{\"name\":\"artus\"}]},\"comments\":{\"nodes\":["
+				+ "{\"id\":\"c-2\",\"body\":\"later\",\"createdAt\":\"2026-12-15T09:00:00Z\",\"user\":{\"id\":\"u-bob\",\"name\":\"Bob\"}},"
+				+ "{\"id\":\"c-1\",\"body\":\"first\",\"createdAt\":\"2026-12-14T09:00:00Z\",\"user\":{\"id\":\"u-me\",\"name\":\"Me\"}}]}}]}}}");
+
+		var listing = client().listByFilter("PAY", "Checkout", List.of("artus", "backend"), List.of("unstarted", "backlog"));
+
+		assertThat(listing.viewerId()).isEqualTo("u-me");
+		var t = listing.tickets().get(0);
+		assertThat(t.identifier()).isEqualTo("PAY-1");
+		assertThat(t.linearId()).isEqualTo("i-1");
+		assertThat(t.teamId()).isEqualTo("t-1");
+		assertThat(t.assigneeId()).isNull();
+		assertThat(t.comments()).extracting(LinearApiClient.TriageComment::body).containsExactly("first", "later");
+		assertThat(t.comments().get(0).authorId()).isEqualTo("u-me");
+		// every label is its own condition (all must be present), the state types are one `in`
+		String body = bodies.get(0);
+		assertThat(body).contains("\"artus\"").contains("\"backend\"").contains("\"unstarted\"").contains("\"Checkout\"")
+				.contains("eqIgnoreCase").doesNotContain("\"after\"");
+	}
+
+	@Test
+	void listByFilterFollowsThePageCursor() {
+		var calls = new ArrayList<String>();
+		var pages = new java.util.ArrayDeque<>(List.of(
+				"{\"data\":{\"viewer\":{\"id\":\"u\"},\"issues\":{\"pageInfo\":{\"hasNextPage\":true,\"endCursor\":\"cur-1\"},\"nodes\":["
+						+ "{\"id\":\"1\",\"identifier\":\"A-1\",\"title\":\"a\",\"state\":{\"type\":\"unstarted\"}}]}}}",
+				"{\"data\":{\"viewer\":{\"id\":\"u\"},\"issues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":["
+						+ "{\"id\":\"2\",\"identifier\":\"A-2\",\"title\":\"b\",\"state\":{\"type\":\"unstarted\"}}]}}}"));
+		var client = new LinearApiClient((auth, body) -> {
+			calls.add(body);
+			return new LinearApiClient.Response(200, pages.poll());
+		}, "k", mapper);
+
+		var listing = client.listByFilter("A", null, List.of("x"), List.of("unstarted"));
+
+		assertThat(listing.tickets()).extracting(LinearApiClient.TriageTicket::identifier).containsExactly("A-1", "A-2");
+		assertThat(calls).hasSize(2);
+		assertThat(calls.get(1)).contains("cur-1");
+	}
 }

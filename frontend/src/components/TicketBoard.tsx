@@ -7,6 +7,7 @@ import { reviewChip } from '../reviewModel';
 import { EMPTY_FILTER, ageLabel, filterTickets, hasOpenWork, isOpenSession, launchLabel, sortTickets } from '../ticketBoardModel';
 import type { BoardFilter, BoardSort } from '../ticketBoardModel';
 import TicketLaunchDialog from './TicketLaunchDialog';
+import AutoSection from './AutoSection';
 
 const POLL_MS = 10_000;
 const SORT_KEY = 'artus.ticketSort';
@@ -116,6 +117,7 @@ export default function TicketBoard({ onOpenSession }: { onOpenSession: (id: str
         <button className="primary" disabled={chosen.length === 0} onClick={() => setLaunching(true)}>Start sessions…{chosen.length > 0 ? ` (${chosen.length})` : ''}</button>
       </div>
       {error && <div className="error-text">{error}</div>}
+      <AutoSection />
       {!board && !error && <div className="tb-empty">Loading your tickets…</div>}
       {board && board.tickets.length === 0 && <div className="tb-empty">No open tickets are assigned to you.</div>}
       {board && board.tickets.length > 0 && (

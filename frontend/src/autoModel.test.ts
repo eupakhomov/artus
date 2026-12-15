@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest';
+import { canRetriage, canSkip, configProblem, draftFromFilter, filterFromDraft, splitList, statusLine, triageChip } from './autoModel';
+import type { AutoStatus, TriageVerdict } from './protocol';
+
+const verdict = (c: number): TriageVerdict => ({ verdict: 'ready', summary: 's', confidence: c, dod: [], questions: [], services: [], droppedServices: [] });
+
+describe('triageChip', () => {
+  it('shows the confidence of a verdict', () => {
+    expect(triageChip({ state: 'ready', verdict: verdict(0.876), note: null })).toMatchObject({ label: 'ready 88%', tone: 'ok' });
+    expect(triageChip({ state: 'needs_info', verdict: verdict(0.5), note: null })).toMatchObject({ label: 'needs info 50%', tone: 'attention' });
+  });
+  it('explains a failure and a wait with the stored note', () => {
+    expect(triageChip({ state: 'failed', verdict: null, note: 'router crashed' })).toMatchObject({ tone: 'error', title: 'router crashed' });
+    expect(triageChip({ state: 'queued', verdict: null, note: 'waiting for a free session slot' }).title).toBe('waiting for a free session slot');
+  });
+});
+
+describe('actions', () => {
+  it('only a settled ticket can be triaged again, and a running router is never skipped', () => {
+    expect(canRetriage({ state: 'needs_info' })).toBe(true);
+    expect(canRetriage({ state: 'triaging' })).toBe(false);
+    expect(canRetriage({ state: 'queued' })).toBe(false);
+    expect(canSkip({ state: 'triaging' })).toBe(false);
+    expect(canSkip({ state: 'skipped' })).toBe(false);
+    expect(canSkip({ state: 'ready' })).toBe(true);
+  });
+});
+
+describe('statusLine', () => {
+  const base: AutoStatus = { mode: 'shadow', problems: [], lastPollAt: null, lastPollError: null, lastPollTickets: 0, spentToday: 1.5, dailyBudgetUsd: 60,
+    budgetReached: false, queued: 2, triaging: 1, paused: null };
+  it('says what it is doing, or why it is not', () => {
+    expect(statusLine(base)).toBe('shadow · 1 triaging, 2 queued · $1.50 of $60 today');
+    expect(statusLine({ ...base, paused: 'daily budget reached — no new triage until midnight' })).toContain('daily budget reached');
+    expect(statusLine({ ...base, lastPollError: 'HTTP 502' })).toContain('Linear: HTTP 502');
+    expect(statusLine({ ...base, mode: 'off' })).toBe('off');
+  });
+});
+
+describe('settings draft', () => {
+  it('round-trips a filter through comma-separated text', () => {
+    const f = { team: 'PAY', project: null, labels: ['artus', 'backend'], states: ['unstarted'] };
+    expect(filterFromDraft(draftFromFilter(f))).toEqual(f);
+    expect(splitList(' a, b ,, a\nc ')).toEqual(['a', 'b', 'c']);
+  });
+  it('hints at the obvious mistakes before the round trip', () => {
+    expect(configProblem({ mode: 'off', filters: [] })).toBeNull();
+    expect(configProblem({ mode: 'shadow', filters: [] })).toContain('at least one filter');
+    expect(configProblem({ mode: 'shadow', filters: [{ team: null, project: null, labels: ['a'], states: [] }] })).toContain('team or a project');
+    expect(configProblem({ mode: 'shadow', filters: [{ team: 'PAY', project: null, labels: [], states: [] }] })).toContain('label');
+    expect(configProblem({ mode: 'shadow', filters: [{ team: 'PAY', project: null, labels: ['a'], states: [] }] })).toBeNull();
+  });
+});

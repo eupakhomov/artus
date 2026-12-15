@@ -8,6 +8,7 @@ import ToolCatalogSettings from './ToolCatalogSettings';
 import DockerSettingsPanel from './DockerSettingsPanel';
 import OrchestrationSettingsPanel from './OrchestrationSettingsPanel';
 import ReviewSettingsPanel from './ReviewSettingsPanel';
+import AutoSettingsPanel from './AutoSettingsPanel';
 
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [theme, setThemeState] = useState<Theme>(getTheme());
@@ -636,6 +637,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
 
             <DockerSettingsPanel />
             <ReviewSettingsPanel />
+            <AutoSettingsPanel />
 
             <OrchestrationSettingsPanel />
 

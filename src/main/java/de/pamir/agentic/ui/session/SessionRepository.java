@@ -104,7 +104,7 @@ public class SessionRepository {
 
 	/** The most recently closed user-facing sessions, newest close first (sidebar History). */
 	public List<SessionEntity> findRecentlyClosed(int limit) {
-		return jdbc.sql("SELECT * FROM session WHERE state = 'CLOSED' AND kind <> 'system' AND review_of IS NULL "
+		return jdbc.sql("SELECT * FROM session WHERE state = 'CLOSED' AND kind <> 'system' AND review_of IS NULL AND session_type <> 'triage' "
 						+ "ORDER BY closed_at DESC NULLS LAST, updated_at DESC LIMIT ?")
 				.param(limit).query(rowMapper).list();
 	}
