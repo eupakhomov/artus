@@ -99,7 +99,7 @@ public record AutoConfig(
 				new Router("standard", "high", List.of()),
 				new Session(null, List.of(), null, null, 15.0, "bypassPermissions"),
 				new Linear("needs-info", true, "started", null),
-				new Limits(2, 60.0, 1, 3, 2));
+				new Limits(2, 60.0, 1, 3, 1));
 	}
 
 	public boolean enabled() {
