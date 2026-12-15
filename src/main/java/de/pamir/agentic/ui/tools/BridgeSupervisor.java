@@ -71,6 +71,8 @@ public class BridgeSupervisor implements SmartLifecycle {
 	private final Path dir;
 	private final Probe probe;
 	private final Duration startTimeout;
+	/** How long a failing probe must have lasted after an authorisation URL appeared before it counts as "needs sign-in" (mcp-remote prints the URL on every run, even with a valid cached token). */
+	private final Duration signInGrace;
 	private final Map<String, Bridge> bridges = new ConcurrentHashMap<>();
 	private volatile boolean running;
 
@@ -78,11 +80,12 @@ public class BridgeSupervisor implements SmartLifecycle {
 	public BridgeSupervisor(ToolCatalogService catalog, ObjectMapper mapper, AppProperties props) {
 		this(catalog::entries, catalog.env(), System.getenv(), mapper, Path.of(props.logDir(), "bridge"),
 				url -> new McpProbe(mapper, Duration.ofSeconds(10)).probe(mapper.createObjectNode().put("type", "http").put("url", url)),
-				Duration.ofSeconds(90));
+				Duration.ofSeconds(90), Duration.ofSeconds(20));
 	}
 
 	BridgeSupervisor(Supplier<List<ToolEntry>> catalog, Function<String, String> env, Map<String, String> baseEnv, ObjectMapper mapper, Path dir,
-					 Probe probe, Duration startTimeout) {
+					 Probe probe, Duration startTimeout, Duration signInGrace) {
+		this.signInGrace = signInGrace;
 		this.catalog = catalog;
 		this.env = env;
 		this.baseEnv = baseEnv;
@@ -103,6 +106,7 @@ public class BridgeSupervisor implements SmartLifecycle {
 		Instant nextStartAt = Instant.EPOCH;
 		Instant lastProbeAt;
 		String signInUrl;
+		Instant signInSeenAt;
 		String error;
 		final Deque<String> lines = new ArrayDeque<>();
 
@@ -163,7 +167,7 @@ public class BridgeSupervisor implements SmartLifecycle {
 					b.error = null;
 					return url;
 				}
-				if (b.signInUrl != null) {
+				if (signInPending(b)) {
 					b.state = State.NEEDS_SIGN_IN;
 					throw new IllegalStateException("tool '" + entry.name() + "' needs a sign-in: open " + b.signInUrl);
 				}
@@ -293,7 +297,7 @@ public class BridgeSupervisor implements SmartLifecycle {
 					if (r.ok()) {
 						b.state = State.RUNNING;
 						b.error = null;
-					} else if (b.signInUrl != null && b.state != State.RUNNING) {
+					} else if (signInPending(b) && b.state != State.RUNNING) {
 						b.state = State.NEEDS_SIGN_IN;
 					} else if (b.state == State.RUNNING) {
 						b.error = r.error(); // up but not answering: shown, not restarted — a slow remote is not a dead process
@@ -347,6 +351,11 @@ public class BridgeSupervisor implements SmartLifecycle {
 
 	// ------------------------------------------------------------------ process handling (callers hold the bridge's monitor)
 
+	/** An authorisation URL was printed and the handshake still fails after the grace period. */
+	private boolean signInPending(Bridge b) {
+		return b.signInUrl != null && b.signInSeenAt != null && !Instant.now().isBefore(b.signInSeenAt.plus(signInGrace));
+	}
+
 	private boolean alive(Bridge b) {
 		return b.process != null && b.process.isAlive();
 	}
@@ -354,6 +363,7 @@ public class BridgeSupervisor implements SmartLifecycle {
 	private void start(ToolEntry e, Bridge b) {
 		BridgeSpec spec = e.bridge();
 		b.signInUrl = null;
+		b.signInSeenAt = null;
 		b.error = null;
 		b.lines.clear();
 		try {
@@ -405,6 +415,7 @@ public class BridgeSupervisor implements SmartLifecycle {
 					Matcher m = signIn.matcher(line);
 					if (b.signInUrl == null && m.find()) {
 						b.signInUrl = m.group();
+						b.signInSeenAt = Instant.now();
 					}
 				}
 			}

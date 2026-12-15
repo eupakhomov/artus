@@ -376,6 +376,7 @@ auto-mode `problems()` via `ToolCatalogService.bridgeProblem`, session creation 
 (`bigquery-http`, `datadog-http`): they came up by themselves with no new Datadog sign-in (`mcp-remote`'s cached token), a killed bridge came back on the same
 port within a tick, and one Docker session called a BigQuery and a Datadog tool through the Artus proxy. Differences from the plan: the supervisor stops with phase
 `DEFAULT_PHASE - 100` (after the sidecars, before the web server); `ensure()` starts a lazy bridge and waits up to 90 s for the handshake; a bridge that is up
-but not answering is shown (error text) rather than restarted. Still open: the two questions above (mcp-remote's sign-in URL on later runs, stateful bridge under
-parallel routers) and a restart-the-backend check of `autostart`.
+but not answering is shown (error text) rather than restarted. Answers to the open questions: `mcp-remote` prints its authorisation URL on every run, so "needs sign-in" is only reported once a failing handshake has lasted 20 s after the URL appeared
+(`signInGrace`); `autostart` after a backend restart verified live (same ports, no orphans); a stateful bridge under parallel routers is not tested — the expectation is one router at a time
+(`limits.maxRouters`), so it is treated as a corner case.
 

@@ -39,7 +39,7 @@ class BridgeSupervisorTest {
 	}
 
 	private BridgeSupervisor supervisor(Path dir, List<ToolEntry> entries, Map<String, String> baseEnv, Function<String, String> env, BridgeSupervisor.Probe probe) {
-		supervisor = new BridgeSupervisor(() -> entries, env, baseEnv, mapper, dir, probe, Duration.ofSeconds(8));
+		supervisor = new BridgeSupervisor(() -> entries, env, baseEnv, mapper, dir, probe, Duration.ofSeconds(8), Duration.ZERO);
 		return supervisor;
 	}
 
@@ -97,6 +97,16 @@ class BridgeSupervisorTest {
 		signedIn.set(true);
 		again.tickOnce();
 		assertThat(again.status("dd").orElseThrow().state()).isEqualTo(BridgeSupervisor.State.RUNNING);
+	}
+
+	@Test
+	void aSignInUrlPrintedOnEveryRunIsNotASignInRequestUntilTheGracePeriodPasses(@TempDir Path dir) {
+		ToolEntry e = entry("dd", "echo 'https://app.example/oauth2/v1/authorize?x=1'; sleep 30", false);
+		supervisor = new BridgeSupervisor(() -> List.of(e), v -> null, Map.of("PATH", System.getenv("PATH")), mapper, dir, url -> down,
+				Duration.ofSeconds(2), Duration.ofSeconds(60));
+
+		assertThatThrownBy(() -> supervisor.ensure(e)).hasMessageContaining("did not answer").hasMessageNotContaining("needs a sign-in");
+		assertThat(supervisor.status("dd").orElseThrow().state()).isNotEqualTo(BridgeSupervisor.State.NEEDS_SIGN_IN);
 	}
 
 	@Test
