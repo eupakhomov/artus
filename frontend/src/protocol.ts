@@ -832,6 +832,8 @@ export interface ToolEntry {
   preApprove: boolean;
   /** phase 27: the server's command exists inside the Docker image (a `url` server needs no flag) */
   docker?: boolean;
+  /** usage notes appended to the system prompt of every session/router that selects this tool */
+  notes?: string;
   source: 'claude' | 'codex' | null;
   path: string | null;
 }

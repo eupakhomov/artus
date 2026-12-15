@@ -97,6 +97,20 @@ public class ToolCatalogService {
 		return out;
 	}
 
+	/** Usage notes of the selected entries that have any, as one prompt block (null when none): "## <name>\n<notes>" per entry. */
+	public String notesBlock(List<String> selected) {
+		if (selected == null || selected.isEmpty()) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder();
+		for (String name : selected) {
+			entries().stream().filter(e -> e.name().equals(name) && !e.notes().isBlank()).findFirst()
+					.ifPresent(e -> sb.append(sb.isEmpty() ? "" : "\n\n").append("Notes for the '").append(e.name()).append("' tools (mcp__")
+							.append(e.name()).append("__*):\n").append(e.notes()));
+		}
+		return sb.isEmpty() ? null : sb.toString();
+	}
+
 	public ToolCatalog.Resolution resolve(List<String> selected, boolean pluginDirsSupported, boolean allowedToolsSupported) {
 		return ToolCatalog.resolve(selected, entries(), pluginDirsSupported, allowedToolsSupported, env, mapper,
 				stored -> PluginPaths.current(stored, home));

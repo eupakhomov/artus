@@ -78,4 +78,23 @@ class ToolCatalogServiceTest {
 		assertThat(result.get("fd").ok()).isFalse();
 		assertThat(result.get("fd").error()).contains("no MCP servers in " + dir);
 	}
+
+	@Test
+	void usageNotesOfSelectedToolsBecomeOnePromptBlock() {
+		SettingsRepository repo = org.mockito.Mockito.mock(SettingsRepository.class);
+		org.mockito.Mockito.when(repo.get("tools.catalog")).thenReturn(Optional.of("""
+				[{"name":"bq","kind":"mcp","server":{"url":"http://x"},"notes":"  Always LIMIT.  "},
+				 {"name":"dd","kind":"mcp","server":{"url":"http://y"},"notes":"Results cut at 16 KB."},
+				 {"name":"plain","kind":"mcp","server":{"url":"http://z"}}]"""));
+		ToolCatalogService service = new ToolCatalogService(repo, mapper, Map.<String, String>of()::get, Path.of("/nonexistent"));
+
+		String block = service.notesBlock(List.of("dd", "plain", "bq"));
+
+		assertThat(block).contains("Notes for the 'dd' tools (mcp__dd__*):\nResults cut at 16 KB.")
+				.contains("Notes for the 'bq' tools (mcp__bq__*):\nAlways LIMIT.");
+		assertThat(block.indexOf("'dd'")).isLessThan(block.indexOf("'bq'")); // selection order
+		assertThat(block).doesNotContain("plain");
+		assertThat(service.notesBlock(List.of("plain"))).isNull();
+		assertThat(service.notesBlock(List.of())).isNull();
+	}
 }

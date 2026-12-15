@@ -171,6 +171,9 @@ export default function ToolCatalogSettings() {
           <label>Description</label>
           <input value={draft.entry.description}
                  onChange={(e) => setDraft({ ...draft, entry: { ...draft.entry, description: e.target.value } })} />
+          <label>Usage notes</label>
+          <textarea rows={4} value={draft.entry.notes ?? ''} placeholder="added to the system prompt of every session or router that selects this tool — limits, how to narrow queries"
+                    onChange={(e) => setDraft({ ...draft, entry: { ...draft.entry, notes: e.target.value } })} />
           {draft.entry.kind === 'plugin' ? (
             <>
               <label>Plugin</label>

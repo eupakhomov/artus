@@ -15,7 +15,14 @@ import java.util.List;
 public record ToolEntry(String name, String kind, String description, JsonNode server, List<String> enabledTools,
 						boolean preApprove, String source, String path,
 						/** Phase 27: the server's command exists inside the Docker image (a {@code url} entry needs no flag). */
-						boolean docker) {
+						boolean docker,
+						/** Usage notes appended to the system prompt of every session/router that selects this tool (limits, how to narrow queries). */
+						String notes) {
+
+	public ToolEntry(String name, String kind, String description, JsonNode server, List<String> enabledTools, boolean preApprove,
+					 String source, String path, boolean docker) {
+		this(name, kind, description, server, enabledTools, preApprove, source, path, docker, "");
+	}
 
 	public static final String MCP = "mcp";
 	public static final String PLUGIN = "plugin";
@@ -23,6 +30,7 @@ public record ToolEntry(String name, String kind, String description, JsonNode s
 	public ToolEntry {
 		description = description == null ? "" : description;
 		enabledTools = enabledTools == null ? List.of() : List.copyOf(enabledTools);
+		notes = notes == null ? "" : notes.strip();
 	}
 
 	@JsonIgnore
