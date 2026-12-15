@@ -311,3 +311,61 @@ instead of blocking the ticket).
 - **Capacity:** auto-origin launches wait in the existing queue while live sessions ≥ `ARTUS_MAX_SESSIONS − reserveSlots` or `limits.maxInFlight` auto sessions are open without a PR; routers are capped separately by `limits.maxRouters` (absent in older stored configs → `maxInFlight`); routers are not queued while `limits.queueLimit` auto launches wait. Board launches are never held by these.
 - **Definition of done** travels with the launch into the session (`session.dod`): a `## Definition of done` block in the kickoff prompt, a reviewer instruction (a `major` finding per unmet item) and an unticked checklist in the PR body (`auto/Dod`). Items are never pre-ticked — a human ticks them.
 - **Not built:** Slack approval cards (plan S2) — deferred; the board is the approval surface for now. `auto` mode is still refused until gate A.
+
+## Tools — spike results and managed bridges (2026-12-15)
+
+### Spike results (D22/D23 answered)
+
+- **BigQuery, option A works.** `uvx mcp-proxy --host 127.0.0.1 --port 8765 --stateless -- uvx … mcp-server-bigquery …` serves the stdio server as streamable
+  HTTP; catalog entry `bigquery-http` (`http`, `http://127.0.0.1:8765/mcp`). A Docker session called `execute-query` through
+  `/api/mcp/proxy/bigquery-http` — the proxy does forward to a loopback non-Artus port, and no credential entered the container.
+- **Datadog needs no API keys.** The remote MCP (`https://mcp.datadoghq.eu/v1/mcp`) answers 401 with OAuth resource metadata. `mcp-remote` does the browser
+  sign-in once and caches the token on the host; behind `mcp-proxy` (stateful — no `--stateless`: the remote needs a session) it is another loopback HTTP
+  server. Catalog entry `datadog-http` with a 29-tool read-only allow-list (no notebook/dashboard writes, no `execute_code_write`). A Docker session counted
+  72 monitors through it. The CLI's own OAuth token is never read or reused — the bridge holds its own sign-in.
+- **Truncation:** Datadog cuts results at ~16 KB, BigQuery `list-tables` returns 11k+ names. Fixed by the **usage notes** catalog field (appended to the system
+  prompt of every session/router that selects the tool; `ToolEntry.notes`, `ToolCatalogService.notesBlock`), `list-tables` out of the allow-list, and a router
+  rule that a truncated check is reported as incomplete, never as "no data".
+- **Open problem:** the bridges are hand-started background processes — gone after a reboot, nothing shows when one is down, and a sign-in that expires has no
+  prompt.
+
+### Managed bridges (planned; D13's option B, generalised)
+
+26. **A catalog entry may carry a `bridge` block** — `{command, args, env, port?, autostart, signIn?}` — next to its `http` `server`. The `server.url` may use
+    `{port}`; with no port given Artus picks a free loopback port at start and writes it into the URL it hands out. The command must serve MCP over streamable
+    HTTP on `127.0.0.1:{port}` (`mcp-proxy` for a stdio server, `mcp-remote` behind it for an OAuth remote — both are just commands Artus runs; nothing about
+    them is built in). No OS service manager anywhere: the same on macOS, Linux and WSL.
+27. **`BridgeSupervisor`** (a `SmartLifecycle`, started after the DB, stopped before the sidecars): starts `autostart` bridges at boot and the others on the first
+    session/router that selects them; a health probe (the `McpProbe` handshake) every 30 s; restart with backoff (2 s → 60 s, reset after 5 min up) and a cap of
+    5 failures in a row → `failed` until the user restarts it; SIGTERM then SIGKILL after 5 s on shutdown; orphan sweep at startup (processes recorded in a pid
+    file under `<log-dir>/bridge/`). Output goes to `logs/bridge/<name>.log`. Only the entry's own `env` plus a minimal base environment (`PATH`, `HOME`) is passed —
+    never the backend's full environment, so a bridge cannot pick up `ARTUS_TOKEN` or the Linear key.
+28. **Safety posture.** The bind address is forced to loopback (the command line is checked for `--host`/`--bind` values other than loopback; a violation is a 400 on
+    save); a bridge is a host process that holds the user's credentials (gcloud ADC, a Datadog login), so adding one is the same trust act as adding a stdio tool —
+    Settings → Tools states that, and a bridge entry is never importable from a scan. Docker sessions still reach it only through `McpProxyController`.
+29. **Sign-in.** A bridge whose log prints an authorisation URL (pattern `https://…/authorize?…`, configurable via `signIn.pattern`) shows state `needs sign-in` with
+    that link in Settings → Tools; the bridge's own browser launch normally opens it already. The state returns to `running` when the probe passes. A token that
+    later expires is the same state — the router/sessions meanwhile see the tool as failing, and a ticket is not judged on a check that could not run (the
+    usage-notes rule above).
+30. **Status and control.** `GET /api/tools/bridges` (state, pid, port, last probe, last log lines), `POST /api/tools/bridges/{name}/restart|stop`; Settings → Tools shows a chip per bridge entry
+    (running / starting / needs sign-in / failed) and Restart. Auto mode's `problems()` lists a configured router tool whose bridge is `failed`, so mode `approve`/`auto`
+    cannot silently run without its data. Session creation with a failed bridge tool is a 400 naming it (never a silent drop).
+31. **Prerequisites** are checked, not assumed: the first word of `command` must resolve on `PATH` (`uvx`, `npx`, …) — otherwise the entry's chip reads
+    "`uvx` not found" and the save warns (it is allowed: another machine may have it).
+
+### Steps
+
+- **T1** — `BridgeSpec` on `ToolEntry` (+ parsing, validation incl. loopback check, `{port}` substitution) with tests; catalog editor "Bridge" group.
+- **T2** — `BridgeSupervisor` (process start/stop, health probe, backoff, pid-file sweep, env filtering, log files) with a fake-command test (a tiny script that serves
+  and dies on demand); lifecycle ordering.
+- **T3** — REST + Settings → Tools chips, sign-in link, Restart; auto-mode `problems()` integration; session-creation 400.
+- **T4** — convert `bigquery-http` / `datadog-http` to bridge entries, remove the hand-started processes, live test: reboot-equivalent (backend restart brings both
+  up), kill a bridge (restarts), expire the Datadog sign-in (state + link), Docker session through each.
+- **T5** — docs: DEPLOY.md bridge section, CLAUDE.md/AGENTS.md paragraph.
+
+### Open questions
+
+- Does `mcp-remote` print its authorise URL on every run or only the first? (Decides whether `needs sign-in` can be detected from the log alone or needs the probe's 401.)
+- `mcp-proxy` stateful mode with several concurrent sessions over one `mcp-remote` child — fine for one router + a few sessions in the proof; check it under
+  parallel use before relying on it for a queue of routers.
+
