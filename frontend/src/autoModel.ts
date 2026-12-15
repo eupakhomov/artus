@@ -44,6 +44,17 @@ export const canPostQuestions = (t: Pick<TicketTriage, 'state' | 'verdict'>): bo
   t.state === 'needs_info' && (t.verdict?.questions.length ?? 0) > 0;
 export const questionsPosted = (t: Pick<TicketTriage, 'commentId'>): boolean => !!t.commentId;
 
+/** Chip colour of the topbar's auto mode chip: paused = attention, an unattended mode = attention too (it acts on its own), the rest quiet. */
+export function chipTone(s: Pick<AutoStatus, 'mode' | 'paused'>): TriageTone {
+  if (s.paused) return 'attention';
+  return s.mode === 'auto' ? 'active' : 'neutral';
+}
+
+export function killSwitchTitle(s: Pick<AutoStatus, 'mode' | 'paused'>): string {
+  const what = s.mode === 'auto' ? 'posts questions and starts sessions by itself' : s.mode === 'approve' ? 'triages tickets and waits for your click' : 'triages tickets and only shows verdicts';
+  return `Auto mode (${s.mode}) ${what}${s.paused ? ` — paused: ${s.paused}` : ''}. Click to switch it off.`;
+}
+
 /** The one line under the board's Auto header: what it is doing or why it is not. */
 export function statusLine(s: AutoStatus): string {
   if (s.mode === 'off') return 'off';

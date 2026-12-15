@@ -531,6 +531,45 @@ public class SessionService {
 		return session.parentSessionId() != null && sessions.find(session.parentSessionId()).map(SessionEntity::isAggregate).orElse(false);
 	}
 
+	static final String PLAN_CHILDREN_TOOL = "mcp__memory__plan_children";
+
+	private AutoPlanGate autoPlanGate;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setAutoPlanGate(AutoPlanGate gate) {
+		this.autoPlanGate = gate;
+	}
+
+	/**
+	 * Phase 29 gate A (proposal 19): the plan of an aggregate that auto mode started is approved here, while the mode is {@code auto}. The tool
+	 * still validates the plan itself ({@code AggregateService.validatePlan}) and hands its error to the aggregate when it is wrong, so an
+	 * approved prompt never means an invalid plan runs. Journaled ({@code plan_auto_approved}, with the task list) and noted in its transcript.
+	 */
+	private boolean autoApprovePlan(UUID id, JsonNode event) {
+		if (autoPlanGate == null || !PLAN_CHILDREN_TOOL.equals(event.path("toolName").asText(""))) {
+			return false;
+		}
+		SessionEntity session = sessions.find(id).orElse(null);
+		if (session == null || !session.isAggregate() || !autoPlanGate.approves(id)) {
+			return false;
+		}
+		try {
+			boolean answered = respondPermissionIfPending(id, mapper.createObjectNode().put("type", "permission_response")
+					.put("requestId", event.path("requestId").asText("")).put("behavior", "allow").put("source", "auto"));
+			if (answered) {
+				ObjectNode payload = mapper.createObjectNode();
+				var tasks = payload.putArray("tasks");
+				event.path("input").path("tasks").forEach(t -> tasks.addObject().put("key", t.path("key").asText(""))
+						.put("servicePath", t.path("servicePath").asText("")).put("branch", t.path("branch").asText("")));
+				record(id, "plan_auto_approved", payload);
+			}
+			return answered;
+		} catch (RuntimeException e) {
+			log.warn("session {}: could not auto-approve the plan: {}", id, e.getMessage());
+			return false;
+		}
+	}
+
 	/** The review loop's own tools: answered by the backend (phase 28 proposal 10a) — Codex has no allowedTools to pre-approve them. */
 	static final String SUBMIT_TRIAGE_TOOL = "mcp__memory__submit_triage";
 	static final java.util.Set<String> LOOP_TOOLS = java.util.Set.of("mcp__memory__request_review", "mcp__memory__submit_review",
@@ -849,7 +888,7 @@ public class SessionService {
 				}
 			}
 			case "permission_request" -> {
-				if (!autoApproveLoopTool(id, event) && !autoDenyForLoopReviewer(id, event)) {
+				if (!autoApprovePlan(id, event) && !autoApproveLoopTool(id, event) && !autoDenyForLoopReviewer(id, event)) {
 					transition(id, SessionState.WAITING_INPUT);
 				}
 			}

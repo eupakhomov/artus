@@ -1,6 +1,6 @@
 # Phase 29 — Auto mode (ticket triage and unattended launches)
 
-Status: **gate S (shadow) implemented and live-verified 2026-12-15 (no data tools yet); gate P (approve) implemented, not yet live-verified** (see "As built"); gate A planned. Decisions D1–D15
+Status: **gates S, P and A implemented 2026-12-15**; S and P live-verified on the TES test project, the data tools and managed bridges live-verified, gate A verified by unit tests only — its live run is the final all-gates test (see "As built"). Decisions D1–D15
 agreed with the user on 2026-12-15 (D10–D15 resolved the first draft's open questions); no open questions left.
 Feasibility checked against the code as of commit `5d59f15`. Three gates, each with its own DoD and manual script:
 **S** (shadow — triage only, nothing is written or started), **P** (approve — a human clicks Start / Post questions),
@@ -379,4 +379,27 @@ port within a tick, and one Docker session called a BigQuery and a Datadog tool 
 but not answering is shown (error text) rather than restarted. Answers to the open questions: `mcp-remote` prints its authorisation URL on every run, so "needs sign-in" is only reported once a failing handshake has lasted 20 s after the URL appeared
 (`signInGrace`); `autostart` after a backend restart verified live (same ports, no orphans); a stateful bridge under parallel routers is not tested — the expectation is one router at a time
 (`limits.maxRouters`), so it is treated as a corner case.
+
+## As built — gate A, Slack cards and the smaller items (2026-12-15)
+
+- **Auto mode** is selectable and saves. `AutoModeService.actOnVerdicts` (every tick, mode `auto` only): `needs_info` → `postQuestions`; `ready` with confidence ≥ `confidence` →
+  `start`; below it → a note ("confidence 60% is below the 75% threshold — waiting for you to press Start") and the board's Start. Each verdict is acted on once
+  (`ticket_triage.acted_runs`, V32) whatever the outcome; a failure leaves a note and the board's buttons, never a retry loop. Switching **to** `auto` marks every earlier verdict as
+  handled (`AutoModeChanged`) — only verdicts that arrive while auto mode is on are acted on without a click.
+- **Aggregate plan approval** (proposal 19): `AutoPlanGate`/`AutoPlanApproval` + `SessionService.autoApprovePlan` answer `plan_children` with allow when the aggregate is in
+  `ticket_launch` with `origin = 'auto'` and the mode is `auto` right now; the tool still validates (`AggregateService.validatePlan`) and returns its error to the aggregate, so an
+  approved prompt never runs an invalid plan. Journal `plan_auto_approved`. No Slack button for it — the aggregate's own thread shows the prompt settled automatically.
+- **Kill switch**: topbar `AutoModeChip` (hidden while `off`, tone = active in auto / attention when paused), click → confirm → mode `off` (stops polling, triage and launches at the next tick).
+- **Slack** (`SlackTriageCards`, `SlackBlocks.triageCard`, `AutoEvents`): a card per verdict; buttons only in `approve` (same actions as the board, allowlisted users only, card rewritten as
+  settled); thread lines for what was done. Decision: cards go to the channel, not into a session thread, because a verdict has no session.
+- **Router defaults**: `limits.maxRouters` 1. Prompt: failed/cut-off checks reported as incomplete; services named when the ticket mentions them.
+- **Filters**: team and project are both optional (label-only = every team and project).
+- **Docs**: ARCHITECTURE §3o, PROTOCOL events, SLACK.md, DEPLOY §8f-1, CLAUDE.md/AGENTS.md.
+
+### Definition of Done — status
+
+Verified live (2026-12-15, TES test project): Gate S router behaviour and no-writes in shadow; Gate P — start on a ready ticket (Docker + bypass, DoD in the kickoff), post questions
+(label + comment), router Docker access to BigQuery/Datadog without credentials in the container. **Not yet verified live**: reviewer DoD findings / PR checklist, the capacity
+scenarios with `ARTUS_MAX_SESSIONS=3`, multi-service → aggregate, an invalid auto plan, restart recovery, and all of gate A (unit tests only) — the all-gates run on the `Artus`
+label is where these get exercised.
 

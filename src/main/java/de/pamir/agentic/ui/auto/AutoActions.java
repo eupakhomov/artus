@@ -78,6 +78,8 @@ public class AutoActions {
 			}
 			triage.setComment(row.ticketRef(), commentId, "questions posted to the ticket");
 			log.info("ticket {}: questions posted", row.ticketRef());
+			say(row.ticketRef(), "posted " + row.verdict().path("questions").size() + " question(s) to the ticket and added the label '"
+					+ config.linear().needsInfoLabel() + "'");
 		} catch (LinearApiException e) {
 			throw new IllegalStateException("Linear refused: " + e.getMessage());
 		}
@@ -120,6 +122,8 @@ public class AutoActions {
 			TicketLaunchRepository.Launch launch = enqueue(config, row);
 			triage.setLaunch(row.ticketRef(), launch.id());
 			log.info("ticket {}: launch {} queued ({})", row.ticketRef(), launch.id(), anyway ? "started anyway" : "ready");
+			say(row.ticketRef(), (anyway ? "start approved against the verdict" : "start approved") + " — "
+					+ (launch.servicePaths().size() == 1 ? "a development session" : "an aggregate") + " starts when a session slot is free");
 		} catch (RuntimeException e) {
 			triage.transition(row.ticketRef(), TicketTriageRepository.APPROVED, from, null); // nothing was queued: the verdict stands as it was
 			throw e;
@@ -237,6 +241,7 @@ public class AutoActions {
 		triage.transition(row.ticketRef(), TicketTriageRepository.APPROVED, TicketTriageRepository.LAUNCHED, null);
 		triage.setLaunch(row.ticketRef(), event.launchId());
 		AutoConfig config = settings.current();
+		say(row.ticketRef(), "session started — moving the ticket to '" + config.linear().startedState() + "'");
 		try {
 			String stateId = linear.workflowStateId(row.teamId(), config.linear().startedState());
 			linear.updateIssue(row.linearId(), stateId, config.linear().assignOnStart() ? linear.viewerId() : null);
@@ -253,6 +258,20 @@ public class AutoActions {
 	}
 
 	// ------------------------------------------------------------------ plumbing
+
+	private org.springframework.context.ApplicationEventPublisher events;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setEvents(org.springframework.context.ApplicationEventPublisher events) {
+		this.events = events;
+	}
+
+	/** One line about what happened to a ticket, for whoever mirrors it (Slack). */
+	public void say(String ticketRef, String text) {
+		if (events != null) {
+			events.publishEvent(new AutoEvents.TicketActed(ticketRef, text));
+		}
+	}
 
 	private AutoConfig requireActing() {
 		AutoConfig config = settings.current();

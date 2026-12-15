@@ -326,6 +326,11 @@ for some starts, use a template that sets `permissionMode` (`dev-with`, `review-
   round that is **held** (`pauseBeforeFix`) and a reviewer that is **waiting for an approval** — and never the findings themselves: they are
   written by another model or a bot, and the dashboard is where they are read, trimmed and released (releasing a held round is dashboard-only).
   The loop's reviewer session posts nothing of its own.
+- **Auto mode** (phase 29). Each router verdict gets one card in the channel (not in a session thread): ticket, verdict, confidence, summary, definition of done / questions.
+  In `approve` mode it carries Start · Post questions · Start anyway · Skip buttons — the same actions as the ticket board, allowlisted users only, answered privately, the
+  card rewritten as settled; in `shadow` and `auto` it is information only. What is then done about the ticket (questions posted, start approved, session started, "waiting
+  below the confidence threshold") is a thread line under the card. Verdict and ticket text are model- and user-written: escaped and clipped. An auto-launched aggregate's plan is
+  approved by the backend in `auto` mode; its Slack prompt in the aggregate's thread is settled automatically (journal `plan_auto_approved`).
 - **Reconnects.** Slack recycles Socket Mode connections every few hours; the client reconnects on
   its own and drops duplicates. If the machine sleeps or the network drops, events sent meanwhile
   are **not replayed**; the parent message's **Status** button is the recovery path (a private reply

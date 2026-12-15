@@ -191,4 +191,91 @@ class AutoModeServiceTest {
 		verify(router, never()).start(any());
 		assertThat(service.budgetReached(cfg)).isTrue();
 	}
+
+	// ------------------------------------------------------------------ gate A: acting without a click
+
+	private AutoConfig autoConfig(double confidence) {
+		AutoConfig d = AutoConfig.defaults();
+		return new AutoConfig("auto", d.filters(), 10, d.rubric(), confidence, d.router(), d.session(), d.linear(), d.limits());
+	}
+
+	private Triage verdictRow(String ref, String state, double confidence, int runs, int acted) {
+		var mapper = new tools.jackson.databind.json.JsonMapper();
+		var verdict = mapper.createObjectNode().put("confidence", confidence);
+		var runList = mapper.createArrayNode();
+		for (int i = 0; i < runs; i++) {
+			runList.addObject().put("state", state);
+		}
+		return new Triage(ref, "id", "t", "T", "h", state, verdict, null, null, null, null, BigDecimal.ZERO, runList, Instant.now(), Instant.now(), acted);
+	}
+
+	@Test
+	void autoModePostsQuestionsAndStartsConfidentTicketsAndMarksEachVerdictActedOnce() {
+		AutoActions actions = mock(AutoActions.class);
+		service.setActions(actions);
+		when(triage.inState("needs_info")).thenReturn(List.of(verdictRow("PAY-1", "needs_info", 0.5, 1, 0)));
+		when(triage.inState("ready")).thenReturn(List.of(verdictRow("PAY-2", "ready", 0.9, 1, 0)));
+
+		service.actOnVerdicts(autoConfig(0.75));
+
+		verify(actions).postQuestions("PAY-1");
+		verify(actions).start("PAY-2", false);
+		verify(triage).markActed("PAY-1", 1);
+		verify(triage).markActed("PAY-2", 1);
+	}
+
+	@Test
+	void aReadyTicketBelowTheThresholdWaitsForTheBoardAndSaysWhy() {
+		AutoActions actions = mock(AutoActions.class);
+		service.setActions(actions);
+		when(triage.inState("needs_info")).thenReturn(List.of());
+		when(triage.inState("ready")).thenReturn(List.of(verdictRow("PAY-2", "ready", 0.6, 1, 0)));
+
+		service.actOnVerdicts(autoConfig(0.75));
+
+		verify(actions, never()).start(anyString(), org.mockito.ArgumentMatchers.anyBoolean());
+		verify(triage).setNote(eq("PAY-2"), org.mockito.ArgumentMatchers.contains("below the 75% threshold"));
+		verify(triage).markActed("PAY-2", 1);
+	}
+
+	@Test
+	void aVerdictThatWasAlreadyActedOnIsLeftAloneAndOtherModesNeverAct() {
+		AutoActions actions = mock(AutoActions.class);
+		service.setActions(actions);
+		when(triage.inState("needs_info")).thenReturn(List.of(verdictRow("PAY-1", "needs_info", 0.5, 2, 2)));
+		when(triage.inState("ready")).thenReturn(List.of(verdictRow("PAY-2", "ready", 0.9, 1, 1)));
+		service.actOnVerdicts(autoConfig(0.75));
+		verify(actions, never()).postQuestions(anyString());
+		verify(actions, never()).start(anyString(), org.mockito.ArgumentMatchers.anyBoolean());
+
+		when(triage.inState("ready")).thenReturn(List.of(verdictRow("PAY-3", "ready", 0.9, 1, 0)));
+		service.actOnVerdicts(config(AutoConfig.defaults().limits())); // mode shadow
+		verify(actions, never()).start(anyString(), org.mockito.ArgumentMatchers.anyBoolean());
+	}
+
+	@Test
+	void aFailedActionLeavesANoteAndIsNotRetriedInALoop() {
+		AutoActions actions = mock(AutoActions.class);
+		service.setActions(actions);
+		org.mockito.Mockito.doThrow(new IllegalStateException("Linear refused: 403")).when(actions).postQuestions("PAY-1");
+		when(triage.inState("needs_info")).thenReturn(List.of(verdictRow("PAY-1", "needs_info", 0.5, 1, 0)));
+		when(triage.inState("ready")).thenReturn(List.of());
+
+		service.actOnVerdicts(autoConfig(0.75));
+
+		verify(triage).markActed("PAY-1", 1);
+		verify(triage).setNote(eq("PAY-1"), org.mockito.ArgumentMatchers.contains("could not post the questions"));
+	}
+
+	@Test
+	void switchingToAutoLeavesEarlierVerdictsToTheBoard() {
+		when(triage.all()).thenReturn(List.of(verdictRow("PAY-1", "ready", 0.9, 2, 1), verdictRow("PAY-2", "ready", 0.9, 1, 1)));
+
+		service.onModeChanged(new AutoModeChanged("approve", "auto"));
+
+		verify(triage).markActed("PAY-1", 2);
+		verify(triage, never()).markActed(eq("PAY-2"), org.mockito.ArgumentMatchers.anyInt());
+		service.onModeChanged(new AutoModeChanged("auto", "off"));
+		verify(triage, times(1)).markActed(eq("PAY-1"), org.mockito.ArgumentMatchers.anyInt());
+	}
 }

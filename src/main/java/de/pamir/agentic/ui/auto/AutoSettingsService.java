@@ -27,7 +27,7 @@ public class AutoSettingsService {
 	private static final Logger log = LoggerFactory.getLogger(AutoSettingsService.class);
 	static final String KEY = "auto.config";
 	/** The modes that exist so far: shadow triages and shows verdicts, approve adds the board's Start / Post questions. Gate A adds auto. */
-	static final java.util.Set<String> IMPLEMENTED_MODES = java.util.Set.of(AutoConfig.OFF, AutoConfig.SHADOW, AutoConfig.APPROVE);
+	static final java.util.Set<String> IMPLEMENTED_MODES = java.util.Set.of(AutoConfig.OFF, AutoConfig.SHADOW, AutoConfig.APPROVE, AutoConfig.AUTO);
 
 	/** What the Settings dialog renders: the stored config plus why auto mode cannot run right now (empty = it can). */
 	public record View(AutoConfig config, List<String> problems, List<String> toolNames) {
@@ -66,11 +66,19 @@ public class AutoSettingsService {
 		return new View(config, problems(config), tools.entries().stream().map(ToolEntry::name).toList());
 	}
 
+	private org.springframework.context.ApplicationEventPublisher events;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setEvents(org.springframework.context.ApplicationEventPublisher events) {
+		this.events = events;
+	}
+
 	/** Applies the fields present in {@code patch} on top of the current config, validates (shape, then the environment) and persists. */
 	public View patch(JsonNode patch) {
 		if (!(patch instanceof ObjectNode fields)) {
 			throw new IllegalArgumentException("auto mode settings must be a JSON object");
 		}
+		String before = current().mode();
 		ObjectNode merged = mapper.valueToTree(current());
 		merge(merged, fields);
 		AutoConfig next;
@@ -90,8 +98,7 @@ public class AutoSettingsService {
 					next.linear(), next.limits());
 		}
 		if (!IMPLEMENTED_MODES.contains(next.mode())) {
-			// the mode must do what it says: auto starts and posts without a click, which is gate A
-			throw new IllegalArgumentException("mode '" + next.mode() + "' arrives with gate A of phase 29 — off, shadow and approve exist so far");
+			throw new IllegalArgumentException("unknown auto mode '" + next.mode() + "'");
 		}
 		if (next.enabled()) {
 			List<String> problems = problems(next);
@@ -101,6 +108,9 @@ public class AutoSettingsService {
 		}
 		// a rubric equal to the shipped default is stored blank, so installs that never edited it get a better default later
 		repo.set(KEY, mapper.writeValueAsString(AutoConfig.DEFAULT_RUBRIC.equals(next.rubric()) ? next.withRubric("") : next));
+		if (!before.equals(next.mode()) && events != null) {
+			events.publishEvent(new AutoModeChanged(before, next.mode()));
+		}
 		return new View(next, problems(next), tools.entries().stream().map(ToolEntry::name).toList());
 	}
 

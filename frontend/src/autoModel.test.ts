@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionsEnabled, canPostQuestions, canStart, canStartAnyway, questionsPosted, canRetriage, canSkip, configProblem, draftFromFilter, filterFromDraft, splitList, statusLine, triageChip } from './autoModel';
+import { chipTone, killSwitchTitle, actionsEnabled, canPostQuestions, canStart, canStartAnyway, questionsPosted, canRetriage, canSkip, configProblem, draftFromFilter, filterFromDraft, splitList, statusLine, triageChip } from './autoModel';
 import type { AutoStatus, TriageVerdict } from './protocol';
 
 const verdict = (c: number): TriageVerdict => ({ verdict: 'ready', summary: 's', confidence: c, dod: [], questions: [], services: [], droppedServices: [] });
@@ -72,5 +72,18 @@ describe('gate P actions', () => {
   it('knows when questions were already posted', () => {
     expect(questionsPosted({ commentId: 'c1' })).toBe(true);
     expect(questionsPosted({ commentId: null })).toBe(false);
+  });
+});
+
+describe('kill switch chip', () => {
+  it('is attention while paused, active in auto and quiet otherwise', () => {
+    expect(chipTone({ mode: 'auto', paused: null })).toBe('active');
+    expect(chipTone({ mode: 'auto', paused: 'daily budget reached' })).toBe('attention');
+    expect(chipTone({ mode: 'shadow', paused: null })).toBe('neutral');
+  });
+  it('says what the mode does and how to stop it', () => {
+    expect(killSwitchTitle({ mode: 'auto', paused: null })).toContain('by itself');
+    expect(killSwitchTitle({ mode: 'approve', paused: 'x' })).toContain('paused: x');
+    expect(killSwitchTitle({ mode: 'shadow', paused: null })).toContain('switch it off');
   });
 });

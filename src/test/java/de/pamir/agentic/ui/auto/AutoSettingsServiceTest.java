@@ -70,6 +70,21 @@ class AutoSettingsServiceTest {
 	}
 
 	@Test
+	void changingTheModePublishesAnEventAndKeepingItDoesNot() {
+		var events = mock(org.springframework.context.ApplicationEventPublisher.class);
+		service.setEvents(events);
+
+		service.patch(patch(SHADOW)); // off -> shadow
+		verify(events).publishEvent(new AutoModeChanged("off", "shadow"));
+
+		String stored = mapper.writeValueAsString(service.current());
+		when(repo.get("auto.config")).thenReturn(Optional.of(stored));
+		org.mockito.Mockito.clearInvocations(events);
+		service.patch(patch("{\"pollMinutes\":15}"));
+		verify(events, never()).publishEvent(any(AutoModeChanged.class));
+	}
+
+	@Test
 	void aSelectedToolWhoseBridgeIsDownIsAProblemAndBlocksSaving() {
 		when(tools.bridgeProblem("bigquery")).thenReturn("tool 'bigquery': its bridge failed (exited) — restart it in Settings → Tools");
 
@@ -78,12 +93,12 @@ class AutoSettingsServiceTest {
 	}
 
 	@Test
-	void autoIsRefusedUntilItsGateExistsButApproveIsSaved() {
-		assertThatThrownBy(() -> service.patch(patch(SHADOW.replace("shadow", "auto")))).hasMessageContaining("gate A");
-		verify(repo, never()).set(anyString(), anyString());
+	void approveAndAutoAreSavedAndAnUnknownModeIsRefused() {
+		assertThat(service.patch(patch(SHADOW.replace("shadow", "auto"))).config().mode()).isEqualTo("auto");
+		assertThatThrownBy(() -> service.patch(patch(SHADOW.replace("shadow", "bogus")))).hasMessageContaining("mode");
 
 		assertThat(service.patch(patch(SHADOW.replace("shadow", "approve"))).config().mode()).isEqualTo("approve");
-		verify(repo).set(eq("auto.config"), anyString());
+		verify(repo, org.mockito.Mockito.times(2)).set(eq("auto.config"), anyString());
 	}
 
 	@Test

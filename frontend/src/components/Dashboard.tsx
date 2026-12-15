@@ -16,6 +16,7 @@ import ExposeOverlay from './ExposeOverlay';
 import ClosedSessionDialog from './ClosedSessionDialog';
 import Sidebar, { type SidebarFold } from './Sidebar';
 import TicketBoard from './TicketBoard';
+import AutoModeChip from './AutoModeChip';
 import { buildSidebarModel, normalizeFold, selectHistory } from '../sidebarModel';
 import { getHiddenHistory, hideHistoryEntry } from '../prefs';
 import { useStore } from '../store/store';
@@ -534,6 +535,7 @@ export default function Dashboard({ initialSessions }: { initialSessions: Sessio
           ><Tickets /></button>
         )}
         <span className="topbar-spacer" />
+        <AutoModeChip />
         {/* grouped: what you work with | the app itself | starting a session */}
         <button className="icon-btn" title="Templates (t)" onClick={() => setShowTemplates(true)}><Templates /></button>
         <button

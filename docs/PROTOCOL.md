@@ -358,6 +358,9 @@ approval round-trip. Full mapping tables and rationale:
   the child's turn settles (several approval prompts within one turn are one note). Both render as
   transcript notes; the parent's model is not told. `report_result` also un-hides a hidden parent
   (`visibility_changed {hidden:false}`) — the report starts a turn there.
+  `triage_verdict {ticketRef, state, confidence, summary}` (phase 29) — journaled on the router session when `submit_triage` is accepted (`state` ∈ `ready|needs_info|rejected`);
+  `plan_auto_approved {tasks: [{key, servicePath, branch}]}` — an aggregate started by an auto-mode launch had its `plan_children` prompt answered by the backend (mode `auto`
+  only; the tool still validates the plan and returns its error to the aggregate if it is invalid).
   `code_intel_status {tool, status, nodes?, edges?, durationMs?, message?}` — emitted by
   `GraphifyService` on every transition of a `codeIntel: "graphify"` session's background
   graph build: `status` is `BUILDING|READY|FAILED`, `nodes`/`edges` are the last known

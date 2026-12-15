@@ -8,7 +8,7 @@ const MODES: { id: AutoMode; label: string; ready: boolean }[] = [
   { id: 'off', label: 'off — nothing is polled', ready: true },
   { id: 'shadow', label: 'shadow — triage only, nothing is written or started', ready: true },
   { id: 'approve', label: 'approve — a click on the board starts sessions or posts questions', ready: true },
-  { id: 'auto', label: 'auto — starts by itself (not built yet)', ready: false },
+  { id: 'auto', label: 'auto — posts questions and starts sessions without a click (confident verdicts only)', ready: true },
 ];
 
 /**

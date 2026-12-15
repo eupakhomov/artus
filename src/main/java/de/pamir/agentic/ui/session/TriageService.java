@@ -71,6 +71,13 @@ public class TriageService {
 	private final EventJournal journal;
 	private final JournalPublisher publisher;
 	private final ObjectMapper mapper;
+	private org.springframework.context.ApplicationEventPublisher events;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setEvents(org.springframework.context.ApplicationEventPublisher events) {
+		this.events = events;
+	}
+
 	/** router id → times it went idle without a verdict. */
 	private final Map<UUID, Integer> silences = new ConcurrentHashMap<>();
 	/** routers whose cost was already added to their ticket's row (a router settles once after its verdict; this guards a repeat). */
@@ -214,6 +221,9 @@ public class TriageService {
 		}
 		publisher.record(sessionId, "triage_verdict", mapper.createObjectNode().put("ticketRef", row.ticketRef()).put("state", state)
 				.put("confidence", verdict.path("confidence").asDouble()).put("summary", verdict.path("summary").asText()));
+		if (events != null) {
+			events.publishEvent(new de.pamir.agentic.ui.auto.AutoEvents.VerdictRecorded(row.ticketRef()));
+		}
 		log.info("ticket {}: verdict {} (confidence {})", row.ticketRef(), state, verdict.path("confidence").asDouble());
 		return "Recorded: " + verdict.path("verdict").asText() + ". End your turn now.";
 	}

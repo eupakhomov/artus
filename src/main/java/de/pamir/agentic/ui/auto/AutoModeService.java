@@ -98,6 +98,7 @@ public class AutoModeService {
 				poll(config);
 			}
 			startRouters(config);
+			actOnVerdicts(config);
 		} catch (RuntimeException e) {
 			log.warn("auto mode pass failed: {}", e.getMessage());
 		} finally {
@@ -113,6 +114,73 @@ public class AutoModeService {
 		}
 		poll(config);
 		Thread.ofVirtual().name("auto-start").start(this::tick);
+	}
+
+	/**
+	 * Gate A: in {@code auto} mode every verdict is acted on once without a click — questions are posted, a {@code ready} ticket whose
+	 * confidence reaches the threshold is launched, anything less sure waits for the board (and says so). Each verdict (router run) is
+	 * handled once, whatever the outcome: a failure leaves a note and the board's buttons, it is not retried in a loop.
+	 */
+	void actOnVerdicts(AutoConfig config) {
+		if (!AutoConfig.AUTO.equals(config.mode()) || actions == null) {
+			return;
+		}
+		for (Triage row : triage.inState(TicketTriageRepository.NEEDS_INFO)) {
+			if (row.hasUnactedVerdict()) {
+				triage.markActed(row.ticketRef(), row.runCount());
+				try {
+					actions.postQuestions(row.ticketRef());
+				} catch (RuntimeException e) {
+					triage.setNote(row.ticketRef(), "auto: could not post the questions — " + e.getMessage());
+					log.warn("auto mode: could not post questions on {}: {}", row.ticketRef(), e.getMessage());
+				}
+			}
+		}
+		for (Triage row : triage.inState(TicketTriageRepository.READY)) {
+			if (!row.hasUnactedVerdict()) {
+				continue;
+			}
+			triage.markActed(row.ticketRef(), row.runCount());
+			double confidence = row.verdict() == null ? 0 : row.verdict().path("confidence").asDouble(0);
+			if (confidence < config.confidence()) {
+				String why = String.format(Locale.ROOT, "auto: confidence %.0f%% is below the %.0f%% threshold — waiting for you to press Start",
+						confidence * 100, config.confidence() * 100);
+				triage.setNote(row.ticketRef(), why);
+				actions.say(row.ticketRef(), why);
+				continue;
+			}
+			try {
+				actions.start(row.ticketRef(), false);
+			} catch (RuntimeException e) {
+				triage.setNote(row.ticketRef(), "auto: could not start — " + e.getMessage());
+				log.warn("auto mode: could not start {}: {}", row.ticketRef(), e.getMessage());
+			}
+		}
+	}
+
+	/**
+	 * Switching to {@code auto} must not launch what was triaged while the mode was shadow or approve — those verdicts were shown to a human
+	 * who did not press Start. Only verdicts that arrive while auto mode is on are acted on without a click.
+	 */
+	@org.springframework.context.event.EventListener
+	void onModeChanged(AutoModeChanged change) {
+		if (AutoConfig.AUTO.equals(change.to())) {
+			int n = 0;
+			for (Triage row : triage.all()) {
+				if (row.hasUnactedVerdict()) {
+					triage.markActed(row.ticketRef(), row.runCount());
+					n++;
+				}
+			}
+			log.info("auto mode switched on: {} earlier verdict(s) are left to the board, only new ones are acted on", n);
+		}
+	}
+
+	private AutoActions actions;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setActions(AutoActions actions) {
+		this.actions = actions;
 	}
 
 	private boolean pollDue(AutoConfig config) {

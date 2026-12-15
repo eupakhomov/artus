@@ -31,7 +31,24 @@ public class TicketTriageRepository {
 
 	public record Triage(String ticketRef, String linearId, String teamId, String title, String contentHash, String state, JsonNode verdict,
 						 UUID routerSessionId, UUID launchId, String commentId, String note, BigDecimal costUsd, JsonNode runs,
-						 Instant createdAt, Instant updatedAt) {
+						 Instant createdAt, Instant updatedAt, int actedRuns) {
+
+		public Triage(String ticketRef, String linearId, String teamId, String title, String contentHash, String state, JsonNode verdict,
+					  UUID routerSessionId, UUID launchId, String commentId, String note, BigDecimal costUsd, JsonNode runs, Instant createdAt,
+					  Instant updatedAt) {
+			this(ticketRef, linearId, teamId, title, contentHash, state, verdict, routerSessionId, launchId, commentId, note, costUsd, runs, createdAt,
+					updatedAt, 0);
+		}
+
+		/** Verdicts of this ticket (router runs) so far. */
+		public int runCount() {
+			return runs == null || !runs.isArray() ? 0 : runs.size();
+		}
+
+		/** A verdict exists that auto mode has not yet acted on. */
+		public boolean hasUnactedVerdict() {
+			return runCount() > actedRuns;
+		}
 	}
 
 	private final JdbcClient jdbc;
@@ -133,6 +150,11 @@ public class TicketTriageRepository {
 		jdbc.sql("UPDATE ticket_triage SET comment_id = ?, note = ?, updated_at = now() WHERE ticket_ref = ?").params(commentId, note, ticketRef).update();
 	}
 
+	/** Auto mode is done with the verdicts up to {@code runs} (acted on, or deliberately left to a click). */
+	public void markActed(String ticketRef, int runs) {
+		jdbc.sql("UPDATE ticket_triage SET acted_runs = ? WHERE ticket_ref = ?").params(runs, ticketRef).update();
+	}
+
 	public void setNote(String ticketRef, String note) {
 		jdbc.sql("UPDATE ticket_triage SET note = ?, updated_at = now() WHERE ticket_ref = ?").params(note, ticketRef).update();
 	}
@@ -147,6 +169,6 @@ public class TicketTriageRepository {
 				rs.getString("content_hash"), rs.getString("state"), verdict == null ? null : mapper.readTree(verdict),
 				rs.getObject("router_session_id", UUID.class), rs.getObject("launch_id", UUID.class), rs.getString("comment_id"),
 				rs.getString("note"), rs.getBigDecimal("cost_usd"), mapper.readTree(rs.getString("runs")),
-				rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("updated_at").toInstant());
+				rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("updated_at").toInstant(), rs.getInt("acted_runs"));
 	}
 }
