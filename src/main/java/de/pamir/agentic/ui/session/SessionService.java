@@ -540,23 +540,51 @@ public class SessionService {
 		this.autoPlanGate = gate;
 	}
 
+	/** What an unattended auto-mode session is told when it asks a person a question (found live: an aggregate sat at AskUserQuestion). */
+	static final String UNATTENDED_NOTE = "Nobody can answer this: the session was started by Artus's auto mode and nobody is watching it. Do not ask — "
+			+ "pick the most reasonable option yourself, write the assumption down in your result, and carry on. If you truly cannot go on without "
+			+ "an answer, finish what you can and report the task as blocked, saying exactly what is missing.";
+
+	/** A question to a person from a session auto mode started, while the mode is {@code auto}: declined at once with {@link #UNATTENDED_NOTE}. */
+	private boolean autoDeclineQuestion(UUID id, JsonNode event) {
+		if (autoPlanGate == null || !"AskUserQuestion".equals(event.path("toolName").asText("")) || !autoPlanGate.approves(id)) {
+			return false;
+		}
+		try {
+			boolean answered = respondPermissionIfPending(id, mapper.createObjectNode().put("type", "permission_response")
+					.put("requestId", event.path("requestId").asText("")).put("behavior", "deny").put("message", UNATTENDED_NOTE).put("source", "auto"));
+			if (answered) {
+				record(id, "warning", mapper.createObjectNode().put("message", "declined a question to a person automatically — this session was started by auto mode"));
+			}
+			return answered;
+		} catch (RuntimeException e) {
+			log.warn("session {}: could not decline the question: {}", id, e.getMessage());
+			return false;
+		}
+	}
+
 	/**
 	 * Phase 29 gate A (proposal 19): the plan of an aggregate that auto mode started is approved here, while the mode is {@code auto}. The tool
 	 * still validates the plan itself ({@code AggregateService.validatePlan}) and hands its error to the aggregate when it is wrong, so an
 	 * approved prompt never means an invalid plan runs. Journaled ({@code plan_auto_approved}, with the task list) and noted in its transcript.
 	 */
 	private boolean autoApprovePlan(UUID id, JsonNode event) {
-		if (autoPlanGate == null || !PLAN_CHILDREN_TOOL.equals(event.path("toolName").asText(""))) {
+		String tool = event.path("toolName").asText("");
+		if (autoPlanGate == null) {
 			return false;
 		}
 		SessionEntity session = sessions.find(id).orElse(null);
-		if (session == null || !session.isAggregate() || !autoPlanGate.approves(id)) {
+		if (session == null || !session.isAggregate()) {
+			return false;
+		}
+		boolean plan = PLAN_CHILDREN_TOOL.equals(tool);
+		if (plan ? !autoPlanGate.approves(id) : !autoPlanGate.approvesTool(id, tool)) {
 			return false;
 		}
 		try {
 			boolean answered = respondPermissionIfPending(id, mapper.createObjectNode().put("type", "permission_response")
 					.put("requestId", event.path("requestId").asText("")).put("behavior", "allow").put("source", "auto"));
-			if (answered) {
+			if (answered && plan) {
 				ObjectNode payload = mapper.createObjectNode();
 				var tasks = payload.putArray("tasks");
 				event.path("input").path("tasks").forEach(t -> tasks.addObject().put("key", t.path("key").asText(""))
@@ -888,7 +916,7 @@ public class SessionService {
 				}
 			}
 			case "permission_request" -> {
-				if (!autoApprovePlan(id, event) && !autoApproveLoopTool(id, event) && !autoDenyForLoopReviewer(id, event)) {
+				if (!autoApprovePlan(id, event) && !autoDeclineQuestion(id, event) && !autoApproveLoopTool(id, event) && !autoDenyForLoopReviewer(id, event)) {
 					transition(id, SessionState.WAITING_INPUT);
 				}
 			}

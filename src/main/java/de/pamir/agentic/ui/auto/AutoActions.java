@@ -154,6 +154,9 @@ public class AutoActions {
 		if (dod != null) {
 			prompt.append("\n\n").append(Dod.kickoffBlock(dod));
 		}
+		prompt.append("\n\nThis work was started by Artus's auto mode and nobody is watching it live: do not ask questions — decide, note your assumptions in your "
+				+ "result, and if something outside your control blocks you (a missing credential, an unreachable service), finish what you can and say exactly "
+				+ "what is missing. Tell any child session the same.");
 		if (!confident && !hints.isEmpty()) {
 			prompt.append("\n\nThe triage suggested these services (not authoritative): ").append(String.join(", ", hints)).append('.');
 		}

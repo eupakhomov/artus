@@ -42,4 +42,18 @@ class AutoPlanApprovalTest {
 
 		assertThat(gate.approves(aggregate)).isFalse();
 	}
+
+	@Test
+	void anUnattendedAggregateMayReadItsTicketButNeverWriteToLinear() {
+		when(launches.autoSessionIds()).thenReturn(List.of(aggregate));
+		mode("auto");
+
+		assertThat(gate.approvesTool(aggregate, "mcp__linear__get_issue")).isTrue();
+		assertThat(gate.approvesTool(aggregate, "mcp__linear__list_comments")).isTrue();
+		assertThat(gate.approvesTool(aggregate, "mcp__linear__save_comment")).isFalse();
+		assertThat(gate.approvesTool(aggregate, "mcp__memory__spawn_child_session")).isFalse();
+		mode("approve");
+		assertThat(gate.approvesTool(aggregate, "mcp__linear__get_issue")).isFalse();
+		assertThat(gate.approvesTool(UUID.randomUUID(), "mcp__linear__get_issue")).isFalse();
+	}
 }

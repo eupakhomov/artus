@@ -21,6 +21,15 @@ public class AutoPlanApproval implements AutoPlanGate {
 		this.launches = launches;
 	}
 
+	/** What an unattended aggregate may call without a prompt: reading Linear. Never a write (save_comment, save_issue, …). */
+	static final java.util.Set<String> LINEAR_READ_TOOLS = java.util.Set.of("mcp__linear__get_issue", "mcp__linear__list_issues",
+			"mcp__linear__list_comments", "mcp__linear__get_attachment", "mcp__linear__extract_images");
+
+	@Override
+	public boolean approvesTool(UUID aggregateId, String toolName) {
+		return LINEAR_READ_TOOLS.contains(toolName) && approves(aggregateId);
+	}
+
 	@Override
 	public boolean approves(UUID aggregateId) {
 		return AutoConfig.AUTO.equals(settings.current().mode()) && launches.autoSessionIds().contains(aggregateId);
