@@ -17,7 +17,7 @@ public interface BotOutputClassifier {
 		IN_PROGRESS,
 		/** The bot did not review this commit because a review limit was reached (it may say how to ask for one more). */
 		LIMIT_REACHED,
-		/** The bot declined because this exact commit already has a review (nothing new was pushed); asking again changes nothing. */
+		/** The bot declined to start another review because this commit already has one (finished or still running); asking again changes nothing — wait for its result. */
 		ALREADY_REVIEWED
 	}
 

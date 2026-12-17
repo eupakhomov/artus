@@ -667,7 +667,7 @@ class ReviewLoopServiceTest {
 	}
 
 	@Test
-	void aBotThatAlreadyReviewedThisCommitSendsTheLoopToTheUserWithoutAnotherTrigger() {
+	void aBotThatSaysThisCommitAlreadyHasAReviewIsWaitedForWithoutAnotherTrigger() {
 		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
 		when(gitOps.botActivity(any(), any())).thenReturn(stickyOnly("This commit (abc) already has a review: https://example/run/1"));
 		loop.setBotClassifier((bot, sha, out) -> new de.pamir.agentic.ui.review.BotOutputClassifier.Verdict(
@@ -675,7 +675,8 @@ class ReviewLoopServiceTest {
 		loop.pollStageB(dev.id());
 
 		verify(gitOps, never()).commentOnPr(any(), any(), any());
-		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER);
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING);
+		assertThat(rounds.rows.get(0).state()).isEqualTo("waiting");
 	}
 
 	@Test

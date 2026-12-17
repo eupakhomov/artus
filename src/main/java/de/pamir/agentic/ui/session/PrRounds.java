@@ -417,14 +417,9 @@ final class PrRounds {
 						: new BotReviewDetector.Detection(BotReviewDetector.Status.READY, verdict.findings());
 			}
 			case ALREADY_REVIEWED -> {
-				synchronized (loopState.lock(dev.id())) {
-					if (BOT_WAITING.equals(sessions.get(dev.id()).reviewState())) {
-						rounds.finish(round.id(), ReviewRoundRepository.TIMEOUT);
-						awaitUser(sessions.get(dev.id()), "the PR bot (" + profile.name() + ") already reviewed this commit and will not review it again — "
-								+ "push the fixes (Continue) so it can review the new commit, or Stop the loop");
-					}
-				}
-				return new BotReviewDetector.Detection(BotReviewDetector.Status.WAITING, List.of());
+				// "this commit already has a review — wait for it to finish": a review of this head exists or is running, and its result
+				// arrives as an edit of the bot's summary (read again then); asking once more only buys the same answer
+				return new BotReviewDetector.Detection(d.timedOut() ? BotReviewDetector.Status.TIMEOUT : BotReviewDetector.Status.WAITING, List.of());
 			}
 			case LIMIT_REACHED -> {
 				boolean canAsk = profile.triggerComment() != null && ("comment".equals(profile.rerun()) || "comment".equals(profile.firstRound()));
