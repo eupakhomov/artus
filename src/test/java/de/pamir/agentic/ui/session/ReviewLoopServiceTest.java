@@ -618,6 +618,74 @@ class ReviewLoopServiceTest {
 		assertThat(rounds.rows.get(0).findings().get(0).path("source").asText()).isEqualTo("bot");
 	}
 
+	private BotActivity stickyOnly(String body) {
+		Instant at = Instant.now().minusSeconds(300);
+		return new BotActivity(List.of(), List.of(), List.of(new BotActivity.IssueComment(5, "moss-code-review-agent[bot]", body, at, at)));
+	}
+
+	@Test
+	void aSummaryOnlyBotAnswerIsReadByTheClassifierAndItsFindingsGoToTheDeveloper() {
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		when(gitOps.botActivity(any(), any())).thenReturn(stickyOnly("## minor issues\n3 findings (rephrased: see below)"));
+		loop.setBotClassifier((bot, sha, out) -> new de.pamir.agentic.ui.review.BotOutputClassifier.Verdict(
+				de.pamir.agentic.ui.review.BotOutputClassifier.State.FINISHED,
+				List.of(new de.pamir.agentic.ui.review.BotReviewDetector.Finding("llm-1", "A.java", 7, "stale assertion"))));
+		loop.pollStageB(dev.id());
+
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_FIXING);
+		assertThat(delivered()).contains("[llm-1]", "A.java:7", "stale assertion");
+	}
+
+	@Test
+	void anyPhrasingOfNothingFoundEndsTheRoundCleanWhenTheClassifierSaysFinished() {
+		String cfg = "{\"bot\":{\"enabled\":true,\"profile\":\"moss-review\"},\"ci\":{\"fix\":true}}";
+		inStageB(cfg, ReviewLoopService.BOT_WAITING);
+		when(gitOps.botActivity(any(), any())).thenReturn(stickyOnly("moss-review: no issues found"));
+		loop.setBotClassifier((bot, sha, out) -> new de.pamir.agentic.ui.review.BotOutputClassifier.Verdict(
+				de.pamir.agentic.ui.review.BotOutputClassifier.State.FINISHED, List.of()));
+		loop.pollStageB(dev.id());
+
+		assertThat(rounds.rows.get(0).state()).isEqualTo("completed");
+		assertThat(rounds.rows.get(0).findings()).isEmpty();
+	}
+
+	@Test
+	void aStillRunningBotIsWaitedForAndAnUnavailableClassifierFallsBackToTheStrategy() {
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		when(gitOps.botActivity(any(), any())).thenReturn(stickyOnly("starting the review…"));
+		loop.setBotClassifier((bot, sha, out) -> new de.pamir.agentic.ui.review.BotOutputClassifier.Verdict(
+				de.pamir.agentic.ui.review.BotOutputClassifier.State.IN_PROGRESS, List.of()));
+		loop.pollStageB(dev.id());
+		assertThat(rounds.rows.get(0).state()).isEqualTo("waiting");
+
+		when(gitOps.botActivity(any(), any())).thenReturn(stickyOnly(
+				"<details><summary>1 finding (not posted inline)</summary>\n\nlow: stale test\n\n</details>"));
+		loop.setBotClassifier((bot, sha, out) -> { throw new IllegalStateException("system lane busy"); });
+		loop.pollStageB(dev.id());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_FIXING);
+		assertThat(delivered()).contains("stale test");
+	}
+
+	@Test
+	void aReviewLimitNoticeRepostsTheTriggerOnceThenAsksTheUser() {
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		when(gitOps.botActivity(any(), any())).thenReturn(stickyOnly("Review limit reached. Comment `/review` for one more."));
+		loop.setBotClassifier((bot, sha, out) -> new de.pamir.agentic.ui.review.BotOutputClassifier.Verdict(
+				de.pamir.agentic.ui.review.BotOutputClassifier.State.LIMIT_REACHED, List.of()));
+		loop.pollStageB(dev.id());
+		verify(gitOps).commentOnPr(any(), eq(PR), eq("/review"));
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING);
+
+		// the bot answers the second trigger with the same notice (edited after the restart)
+		rounds.restart(rounds.rows.get(0).id(), Instant.now().minusSeconds(900)); // time passes: the second round started 15 minutes ago
+		Instant later = Instant.now();
+		when(gitOps.botActivity(any(), any())).thenReturn(new BotActivity(List.of(), List.of(), List.of(
+				new BotActivity.IssueComment(5, "moss-code-review-agent[bot]", "Review limit reached.", later.minusSeconds(400), later.minusSeconds(300)))));
+		loop.pollStageB(dev.id());
+		verify(gitOps, Mockito.times(1)).commentOnPr(any(), eq(PR), eq("/review"));
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER);
+	}
+
 	@Test
 	void requestReviewAfterBotFindingsPushesPostsTheTriggerAndStartsTheNextRound() {
 		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);

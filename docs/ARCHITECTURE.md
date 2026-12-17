@@ -621,7 +621,7 @@ self_queued ─► self_reviewing ─► self_fixing ─┐ request_review: new 
 ```
 
 **Components** (`session/`: `ReviewLoopService`, `ReviewLoopMcpTools`, `ReviewPrService`, `Untrusted`; `review/`: `ReviewConfig`,
-`ReviewSettingsService`, `ReviewRoundRepository`, `BotProfile`, `BotReviewDetector`, `FindingsStrategies`, `BotTemplate`; REST in `web/ReviewLoopController`
+`ReviewSettingsService`, `ReviewRoundRepository`, `BotProfile`, `BotReviewDetector` (+ `BotOutputClassifier` / `LlmBotOutputClassifier` for output that matches no strict signal), `FindingsStrategies`, `BotTemplate`; REST in `web/ReviewLoopController`
 and `ReviewSettingsController`). All mutation of one loop runs under that loop's lock; the slow parts (`gh`, push, draft turn) run outside it and apply
 their result only if the loop is still waiting for it. Event listeners (`TurnSettled`, `SessionClosed`) hand off to a virtual thread first — they are
 invoked under a session lock and would deadlock against the loop lock.

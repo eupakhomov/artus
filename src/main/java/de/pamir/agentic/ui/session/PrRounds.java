@@ -4,6 +4,7 @@ import de.pamir.agentic.ui.config.SettingsService;
 import de.pamir.agentic.ui.git.GitOpsService;
 import de.pamir.agentic.ui.journal.JournalPublisher;
 import de.pamir.agentic.ui.review.BotActivity;
+import de.pamir.agentic.ui.review.BotOutputClassifier;
 import de.pamir.agentic.ui.review.BotProfile;
 import de.pamir.agentic.ui.review.BotReviewDetector;
 import de.pamir.agentic.ui.review.ReviewConfig;
@@ -78,6 +79,20 @@ final class PrRounds {
 	 * (see {@link #ciAndDone}), so losing it is harmless.
 	 */
 	private final Map<UUID, Instant> pushedAt = new ConcurrentHashMap<>();
+	/** Reads bot output that matches none of the profile's strict signals; null = unavailable (the profile's strategy decides). */
+	private volatile BotOutputClassifier classifier;
+	/** round id → the output last classified and what came out, so an unchanged bot text is not paid for every tick. */
+	private final Map<UUID, Classified> classified = new ConcurrentHashMap<>();
+	/** Rounds for which the bot's review limit was answered with the trigger comment already. */
+	private final Set<UUID> retriggered = ConcurrentHashMap.newKeySet();
+
+	private record Classified(int hash, BotOutputClassifier.Verdict verdict) {
+	}
+
+	void setClassifier(BotOutputClassifier classifier) {
+		this.classifier = classifier;
+	}
+
 	/** "CI fixing is inactive" was said once for this loop. */
 	private final Set<UUID> ciInactiveNoted = ConcurrentHashMap.newKeySet();
 
@@ -104,6 +119,8 @@ final class PrRounds {
 	void forget(UUID devId) {
 		pushedAt.remove(devId);
 		ciInactiveNoted.remove(devId);
+		classified.clear();
+		retriggered.clear();
 	}
 
 	/**
@@ -295,8 +312,11 @@ final class PrRounds {
 				boolean checkDone = "check_run".equals(profile.doneSignal())
 						&& gitOps.checkRunCompleted(worktree, dev.prUrl(), waiting.headSha(), profile.checkRunName());
 				BotReviewDetector.Detection detection = BotReviewDetector.detect(profile, waiting.startedAt(), Instant.now(), activity, checkDone);
+				if (detection.status() == BotReviewDetector.Status.UNCERTAIN) {
+					detection = resolveUncertain(dev, profile, waiting, detection, worktree);
+				}
 				switch (detection.status()) {
-					case WAITING, QUIET -> {
+					case WAITING, QUIET, UNCERTAIN -> {
 						return;
 					}
 					case TIMEOUT -> {
@@ -329,6 +349,65 @@ final class PrRounds {
 			log.warn("review loop {}: stage B poll failed: {}", devId, e.getMessage());
 		} finally {
 			polling.remove(devId);
+		}
+	}
+
+	/**
+	 * The bot wrote something and went quiet, but not in a shape the profile knows: ask the classifier what it means. Unavailable or
+	 * failing → the profile strategy's reading (findings = a round with findings, none = keep waiting until the timeout).
+	 * Returns WAITING / TIMEOUT / READY / CLEAN.
+	 */
+	private BotReviewDetector.Detection resolveUncertain(SessionEntity dev, BotProfile profile, Round round, BotReviewDetector.Detection d, Path worktree) {
+		BotOutputClassifier.Verdict verdict = null;
+		BotOutputClassifier c = classifier;
+		if (c != null && d.texts() != null) {
+			Classified cached = classified.get(round.id());
+			if (cached != null && cached.hash() == d.texts().hashCode()) {
+				verdict = cached.verdict();
+			} else {
+				try {
+					verdict = c.classify(profile.name(), round.headSha(), d.texts());
+					classified.put(round.id(), new Classified(d.texts().hashCode(), verdict));
+					journal.record(dev.id(), "bot_output_classified", mapper.createObjectNode().put("round", round.round())
+							.put("state", verdict.state().name().toLowerCase(java.util.Locale.ROOT)).put("findings", verdict.findings().size()));
+				} catch (RuntimeException e) {
+					log.warn("review loop {}: could not classify the bot's output, using the profile strategy: {}", dev.id(), e.getMessage());
+				}
+			}
+		}
+		if (verdict == null) {
+			if (!d.findings().isEmpty()) {
+				return new BotReviewDetector.Detection(BotReviewDetector.Status.READY, d.findings());
+			}
+			return new BotReviewDetector.Detection(d.timedOut() ? BotReviewDetector.Status.TIMEOUT : BotReviewDetector.Status.WAITING, List.of());
+		}
+		switch (verdict.state()) {
+			case FINISHED -> {
+				return verdict.findings().isEmpty()
+						? new BotReviewDetector.Detection(BotReviewDetector.Status.CLEAN, List.of())
+						: new BotReviewDetector.Detection(BotReviewDetector.Status.READY, verdict.findings());
+			}
+			case LIMIT_REACHED -> {
+				boolean canAsk = profile.triggerComment() != null && ("comment".equals(profile.rerun()) || "comment".equals(profile.firstRound()));
+				if (canAsk && retriggered.add(round.id())) {
+					gitOps.commentOnPr(worktree, dev.prUrl(), profile.triggerComment());
+					journal.record(dev.id(), "bot_review_triggered", mapper.createObjectNode().put("comment", profile.triggerComment())
+							.put("reason", "the bot said its review limit was reached"));
+					rounds.restart(round.id(), Instant.now().minusSeconds(5));
+					return new BotReviewDetector.Detection(BotReviewDetector.Status.WAITING, List.of());
+				}
+				synchronized (loopState.lock(dev.id())) {
+					if (BOT_WAITING.equals(sessions.get(dev.id()).reviewState())) {
+						rounds.finish(round.id(), ReviewRoundRepository.TIMEOUT);
+						awaitUser(sessions.get(dev.id()), "the PR bot (" + profile.name() + ") says its review limit is reached"
+								+ (canAsk ? " (the trigger comment was already tried)" : "") + " — ask for a review on the PR yourself, then Retry, or Stop the loop");
+					}
+				}
+				return new BotReviewDetector.Detection(BotReviewDetector.Status.WAITING, List.of());
+			}
+			default -> {
+				return new BotReviewDetector.Detection(d.timedOut() ? BotReviewDetector.Status.TIMEOUT : BotReviewDetector.Status.WAITING, List.of());
+			}
 		}
 	}
 

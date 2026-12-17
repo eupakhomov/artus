@@ -111,6 +111,12 @@ public class ReviewLoopService {
 		loopState.onForget(prRounds::forget);
 	}
 
+	/** Reads bot output that matches no strict signal of the profile; optional (tests, or no system session). */
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setBotClassifier(de.pamir.agentic.ui.review.BotOutputClassifier classifier) {
+		prRounds.setClassifier(classifier);
+	}
+
 	/** Phase 28 track X4: the 7.4 parent's group review. Resolved lazily — that service depends on this one. */
 	private ObjectProvider<ParentReviewService> parents;
 

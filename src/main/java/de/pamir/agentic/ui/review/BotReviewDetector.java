@@ -25,14 +25,25 @@ public final class BotReviewDetector {
 		/** The round is over and the bot found nothing. */
 		CLEAN,
 		/** Nothing within the profile's timeout. */
-		TIMEOUT
+		TIMEOUT,
+		/**
+		 * The bot wrote something after the round started and went quiet, but none of the strict signals (a PR review, the clean pattern)
+		 * is there: {@link Detection#texts()} must be read by a {@link BotOutputClassifier}; {@link Detection#findings()} is the profile
+		 * strategy's reading, the fallback when the classifier is unavailable.
+		 */
+		UNCERTAIN
 	}
 
 	public record Finding(String id, String path, Integer line, String body) {
 	}
 
-	public record Detection(Status status, List<Finding> findings) {
+	public record Detection(Status status, List<Finding> findings, String texts, boolean timedOut) {
+		public Detection(Status status, List<Finding> findings) {
+			this(status, findings, null, status == Status.TIMEOUT);
+		}
 	}
+
+	static final int MAX_TEXTS = 24000;
 
 	private BotReviewDetector() {
 	}
@@ -66,16 +77,41 @@ public final class BotReviewDetector {
 		List<BotActivity.IssueComment> cleanIssue = clean == null ? List.of()
 				: issue.stream().filter(c -> clean.matcher(c.body() == null ? "" : c.body()).find()).toList();
 		boolean done = "check_run".equals(profile.doneSignal()) ? checkRunDone : (!reviews.isEmpty() || !cleanIssue.isEmpty());
-		if (last == null || !done) {
+		if (last == null) {
 			return new Detection(timedOut ? Status.TIMEOUT : Status.WAITING, List.of());
 		}
 		if (now.isBefore(last.plusSeconds(profile.quietSeconds()))) {
 			return new Detection(timedOut ? Status.TIMEOUT : Status.QUIET, List.of());
 		}
+		if (!done) {
+			if ("check_run".equals(profile.doneSignal())) {
+				return new Detection(timedOut ? Status.TIMEOUT : Status.WAITING, List.of());
+			}
+			// the bot wrote something and went quiet, but not in the shape the profile expects: read it, do not match its wording
+			List<Finding> guess = FindingsStrategies.get(profile.findingsStrategy())
+					.extract(new FindingsStrategy.Output(reviews, newInline, issue), profile.findingsParams());
+			return new Detection(Status.UNCERTAIN, List.copyOf(guess), render(reviews, inline, issue), timedOut);
+		}
 		List<BotActivity.IssueComment> findingComments = issue.stream().filter(c -> !cleanIssue.contains(c)).toList();
 		List<Finding> findings = FindingsStrategies.get(profile.findingsStrategy())
 				.extract(new FindingsStrategy.Output(reviews, newInline, findingComments), profile.findingsParams());
 		return new Detection(findings.isEmpty() ? Status.CLEAN : Status.READY, List.copyOf(findings));
+	}
+
+	/** Everything the bot wrote in this round as one text, labelled by kind, capped. */
+	static String render(List<BotActivity.Review> reviews, List<BotActivity.InlineComment> inline, List<BotActivity.IssueComment> issue) {
+		StringBuilder sb = new StringBuilder();
+		for (var r : reviews) {
+			sb.append("[pull request review, ").append(r.state()).append("]\n").append(r.body() == null ? "" : r.body()).append("\n\n");
+		}
+		for (var c : inline) {
+			sb.append("[inline comment on ").append(c.path()).append(c.line() == null ? "" : ":" + c.line()).append("]\n")
+					.append(c.body() == null ? "" : c.body()).append("\n\n");
+		}
+		for (var c : issue) {
+			sb.append("[pull request comment]\n").append(c.body() == null ? "" : c.body()).append("\n\n");
+		}
+		return sb.length() > MAX_TEXTS ? sb.substring(0, MAX_TEXTS) + "\n[… cut]" : sb.toString().strip();
 	}
 
 	private static final Pattern DETAILS = Pattern.compile("<details[^>]*>\\s*<summary[^>]*>(.*?)</summary>(.*?)</details>", Pattern.DOTALL);

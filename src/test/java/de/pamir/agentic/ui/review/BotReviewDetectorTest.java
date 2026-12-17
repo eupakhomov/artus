@@ -93,9 +93,33 @@ class BotReviewDetectorTest {
 		BotActivity a = act(List.of(), List.of(), List.of(new BotActivity.IssueComment(9, "bot", "Reviewed: No issues found.", t(50), t(50))));
 		assertThat(BotReviewDetector.detect(withPattern, START, t(100), a, false).status()).isEqualTo(Status.CLEAN);
 
-		// without the pattern an issue comment is not the done signal for doneSignal=review
-		assertThat(BotReviewDetector.detect(profile, START, t(500), act(List.of(), List.of(), List.of(
-				new BotActivity.IssueComment(9, "moss-code-review-agent[bot]", "working on it", t(50), t(50)))), false).status()).isEqualTo(Status.WAITING);
+		// without the pattern an issue comment is not the strict done signal for doneSignal=review: while it is fresh Artus waits,
+		// once the bot is quiet the text is handed to the classifier instead of being matched by wording
+		BotActivity working = act(List.of(), List.of(), List.of(new BotActivity.IssueComment(9, "moss-code-review-agent[bot]", "working on it", t(50), t(50))));
+		assertThat(BotReviewDetector.detect(profile, START, t(100), working, false).status()).isEqualTo(Status.QUIET);
+		Detection quiet = BotReviewDetector.detect(profile, START, t(500), working, false);
+		assertThat(quiet.status()).isEqualTo(Status.UNCERTAIN);
+		assertThat(quiet.texts()).contains("[pull request comment]").contains("working on it");
+		assertThat(quiet.timedOut()).isFalse();
+		assertThat(BotReviewDetector.detect(profile, START, t(31 * 60), working, false).timedOut()).isTrue();
+	}
+
+	@Test
+	void aBotThatOnlyEditsItsStickySummaryWithFindingsNotPostedInlineIsUncertainWithTheStrategysGuessAsFallback() {
+		// #6563: three findings only in the summary's "not posted inline" block, no PR review, no inline comment
+		BotActivity a = new BotActivity(List.of(), List.of(), List.of(new BotActivity.IssueComment(1, "moss-code-review-agent[bot]",
+				"Review limit: 1 of 1 full reviews reached.\n\n## moss-review: minor issues\n\n<details open>\n<summary><b>3 findings (not posted inline)</b></summary>\n\nlow: stale assertion\n\n</details>",
+				t(30), t(30))));
+		Detection d = BotReviewDetector.detect(BotProfile.mossReview(), START, t(200), a, false);
+		assertThat(d.status()).isEqualTo(Status.UNCERTAIN);
+		assertThat(d.findings()).hasSize(1);
+		assertThat(d.findings().get(0).body()).contains("stale assertion");
+	}
+
+	@Test
+	void anyPhrasingOfNothingFoundIsUncertainNotWaitingForever() {
+		BotActivity a = act(List.of(), List.of(), List.of(new BotActivity.IssueComment(1, "moss-code-review-agent[bot]", "moss-review: no issues found", t(30), t(30))));
+		assertThat(BotReviewDetector.detect(BotProfile.mossReview(), START, t(200), a, false).status()).isEqualTo(Status.UNCERTAIN);
 	}
 
 	@Test
