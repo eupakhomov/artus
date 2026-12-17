@@ -667,6 +667,18 @@ class ReviewLoopServiceTest {
 	}
 
 	@Test
+	void aBotThatAlreadyReviewedThisCommitSendsTheLoopToTheUserWithoutAnotherTrigger() {
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		when(gitOps.botActivity(any(), any())).thenReturn(stickyOnly("This commit (abc) already has a review: https://example/run/1"));
+		loop.setBotClassifier((bot, sha, out) -> new de.pamir.agentic.ui.review.BotOutputClassifier.Verdict(
+				de.pamir.agentic.ui.review.BotOutputClassifier.State.ALREADY_REVIEWED, List.of()));
+		loop.pollStageB(dev.id());
+
+		verify(gitOps, never()).commentOnPr(any(), any(), any());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER);
+	}
+
+	@Test
 	void aReviewLimitNoticeRepostsTheTriggerOnceThenAsksTheUser() {
 		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
 		when(gitOps.botActivity(any(), any())).thenReturn(stickyOnly("Review limit reached. Comment `/review` for one more."));
@@ -958,9 +970,29 @@ class ReviewLoopServiceTest {
 		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER);
 		assertThat(rounds.rows.get(0).state()).isEqualTo("timeout");
 
+		head = "pr-head"; // nothing new committed: the same round is asked again
 		loop.retry(dev.id());
 		verify(gitOps).commentOnPr(any(), eq(PR), eq("/review"));
+		verify(gitOps, never()).push(any(), any());
 		assertThat(rounds.rows.get(0).state()).isEqualTo("waiting");
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING);
+	}
+
+	@Test
+	void retryAfterABotTimeoutPushesTheAgentsNewCommitFirstAndStartsARoundForIt() {
+		inStageB(BOT_CFG, ReviewLoopService.BOT_WAITING);
+		when(gitOps.prLive(any(), any())).thenReturn(new GitOpsService.PrLive("OPEN", Instant.now().minusSeconds(3 * 3600), "pr-head"));
+		loop.pollStageB(dev.id());
+		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.AWAITING_USER);
+
+		head = HEAD2; // the agent fixed things and committed while the loop waited for the user
+		loop.retry(dev.id());
+
+		verify(gitOps).push(Path.of(dev.worktreePath()), "feat/x");
+		verify(gitOps).commentOnPr(any(), eq(PR), eq("/review"));
+		assertThat(rounds.rows).hasSize(2);
+		assertThat(rounds.rows.get(1).state()).isEqualTo("waiting");
+		assertThat(rounds.rows.get(1).headSha()).isEqualTo(HEAD2);
 		assertThat(dev.reviewState()).isEqualTo(ReviewLoopService.BOT_WAITING);
 	}
 

@@ -38,6 +38,7 @@ public class LlmBotOutputClassifier implements BotOutputClassifier {
 				+ "mentions a review quota does NOT make it limit_reached when a review result is present.\n"
 				+ "- in_progress: it only acknowledged, is still running, or reports it is reviewing now.\n"
 				+ "- limit_reached: it did NOT review because a review limit/quota was reached (it may tell how to request one more).\n"
+				+ "- already_reviewed: it did NOT review again because this commit already has a review (nothing new was pushed since).\n"
 				+ "findings (only for finished): each concrete problem the bot asks to be fixed in the code or tests, one entry per problem, "
 				+ "merged when the same problem appears inline and in a summary; path/line when the text gives them, else null; body = what is "
 				+ "wrong and what to do, in the bot's words but compact. Not findings: praise, digests, file lists, statistics, 'would approve'. "
@@ -51,6 +52,7 @@ public class LlmBotOutputClassifier implements BotOutputClassifier {
 			case "finished" -> State.FINISHED;
 			case "in_progress" -> State.IN_PROGRESS;
 			case "limit_reached" -> State.LIMIT_REACHED;
+			case "already_reviewed" -> State.ALREADY_REVIEWED;
 			default -> throw new IllegalStateException("unknown bot output state '" + state + "'");
 		};
 		List<Finding> out = new ArrayList<>();

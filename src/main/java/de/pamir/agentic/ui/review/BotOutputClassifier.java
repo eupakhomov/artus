@@ -16,7 +16,9 @@ public interface BotOutputClassifier {
 		/** The bot is working, or only acknowledged the request. */
 		IN_PROGRESS,
 		/** The bot did not review this commit because a review limit was reached (it may say how to ask for one more). */
-		LIMIT_REACHED
+		LIMIT_REACHED,
+		/** The bot declined because this exact commit already has a review (nothing new was pushed); asking again changes nothing. */
+		ALREADY_REVIEWED
 	}
 
 	record Verdict(State state, List<BotReviewDetector.Finding> findings) {

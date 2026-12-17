@@ -124,6 +124,28 @@ final class PrRounds {
 	}
 
 	/**
+	 * Commits the agent made while the loop waited for the user (it answered findings, but its {@code request_review} had no effect in
+	 * awaiting_user) are pushed before the bot is asked again — otherwise it would review the old head. Null when there is nothing new,
+	 * the worktree is dirty (the user's call) or the push failed (journaled; the retry then goes on with the old head).
+	 */
+	private String pushCommittedFixes(SessionEntity dev) {
+		try {
+			String head = work.requireCommitted(dev);
+			if (head.equals(dev.prHeadSha())) {
+				return null;
+			}
+			gitOps.push(Path.of(dev.worktreePath()), dev.branch());
+			sessions.attachPr(dev.id(), dev.prUrl(), head);
+			pushedAt.put(dev.id(), Instant.now());
+			journal.record(dev.id(), "review_fixes_pushed", mapper.createObjectNode().put("sha", head));
+			return head;
+		} catch (RuntimeException e) {
+			journal.record(dev.id(), "warning", mapper.createObjectNode().put("message", "did not push the agent's commits on Retry: " + e.getMessage()));
+			return null;
+		}
+	}
+
+	/**
 	 * Retry from awaiting_user for a stage-B reason: re-trigger a bot that timed out, or refuse while CI is still red at its cap. Null when
 	 * neither applies (the caller retries the pull request step). Caller holds the loop lock.
 	 */
@@ -133,9 +155,16 @@ final class PrRounds {
 				.filter(r -> ReviewRoundRepository.TIMEOUT.equals(r.state())).reduce((a, b) -> b).orElse(null);
 		if (timedOut != null && dev.prUrl() != null) {
 			BotProfile profile = botProfile(dev);
+			String pushedHead = pushCommittedFixes(dev);
 			if (profile != null && profile.triggerComment() != null && ("comment".equals(profile.rerun()) || "comment".equals(profile.firstRound()))) {
 				gitOps.commentOnPr(Path.of(dev.worktreePath()), dev.prUrl(), profile.triggerComment());
 				journal.record(devId, "bot_review_triggered", mapper.createObjectNode().put("comment", profile.triggerComment()));
+			}
+			if (pushedHead != null) {
+				// the bot reviews the new commit: a round of its own, so CI/bot results are tied to the right head
+				rounds.insertWaiting(devId, timedOut.round() + 1, pushedHead, Instant.now().minusSeconds(5));
+				loopState.set(dev, BOT_WAITING, timedOut.round() + 1, 0);
+				return "pushed the agent's new commit and waiting for the bot";
 			}
 			rounds.restart(timedOut.id(), Instant.now().minusSeconds(5));
 			loopState.set(dev, BOT_WAITING, timedOut.round(), 0);
@@ -386,6 +415,16 @@ final class PrRounds {
 				return verdict.findings().isEmpty()
 						? new BotReviewDetector.Detection(BotReviewDetector.Status.CLEAN, List.of())
 						: new BotReviewDetector.Detection(BotReviewDetector.Status.READY, verdict.findings());
+			}
+			case ALREADY_REVIEWED -> {
+				synchronized (loopState.lock(dev.id())) {
+					if (BOT_WAITING.equals(sessions.get(dev.id()).reviewState())) {
+						rounds.finish(round.id(), ReviewRoundRepository.TIMEOUT);
+						awaitUser(sessions.get(dev.id()), "the PR bot (" + profile.name() + ") already reviewed this commit and will not review it again — "
+								+ "push the fixes (Continue) so it can review the new commit, or Stop the loop");
+					}
+				}
+				return new BotReviewDetector.Detection(BotReviewDetector.Status.WAITING, List.of());
 			}
 			case LIMIT_REACHED -> {
 				boolean canAsk = profile.triggerComment() != null && ("comment".equals(profile.rerun()) || "comment".equals(profile.firstRound()));

@@ -33,6 +33,11 @@ class LlmBotOutputClassifierTest {
 	}
 
 	@Test
+	void aBotThatDeclinesToReviewTheSameCommitAgainIsNeitherALimitNorFinished() throws Exception {
+		assertThat(LlmBotOutputClassifier.parse(mapper.readTree("{\"state\":\"already_reviewed\"}")).state()).isEqualTo(State.ALREADY_REVIEWED);
+	}
+
+	@Test
 	void anUnknownStateIsAFailureSoTheStrategyFallbackApplies() {
 		assertThatThrownBy(() -> LlmBotOutputClassifier.parse(mapper.readTree("{\"state\":\"maybe\"}"))).isInstanceOf(IllegalStateException.class);
 	}
