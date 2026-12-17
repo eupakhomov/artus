@@ -100,7 +100,7 @@ export default function DockerSettingsPanel() {
 
         <label>Env passthrough</label>
         <textarea rows={3} value={draft.envPassthrough} onChange={(e) => set('envPassthrough', e.target.value)}
-                  placeholder="variable NAMES, one per line — values are read from Artus's own environment, never stored or logged" />
+                  placeholder={"variable NAMES, one per line — values are read from Artus's own environment, never stored or logged\nINNER=HOST passes the host's HOST variable as INNER (one secret, another name)"} />
 
         <label>Env overrides</label>
         <textarea rows={2} value={draft.envOverrides} onChange={(e) => set('envOverrides', e.target.value)}

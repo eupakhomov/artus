@@ -131,6 +131,11 @@ public final class ReviewConfig {
 		return any ? out : null;
 	}
 
+	/** Any part of the loop is switched on (self-review, the PR bot or CI fixing). */
+	public static boolean anyEnabled(JsonNode config) {
+		return selfEnabled(config) || botEnabled(config) || ciFix(config);
+	}
+
 	public static boolean selfEnabled(JsonNode config) {
 		return config != null && config.path("self").path("enabled").asBoolean(false);
 	}

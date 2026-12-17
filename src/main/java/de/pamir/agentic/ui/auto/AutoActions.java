@@ -7,6 +7,7 @@ import de.pamir.agentic.ui.integration.TicketImportService;
 import de.pamir.agentic.ui.integration.TicketLaunchRepository;
 import de.pamir.agentic.ui.integration.TicketLaunchService;
 import de.pamir.agentic.ui.integration.TicketLaunched;
+import de.pamir.agentic.ui.review.ReviewConfig;
 import de.pamir.agentic.ui.review.ReviewSettingsService;
 import de.pamir.agentic.ui.session.ModelCatalog;
 import de.pamir.agentic.ui.session.Untrusted;
@@ -131,6 +132,25 @@ public class AutoActions {
 		return row(row.ticketRef());
 	}
 
+	/**
+	 * Self-review + CI fixing, plus the PR bot when a bot profile exists (the first one — a bot without a profile cannot be waited for), the PR
+	 * opened by Artus ({@code openPr: auto}). What an auto-started session gets when neither the auto settings nor Settings → Review say otherwise.
+	 */
+	ObjectNode defaultReview() {
+		ObjectNode raw = mapper.createObjectNode();
+		raw.putObject("self").put("enabled", true);
+		raw.put("openPr", "auto");
+		raw.putObject("ci").put("fix", true);
+		var profiles = reviewSettings.botProfiles();
+		ObjectNode bot = raw.putObject("bot");
+		if (profiles != null && !profiles.isEmpty()) {
+			bot.put("enabled", true).put("profile", profiles.get(0).name());
+		} else {
+			bot.put("enabled", false);
+		}
+		return ReviewConfig.normalize(raw, mapper);
+	}
+
 	private TicketLaunchRepository.Launch enqueue(AutoConfig config, Triage row) {
 		JsonNode verdict = row.verdict() == null ? mapper.createObjectNode() : row.verdict();
 		JsonNode dod = verdict.path("dod").isArray() && !verdict.path("dod").isEmpty() ? verdict.path("dod") : null;
@@ -176,9 +196,10 @@ public class AutoActions {
 			overrides.put("costBudgetUsd", session.costBudgetUsd());
 		}
 		JsonNode review = session.review() != null ? session.review() : reviewSettings.defaults();
-		if (review != null && !review.isNull() && !review.isEmpty()) {
-			overrides.set("review", review);
+		if (review == null || review.isNull() || review.isEmpty() || !ReviewConfig.anyEnabled(review)) {
+			review = defaultReview(); // the same "loop on" default the board's launch dialog starts with: without it no PR is ever opened
 		}
+		overrides.set("review", review);
 		UUID templateId = session.templateId() == null ? null : UUID.fromString(session.templateId());
 		String model = recommendedModel(verdict.path("recommendedModel").asText(""));
 

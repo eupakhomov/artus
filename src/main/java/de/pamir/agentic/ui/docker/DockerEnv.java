@@ -26,8 +26,12 @@ public final class DockerEnv {
 
 	public static Map<String, String> resolve(DockerSettings d, Function<String, String> hostEnv, JsonNode sessionEnvVars) {
 		Map<String, String> env = new LinkedHashMap<>();
-		for (String name : d.envPassthrough()) {
-			String value = hostEnv.apply(name);
+		for (String entry : d.envPassthrough()) {
+			// NAME passes the host's NAME; INNER=HOST passes the host's HOST under the name INNER (one secret, a repo that wants another name for it)
+			int eq = entry.indexOf('=');
+			String name = eq < 0 ? entry : entry.substring(0, eq);
+			String source = eq < 0 ? entry : entry.substring(eq + 1);
+			String value = hostEnv.apply(source);
 			if (value != null && !value.isEmpty()) {
 				env.put(name, rewriteLoopback(value));
 			}

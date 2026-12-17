@@ -148,6 +148,44 @@ class AutoActionsTest {
 	}
 
 	@Test
+	void anAutoStartedSessionGetsTheDefaultReviewLoopSoThatAPullRequestIsOpened() {
+		when(triage.find("TES-1")).thenReturn(Optional.of(row("ready", READY_ONE, null)));
+		when(reviewSettings.botProfiles()).thenReturn(List.of(new de.pamir.agentic.ui.review.BotProfile("moss-review", List.of("bot[bot]"), "on_open",
+				"on_push", null, "review", null, null, null, null, "all", java.util.Map.of())));
+
+		actions.start("TES-1", false);
+
+		ArgumentCaptor<JsonNode> overrides = ArgumentCaptor.forClass(JsonNode.class);
+		verify(launches).enqueueAuto(any(), overrides.capture(), any(), any());
+		JsonNode review = overrides.getValue().path("review");
+		assertThat(review.path("self").path("enabled").asBoolean()).isTrue();
+		assertThat(review.path("openPr").asText()).isEqualTo("auto");
+		assertThat(review.path("ci").path("fix").asBoolean()).isTrue();
+		assertThat(review.path("bot").path("enabled").asBoolean()).isTrue();
+		assertThat(review.path("bot").path("profile").asText()).isEqualTo("moss-review");
+	}
+
+	@Test
+	void withoutABotProfileTheDefaultLoopHasNoBotAndConfiguredReviewSettingsWin() {
+		when(triage.find("TES-1")).thenReturn(Optional.of(row("ready", READY_ONE, null)));
+		when(reviewSettings.botProfiles()).thenReturn(List.of());
+		actions.start("TES-1", false);
+		ArgumentCaptor<JsonNode> first = ArgumentCaptor.forClass(JsonNode.class);
+		verify(launches).enqueueAuto(any(), first.capture(), any(), any());
+		assertThat(first.getValue().path("review").path("bot").path("enabled").asBoolean()).isFalse();
+		assertThat(first.getValue().path("review").path("self").path("enabled").asBoolean()).isTrue();
+
+		org.mockito.Mockito.clearInvocations(launches);
+		JsonNode configured = mapper.readTree("{\"self\":{\"enabled\":false},\"openPr\":\"manual\",\"bot\":{\"enabled\":false},\"ci\":{\"fix\":true}}");
+		when(reviewSettings.defaults()).thenReturn(configured);
+		when(triage.find("TES-1")).thenReturn(Optional.of(row("ready", READY_ONE, null)));
+		actions.start("TES-1", false);
+		ArgumentCaptor<JsonNode> second = ArgumentCaptor.forClass(JsonNode.class);
+		verify(launches).enqueueAuto(any(), second.capture(), any(), any());
+		assertThat(second.getValue().path("review").path("openPr").asText()).isEqualTo("manual");
+	}
+
+	@Test
 	void noServiceSeveralOrAnUnsureOneStartAnAggregateThatDecides() {
 		String none = READY_ONE.replace("\"services\":[{\"name\":\"orders\",\"path\":\"/eco/orders\",\"why\":\"x\"}]", "\"services\":[]");
 		String unsure = READY_ONE.replace("\"confidence\":0.9", "\"confidence\":0.5");
