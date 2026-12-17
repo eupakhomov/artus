@@ -356,6 +356,31 @@ already has — `~/.claude.json` servers, installed Claude plugins, Codex plugin
 - **Codex sessions** get the same servers (a plugin's `.mcp.json` is carried as thread-scoped `mcp_servers`, nothing
   is installed into `~/.codex`), but no pre-approval — every call goes through the approval prompt.
 
+### 8f-1. Bridges: a host process behind an HTTP tool (BigQuery, an OAuth remote like Datadog)
+
+A Docker session cannot run a host stdio command, and a container must never hold your credentials. A catalog entry with a
+`bridge` block solves both: Artus runs a small loopback HTTP server on the host and the container only ever talks to Artus's own
+MCP proxy. Example (BigQuery through `mcp-proxy`, needs `uv` and `gcloud auth application-default login`):
+
+```json
+{"name":"bigquery-http","kind":"mcp","server":{"type":"http","url":"http://127.0.0.1:{port}/mcp"},
+ "enabledTools":["execute-query","describe-table"],
+ "notes":"Always LIMIT; never SELECT *; results are capped at ~16 KB.",
+ "bridge":{"command":"uvx","autostart":true,
+   "args":["mcp-proxy","--host","127.0.0.1","--port","{port}","--stateless","--","uvx","mcp-server-bigquery","--project","<project>","--location","<region>"]}}
+```
+
+An OAuth remote such as Datadog puts `mcp-remote` behind `mcp-proxy` (no `--stateless`: the remote needs a session):
+`["mcp-proxy","--host","127.0.0.1","--port","{port}","--","npx","-y","mcp-remote","https://mcp.datadoghq.eu/v1/mcp","--transport","http-only"]`.
+The first start opens a browser sign-in (Settings → Tools shows "needs sign-in" with the link); `mcp-remote` caches the token on the host.
+
+Behaviour: `{port}` is a free loopback port Artus picks and remembers across restarts; `autostart` starts it with the backend, otherwise the first session
+that selects the tool starts it; the MCP handshake is probed every 30 s and a dead process restarts with backoff (5 failures in a row → `failed`, restart it
+from Settings → Tools); output goes to `logs/bridge/<name>.log`; the process sees only `PATH`/`HOME`-class variables and the entry's own `env`, never the
+backend's environment. The bind address must be loopback (checked on save). A bridge runs as you and holds your credentials — add only commands you would
+run yourself. A bridge whose program (`uvx`, `npx`) is missing, failed or needs a sign-in is listed as a problem in Settings → Auto mode, and creating a
+session that selects it is a 400 naming the cause.
+
 ## 8g. Optional: run sessions in Docker (isolation)
 
 A Docker session runs its sidecar and agent inside a container, so `bypassPermissions` cannot reach the host

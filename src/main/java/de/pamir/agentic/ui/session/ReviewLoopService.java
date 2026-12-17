@@ -111,6 +111,12 @@ public class ReviewLoopService {
 		loopState.onForget(prRounds::forget);
 	}
 
+	/** Reads bot output that matches no strict signal of the profile; optional (tests, or no system session). */
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setBotClassifier(de.pamir.agentic.ui.review.BotOutputClassifier classifier) {
+		prRounds.setClassifier(classifier);
+	}
+
 	/** Phase 28 track X4: the 7.4 parent's group review. Resolved lazily — that service depends on this one. */
 	private ObjectProvider<ParentReviewService> parents;
 
@@ -611,8 +617,14 @@ public class ReviewLoopService {
 		return "Review the work of the developer session \"" + dev.name() + "\" (branch `" + dev.branch() + "`, base `" + dev.baseBranch()
 				+ "`). Your worktree is a detached checkout of its committed HEAD " + round.headSha() + ". Review exactly the range "
 				+ "`git diff " + mergeBase + ".." + round.headSha() + "` (and `git log` for the commits). Round 1 of "
-				+ LoopState.maxRounds(dev) + ".\n" + notesBlock(round) + "\nWhen done, call submit_review (sessionId " + "<yours, see your system prompt>"
+				+ LoopState.maxRounds(dev) + ".\n" + dodBlock(dev) + notesBlock(round) + "\nWhen done, call submit_review (sessionId " + "<yours, see your system prompt>"
 				+ ").";
+	}
+
+	/** The ticket's definition of done (phase 29), as reviewer criteria; empty for a session that has none. */
+	private static String dodBlock(SessionEntity dev) {
+		String block = de.pamir.agentic.ui.auto.Dod.reviewBlock(dev.dod());
+		return block.isEmpty() ? "" : block + "\n";
 	}
 
 	private String followUpPrompt(SessionEntity dev, Round round, Round previous, String mergeBase, boolean ancestor) {
@@ -629,7 +641,7 @@ public class ReviewLoopService {
 			sb.append("\nYour previous findings: ");
 			previous.findings().forEach(f -> sb.append("[").append(f.path("id").asText()).append("] ").append(f.path("path").asText()).append("; "));
 		}
-		sb.append('\n').append(notesBlock(round)).append("\nReport with submit_review again.");
+		sb.append('\n').append(dodBlock(dev)).append(notesBlock(round)).append("\nReport with submit_review again.");
 		return sb.toString();
 	}
 

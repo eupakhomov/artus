@@ -216,6 +216,10 @@ final class GroupReviews {
 		sb.append("Report once with submit_review (sessionId: yours, see your system prompt): verdict, summary and findings ")
 				.append("[{service, severity, path, line, body}], service being one of: ")
 				.append(String.join(", ", set.findingServices())).append(".\n");
+		String dod = de.pamir.agentic.ui.auto.Dod.reviewBlock(c.dod());
+		if (!dod.isEmpty()) {
+			sb.append(dod).append('\n');
+		}
 		sb.append(notesBlock(round));
 		return sb.toString();
 	}

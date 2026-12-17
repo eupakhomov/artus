@@ -90,4 +90,26 @@ class DockerSettingsTest {
 			org.assertj.core.api.Assertions.assertThat(DockerSettings.requireImage(ok)).isEqualTo(ok);
 		}
 	}
+
+	@Test
+	void anAliasPassesOneHostVariableUnderAnotherNameAndNeverPutsTheValueInTheSettings() {
+		DockerSettings d = with(List.of(), List.of("GITHUB_TOKEN_PRIVATE_REPO=ORG_GRADLE_PROJECT_githubTokenPrivateRepo", "PLAIN"), List.of("X=1"), "bridge", null, null).validated();
+
+		java.util.Map<String, String> env = DockerEnv.resolve(d, name -> switch (name) {
+			case "ORG_GRADLE_PROJECT_githubTokenPrivateRepo" -> "tok";
+			case "PLAIN" -> "p";
+			default -> null;
+		}, null);
+
+		assertThat(env).containsEntry("GITHUB_TOKEN_PRIVATE_REPO", "tok").containsEntry("PLAIN", "p").doesNotContainKey("ORG_GRADLE_PROJECT_githubTokenPrivateRepo");
+		assertThat(d.envPassthrough()).doesNotContain("tok");
+		// a host variable that is not set simply passes nothing
+		assertThat(DockerEnv.resolve(d, name -> null, null)).doesNotContainKey("GITHUB_TOKEN_PRIVATE_REPO");
+	}
+
+	@Test
+	void aMalformedAliasIsRefused() {
+		assertThatThrownBy(() -> with(List.of(), List.of("A=b c"), List.of(), "bridge", null, null).validated()).hasMessageContaining("INNER=HOST");
+		assertThatThrownBy(() -> with(List.of(), List.of("=X"), List.of(), "bridge", null, null).validated()).hasMessageContaining("INNER=HOST");
+	}
 }

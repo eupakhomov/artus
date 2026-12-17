@@ -54,6 +54,8 @@ public class TicketLaunchService {
 	private final ObjectMapper mapper;
 	private final AtomicBoolean running = new AtomicBoolean();
 	private volatile boolean recovered;
+	private org.springframework.context.ApplicationEventPublisher events; // null in unit tests
+	private de.pamir.agentic.ui.auto.AutoSettingsService autoSettings; // null in unit tests
 
 	public TicketLaunchService(TicketLaunchRepository launches, TicketImportService imports, SessionService sessionService, GitWorktreeService worktrees,
 							   SettingsService settings, SettingsRepository settingsStore, ObjectMapper mapper) {
@@ -66,7 +68,41 @@ public class TicketLaunchService {
 		this.mapper = mapper;
 	}
 
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setEvents(org.springframework.context.ApplicationEventPublisher events) {
+		this.events = events;
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setAutoSettings(de.pamir.agentic.ui.auto.AutoSettingsService autoSettings) {
+		this.autoSettings = autoSettings;
+	}
+
 	// ------------------------------------------------------------------ requests
+
+	/**
+	 * Phase 29: queues a launch for auto mode. Same queue as the board's, but {@code origin = 'auto'} makes it keep the reserved slots free
+	 * and respect the in-flight cap, and it carries the router's definition of done. A ticket whose launch is in flight is returned, not queued twice.
+	 */
+	public Launch enqueueAuto(Item item, JsonNode overrides, UUID templateId, JsonNode dod) {
+		if (item.ticketRef() == null || item.ticketRef().isBlank()) {
+			throw new IllegalArgumentException("every item needs a ticketRef");
+		}
+		String ref = item.ticketRef().strip().toUpperCase(java.util.Locale.ROOT);
+		for (Launch l : launches.pending()) {
+			if (l.ticketRef().equals(ref) && !TicketLaunchRepository.FAILED.equals(l.state())) {
+				return l;
+			}
+			if (l.ticketRef().equals(ref)) {
+				launches.delete(l.id()); // an earlier failure of this ticket is superseded, as on the board
+			}
+		}
+		Launch launch = launches.insert(ref, item.title(), item.team(), item.servicePaths() == null ? List.of() : item.servicePaths(),
+				blank(item.baseBranch()), blank(item.branch()), blank(item.prompt()), blank(item.model()), overrides, templateId,
+				TicketLaunchRepository.ORIGIN_AUTO, dod);
+		kick();
+		return launch;
+	}
 
 	public List<Launch> enqueue(List<Item> items, JsonNode overrides, UUID templateId) {
 		if (items == null || items.isEmpty()) {
@@ -185,6 +221,11 @@ public class TicketLaunchService {
 			launches.setNote(launch.id(), WAITING_FOR_SLOT);
 			return false;
 		}
+		String hold = autoHold(launch);
+		if (hold != null) {
+			launches.setNote(launch.id(), hold);
+			return true; // this one waits; a board launch behind it may still go
+		}
 		if (!launches.transition(launch.id(), TicketLaunchRepository.QUEUED, TicketLaunchRepository.IMPORTING, null, null)) {
 			return true; // somebody else moved it
 		}
@@ -201,6 +242,9 @@ public class TicketLaunchService {
 			SessionEntity session = create(current);
 			launches.started(launch.id(), session.id());
 			rememberServices(current);
+			if (events != null) {
+				events.publishEvent(new TicketLaunched(launch.id(), launch.ticketRef(), current.origin(), session.id()));
+			}
 			log.info("ticket {} launched as session {}", launch.ticketRef(), session.id());
 		} catch (RuntimeException e) {
 			String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -215,11 +259,32 @@ public class TicketLaunchService {
 		return true;
 	}
 
+	/**
+	 * Why an auto-origin launch must wait although a session slot is free (proposal 18), or null: it keeps {@code reserveSlots} of the cap free for
+	 * interactive work, and at most {@code maxInFlight} auto sessions may be open without a pull request. Board launches are not held.
+	 */
+	String autoHold(Launch launch) {
+		if (!launch.auto() || autoSettings == null) {
+			return null;
+		}
+		var limits = autoSettings.current().limits();
+		if (sessionService.liveSessionCount() >= sessionService.maxSessions() - limits.reserveSlots()) {
+			return "waiting — auto mode keeps " + limits.reserveSlots() + " session slot(s) free for interactive work";
+		}
+		if (sessionService.countOpenWithoutPr(launches.autoSessionIds()) >= limits.maxInFlight()) {
+			return "waiting — " + limits.maxInFlight() + " auto session(s) are still open without a pull request";
+		}
+		return null;
+	}
+
 	// ------------------------------------------------------------------ creating the session
 
 	SessionEntity create(Launch l) {
 		ObjectNode overrides = l.overrides() instanceof ObjectNode o ? o.deepCopy() : mapper.createObjectNode();
 		overrides.put("ticketRef", l.ticketRef());
+		if (l.dod() != null && !l.dod().isNull() && !l.dod().isEmpty()) {
+			overrides.set("dod", l.dod()); // phase 29: carried to session.dod for the reviewers and the PR body
+		}
 		if (blank(l.model()) != null && blank(overrides.path("model").asText(null)) == null) {
 			overrides.put("model", l.model());
 		}

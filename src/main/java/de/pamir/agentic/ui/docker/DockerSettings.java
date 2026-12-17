@@ -84,9 +84,12 @@ public record DockerSettings(
 		List<String> mounts = clean(extraMounts);
 		mounts.forEach(DockerSettings::parseMount);
 		List<String> pass = clean(envPassthrough);
-		for (String name : pass) {
-			if (!ENV_NAME.matcher(name).matches()) {
-				throw new IllegalArgumentException("env passthrough '" + name + "' is not a valid variable name");
+		for (String entry : pass) {
+			int eq = entry.indexOf('=');
+			String name = eq < 0 ? entry : entry.substring(0, eq);
+			String source = eq < 0 ? entry : entry.substring(eq + 1);
+			if (!ENV_NAME.matcher(name).matches() || !ENV_NAME.matcher(source).matches()) {
+				throw new IllegalArgumentException("env passthrough '" + entry + "' must be a variable name, or INNER=HOST to pass the host's HOST variable as INNER");
 			}
 		}
 		List<String> overrides = clean(envOverrides);

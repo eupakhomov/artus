@@ -621,7 +621,7 @@ self_queued ─► self_reviewing ─► self_fixing ─┐ request_review: new 
 ```
 
 **Components** (`session/`: `ReviewLoopService`, `ReviewLoopMcpTools`, `ReviewPrService`, `Untrusted`; `review/`: `ReviewConfig`,
-`ReviewSettingsService`, `ReviewRoundRepository`, `BotProfile`, `BotReviewDetector`, `FindingsStrategies`, `BotTemplate`; REST in `web/ReviewLoopController`
+`ReviewSettingsService`, `ReviewRoundRepository`, `BotProfile`, `BotReviewDetector` (+ `BotOutputClassifier` / `LlmBotOutputClassifier` for output that matches no strict signal), `FindingsStrategies`, `BotTemplate`; REST in `web/ReviewLoopController`
 and `ReviewSettingsController`). All mutation of one loop runs under that loop's lock; the slow parts (`gh`, push, draft turn) run outside it and apply
 their result only if the loop is still waiting for it. Event listeners (`TurnSettled`, `SessionClosed`) hand off to a virtual thread first — they are
 invoked under a session lock and would deadlock against the loop lock.
@@ -677,6 +677,31 @@ children were only exercised in unit tests, the reviewer's `export-ignore`d file
 **Known gaps.** CI log text for runs whose logs `gh run view --log-failed` cannot fetch (the finding then has only the check links); budget
 exhaustion holds messages (the queue) but does not move the loop to `awaiting_user` with a budget note; `rest.demo.ts` has none of this (501);
 multi-service snapshots, aggregate/7.4 integration reviews (Track X) and the ticket board (Track T) are not built.
+
+## 3o. Auto mode (Phase 29)
+
+Pipeline, one row per ticket in `ticket_triage` (V30, `acted_runs` V32): `AutoModeService` (60 s tick) polls Linear by filter (`LinearApiClient.listByFilter`: team/project
+optional — a label-only filter matches the label in every team and project — all labels, workflow state types), queues a ticket when its content hash (title +
+description + other people's comments) is new or changed (`TriageDecisions`), and starts **one router at a time** (`limits.maxRouters`, default 1) while there is room
+(`reserveSlots`), budget (`dailyBudgetUsd`) and no long launch queue (`queueLimit`). The router is a `triage` session (`TriageService`): scratch dir only, always Docker,
+hidden, never bypass, read-only tools + the catalog data tools named in `router.tools` (BigQuery, Datadog — through managed bridges, §8f-1 of DEPLOY.md), every other
+prompt auto-denied; it reports with the backend-answered tool `submit_triage` (verdict `ready` + DoD / `needs_info` + questions / `rejected`, confidence, service hints).
+Ticket text reaches it wrapped with `Untrusted.wrap`.
+
+Acting on a verdict (`AutoActions`, the only code that writes to Linear): *post questions* (label + one comment, edited in place) and *start* (a `ticket_launch` with
+`origin = 'auto'` and the DoD → `TicketLaunchService`, held by `autoHold` while live sessions ≥ `ARTUS_MAX_SESSIONS − reserveSlots` or `maxInFlight` auto sessions are open
+without a PR; one service with enough confidence = development session, otherwise an aggregate; Docker + the configured permission mode; on session start the ticket moves
+to the started state and the needs-info label goes). The DoD is stored on the session (`session.dod`, V31) and reaches the kickoff prompt, the review loops' prompts and the
+PR body (`auto/Dod`).
+
+Modes: `off` (nothing runs; also the kill switch — topbar chip), `shadow` (triage only), `approve` (the board's / Slack's Start · Post questions · Start anyway),
+`auto` (`AutoModeService.actOnVerdicts`: every verdict is acted on once — `acted_runs` — questions posted, a `ready` verdict at or above `confidence` launched, a less sure
+one waits with a note; switching *to* auto leaves earlier verdicts to a click, `AutoModeChanged`). An auto-launched aggregate's `plan_children` prompt is answered by the
+backend only while the mode is `auto` (`AutoPlanGate` → `AutoPlanApproval`, `SessionService.autoApprovePlan`; the tool still validates the plan itself); journal
+`plan_auto_approved`. Slack: `SlackTriageCards` posts a card per verdict (buttons only in `approve`) and thread lines for what was done (`AutoEvents`).
+
+Managed bridges (`tools/BridgeSupervisor`): see DEPLOY.md §8f-1 — the supervised host process behind an `http` catalog entry; its state gates the router (auto-mode
+`problems()`) and session creation.
 
 ## 4. Backlog implementation sketches (remaining: 5.4, 5.6–5.8, 5.10–5.11)
 

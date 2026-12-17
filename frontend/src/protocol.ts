@@ -822,6 +822,37 @@ export interface DiagramStatus {
 }
 
 /** One tool-catalog entry (phase 26): an MCP server, or a reference to an installed plugin directory. */
+export type BridgeState = 'STOPPED' | 'STARTING' | 'RUNNING' | 'NEEDS_SIGN_IN' | 'FAILED';
+
+export interface BridgeStatus {
+  name: string;
+  state: BridgeState;
+  pid: number | null;
+  port: number | null;
+  url: string | null;
+  signInUrl: string | null;
+  lastProbeAt: string | null;
+  error: string | null;
+  lastLines: string[];
+}
+
+export interface BridgeView {
+  name: string;
+  status: BridgeStatus | null;
+  /** the first word of the bridge command when it is not on this host's PATH */
+  missingProgram: string | null;
+  autostart: boolean;
+}
+
+export interface BridgeSpec {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  port?: number | null;
+  autostart: boolean;
+  signInPattern?: string;
+}
+
 export interface ToolEntry {
   name: string;
   kind: 'mcp' | 'plugin';
@@ -832,6 +863,10 @@ export interface ToolEntry {
   preApprove: boolean;
   /** phase 27: the server's command exists inside the Docker image (a `url` server needs no flag) */
   docker?: boolean;
+  /** usage notes appended to the system prompt of every session/router that selects this tool */
+  notes?: string;
+  /** host process Artus supervises behind this http entry (phase 29 managed bridges); `{port}` in args and url is the port Artus picked */
+  bridge?: BridgeSpec | null;
   source: 'claude' | 'codex' | null;
   path: string | null;
 }
@@ -870,4 +905,90 @@ export function catalogModelFor(models: ModelInfo[], model: string | null | unde
   return models
     .filter((c) => c.id.endsWith('[1m]') === extended && m.includes(c.id.replace('[1m]', '').toLowerCase()))
     .sort((a, b) => b.id.length - a.id.length)[0];
+}
+
+// ---- phase 29: auto mode ----
+
+export type AutoMode = 'off' | 'shadow' | 'approve' | 'auto';
+
+export interface AutoFilter {
+  team: string | null;
+  project: string | null;
+  labels: string[];
+  /** Linear workflow state types: triage | backlog | unstarted | started */
+  states: string[];
+}
+
+export interface AutoConfig {
+  mode: AutoMode;
+  filters: AutoFilter[];
+  pollMinutes: number;
+  rubric: string;
+  confidence: number;
+  router: { model: string; effort: string; tools: string[] };
+  session: { templateId: string | null; tools: string[]; review: Record<string, unknown> | null; dockerImage: string | null; costBudgetUsd: number | null; permissionMode: string };
+  linear: { needsInfoLabel: string; assignOnStart: boolean; startedState: string; prOpenedState: string | null };
+  limits: { maxInFlight: number; dailyBudgetUsd: number; reserveSlots: number; queueLimit: number; maxRouters?: number | null };
+}
+
+export interface AutoSettingsView {
+  config: AutoConfig;
+  /** why auto mode cannot run in this environment right now (empty = it can) */
+  problems: string[];
+  toolNames: string[];
+}
+
+export interface AutoStatus {
+  mode: AutoMode;
+  problems: string[];
+  lastPollAt: string | null;
+  lastPollError: string | null;
+  lastPollTickets: number;
+  spentToday: number;
+  dailyBudgetUsd: number;
+  budgetReached: boolean;
+  queued: number;
+  triaging: number;
+  /** a banner: why nothing new starts (cannot run / daily budget reached), else null */
+  paused: string | null;
+}
+
+export type TriageState = 'queued' | 'triaging' | 'ready' | 'needs_info' | 'rejected' | 'approved' | 'launched' | 'skipped' | 'failed';
+
+export interface TriageVerdict {
+  verdict: 'ready' | 'needs_info' | 'rejected';
+  summary: string;
+  confidence: number;
+  dod: { item: string; check: string }[];
+  questions: string[];
+  services: { name: string; path: string; why: string }[];
+  droppedServices: string[];
+  branchName?: string;
+  kickoffPrompt?: string;
+  recommendedModel?: string;
+}
+
+export interface TicketTriage {
+  ticketRef: string;
+  title: string | null;
+  state: TriageState;
+  verdict: TriageVerdict | null;
+  routerSessionId: string | null;
+  /** set once questions were posted to Linear (the same comment is edited on a re-post) */
+  commentId?: string | null;
+  note: string | null;
+  costUsd: number;
+  /** every earlier verdict of this ticket: [{at, state, verdict}] */
+  runs: { at: string; state: string; verdict: TriageVerdict }[];
+  updatedAt: string;
+}
+
+export interface AutoMatchedTicket {
+  ref: string;
+  title: string;
+  state: string;
+  team: string | null;
+  project: string | null;
+  labels: string[];
+  assignedToOther: boolean;
 }

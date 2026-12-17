@@ -1,4 +1,4 @@
-import type { Envelope, AssetKind, AuthStatus, ChangeList, ChangedFileView, DiagramStatus, DiagramType, ChildCloseResult, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ReviewConfigBlock, ReviewFinding, ReviewLoopView, ReviewSettings, ScanResult, TicketBoard, TicketLaunch, TicketLaunchItem, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
+import type { BridgeView, Envelope, AssetKind, AuthStatus, AutoConfig, AutoMatchedTicket, AutoSettingsView, AutoStatus, TicketTriage, ChangeList, ChangedFileView, DiagramStatus, DiagramType, ChildCloseResult, DiagramView, DockerSettings, DockerStatus, FilledMeta, ImportItemResult, LibraryAsset, LibraryAssetContent, LibrarySearchHit, LibrarySource, MemoryDoc, MemoryDocDetail, MemoryEpisode, MemoryProposal, MemoryProposedOp, MemorySearchHit, PrInfo, ProviderView, ReviewConfigBlock, ReviewFinding, ReviewLoopView, ReviewSettings, ScanResult, TicketBoard, TicketLaunch, TicketLaunchItem, ServiceProfileView, ServicesResponse, SessionDetail, SessionEntity, SessionSummary, Settings, SkillProposalMeta, SlackStatus, StaleSession, Template, TicketList, ToolCandidate, ToolCatalogRow, ToolEntry, ToolProbeResult, TurnUsage } from '../protocol';
 
 let authToken: string | null = localStorage.getItem('artus.token');
 
@@ -133,6 +133,17 @@ export const api = {
   /** only the fields present change */
   saveReviewSettings: (patch: { defaults?: Partial<ReviewConfigBlock>; botProfiles?: unknown[] }) =>
     request<ReviewSettings>('PATCH', '/api/review/settings', patch),
+  /** phase 29: auto mode — settings (with why it cannot run here), runtime status, what was triaged, and the board's actions */
+  autoSettings: () => request<AutoSettingsView>('GET', '/api/auto/settings'),
+  saveAutoSettings: (patch: Partial<AutoConfig>) => request<AutoSettingsView>('PATCH', '/api/auto/settings', patch),
+  autoStatus: () => request<AutoStatus>('GET', '/api/auto/status'),
+  autoTriage: () => request<TicketTriage[]>('GET', '/api/auto/triage'),
+  autoPreview: () => request<AutoMatchedTicket[]>('GET', '/api/auto/preview'),
+  autoPoll: () => request<null>('POST', '/api/auto/poll'),
+  retriageTicket: (ref: string) => request<null>('POST', `/api/auto/triage/${encodeURIComponent(ref)}/retriage`),
+  startTicket: (ref: string, anyway = false) => request<null>('POST', `/api/auto/triage/${encodeURIComponent(ref)}/start`, { anyway }),
+  postQuestions: (ref: string) => request<null>('POST', `/api/auto/triage/${encodeURIComponent(ref)}/post-questions`),
+  skipTicket: (ref: string) => request<null>('POST', `/api/auto/triage/${encodeURIComponent(ref)}/skip`),
   dockerSettings: () => request<DockerSettings>('GET', '/api/docker/settings'),
   /** partial: only the fields present change */
   saveDockerSettings: (patch: Partial<DockerSettings>) => request<DockerSettings>('PUT', '/api/docker/settings', patch),
@@ -140,6 +151,9 @@ export const api = {
     request<DockerStatus>('GET', `/api/docker/status${image ? `?image=${encodeURIComponent(image)}` : ''}`),
   toolCatalog: () => request<ToolCatalogRow[]>('GET', '/api/tools/catalog'),
   saveToolCatalog: (entries: ToolEntry[]) => request<ToolCatalogRow[]>('PUT', '/api/tools/catalog', entries),
+  toolBridges: () => request<BridgeView[]>('GET', '/api/tools/bridges'),
+  restartBridge: (name: string) => request<null>('POST', `/api/tools/bridges/${encodeURIComponent(name)}/restart`),
+  stopBridge: (name: string) => request<null>('POST', `/api/tools/bridges/${encodeURIComponent(name)}/stop`),
   testTool: (name: string) => request<Record<string, ToolProbeResult>>('POST', '/api/tools/test', { name }),
   importableTools: () => request<ToolCandidate[]>('GET', '/api/tools/import'),
   sessionChanges: (sessionId: string) => request<ChangeList>('GET', `/api/sessions/${sessionId}/changes`),

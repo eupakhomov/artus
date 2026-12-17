@@ -22,6 +22,7 @@ else (config prefix, package, DB name, file names) uses the new name only.
 │  ├─ ARCHITECTURE.md      # As-built architecture + backlog implementation sketches
 │  ├─ DEPLOY.md            # Deploying on macOS — prereqs, run, update, optional integrations
 │  ├─ SLACK.md             # Slack app setup, tokens, env vars, troubleshooting (phase 18)
+│  ├─ AUTO-MODE.md         # auto mode (phase 29): the flow, what must be in place, minimal settings, bring-up checklist
 │  └─ DEMO-MEDIA.md        # Re-shooting the demo screenshots + screencast (phase 24)
 ├─ AGENTS.md               # same guide for Codex — keep it in sync with this file
 └─ CLAUDE.md               # this file
@@ -477,7 +478,7 @@ bot profile (`review.bot-profiles` setting; Settings → Review) names the login
 strategy** (`review/FindingsStrategies`: `all`, `inline`, `inline+sections`, `sections` + parameters) that says how *this* bot's layout
 becomes findings — a new bot is new parameters or one new strategy, not new detector code (`BotReviewDetector` is pure and tested against the
 recorded output of a real bot; the default `moss-review` profile = inline comments + the "not posted inline" section of its sticky summary,
-a round with nothing to report only edits that summary → `cleanPattern`). Bot findings (`source: bot`) and failing CI (`source: ci`: check
+a round with nothing to report only edits that summary → `cleanPattern`). **Bot output is read, not matched by wording** (`BotOutputClassifier`/`LlmBotOutputClassifier`): a PR review by the bot or a `cleanPattern` match stays the strict, free signal; when the bot wrote anything after the round started, went quiet and neither matches (a sticky summary with findings only "not posted inline", "no issues found" vs "no open findings", a review-limit notice), `BotReviewDetector` returns `UNCERTAIN` and `PrRounds.resolveUncertain` has the background system lane classify the (untrusted-wrapped) text → `finished` (findings or clean) / `in_progress` (keep waiting) / `limit_reached` (post the trigger comment once, restarting the round, then `awaiting_user`); cached per text hash, journal `bot_output_classified`; classifier unavailable → the profile's strategy reading (findings = ready, none = wait until the timeout). Bot findings (`source: bot`) and failing CI (`source: ci`: check
 names + log tails, own cap `ci.maxRounds`, never twice for one head) reach the agent as untrusted data; its next `request_review` makes
 **Artus push** (a Docker session has no git credentials), post the trigger comment if the profile needs one and start the next bot round
 (`bot.maxRounds`); no new commit = declined = done. **Declining** (`request_review` with nothing new committed) is CI-aware: while CI has not passed it goes back to `bot_waiting` (Artus keeps watching CI and writes to the agent only for a failure that needs a code change) and ends the loop only once CI is green or not tracked. A developer that ends its turn **twice** without calling the tool is reminded once (the text says that explaining in prose does not end the loop); the second time, if its worktree is clean and HEAD is the commit the findings were about, Artus treats it as declining (`ReviewLoopService.declineWhenNothingNew`) — anything newer or uncommitted stays with the user (a Continue would push it). **Report-only checks:** CI checks whose name contains one of `review.ci.reportOnly` (default `cve`, `vulnerab`, `wiz`, `trivy`, `snyk`; `[]` switches it off) are vulnerability/compliance gates code edits do not fix — when only those are red no fix round starts: the agent gets one message to report the check, link and log findings and stop, the loop is `done` (`ci_report_only` event + warning); mixed with a real failure they are left out of the findings. A loop in `bot_waiting` says what is outstanding (`waitingOn`: "bot: done (found nothing) · CI: running" — review panel and ticket board). `done` needs the bot finished and CI green (a PR that still has **no check at all** 15 min
@@ -682,7 +683,7 @@ effect on the next use with no backend restart.
   Web fetch / Notebook edit) over `disallowedTools`: ticking one sends the *rest* of `DEFAULT_DISALLOWED_TOOLS`, so the
   others stay blocked; hidden for a provider whose `/api/providers` capabilities report `toolPresets: false`.
   `sidecar-codex/capabilities.json` is **generated** from `CODEX_CAPABILITIES` in `src/protocol.ts` by `npm run build`
-  — edit the TypeScript, never the JSON.
+  — edit the TypeScript, never the JSON. **Managed bridges** (phase 29, `docs/plan/phase-29-auto-mode.md`, `docs/DEPLOY.md` §8f-1): an `http` entry may carry a `bridge` block (`command`, `args`, `env`, `port`, `autostart`, `signInPattern`) — `BridgeSupervisor` starts that host process on a loopback port (`{port}` in the url/args), probes it, restarts it with backoff, stops it with the backend (env = `PATH`/`HOME`-class + the entry's own); `ToolCatalogService.resolve` writes the real url; `GET /api/tools/bridges`, `POST …/{name}/restart|stop`, state chips in Settings → Tools. Per-entry **usage notes** (`notes`) are appended to the system prompt of every session/router that selects the tool.
 - **Docker** (Settings dialog → "Docker"; phase 27 track A, `docs/plan/phase-27-docker-and-aggregate-sessions.md`, setup in
   `docs/DEPLOY.md` §8g; `docker.config` setting, own REST under `/api/docker/{settings,status}`) — run a session's whole sidecar
   in `docker run -i` (`DockerCommandBuilder`/`DockerLauncher`; no protocol change). `session.docker_enabled`/`docker_image` are
@@ -698,7 +699,7 @@ effect on the next use with no backend restart.
   only in the session's worktree root — the nested repo's child git is refused) plus pinned `core.fsmonitor=false`,
   `diff.ignoreSubmodules=all`, `submodule.recurse=false`. Which cwd is guarded is looked up per call (Docker sessions not CLOSED;
   a failed lookup guards); an unbuildable guard refuses git there and refuses Docker creation. Consequence: a Docker session's
-  real submodules are not recursed into (and a push to a *local-path* remote fails). The container's repo git config is
+  real submodules are not recursed into (and a push to a *local-path* remote fails). **Every push Artus does** (`GitOpsService.push`: Git panel, `request_review`, Retry, PR opening) first fetches the branch on the host and rebases the unpushed local commits onto a remote that moved (a CI formatting commit, a human fix) — never forced; dirty worktree or branch not on the remote yet = plain push as before; a conflict aborts the rebase (worktree untouched) and fails with the files named. Agents are not told to `git pull` themselves: a Docker session has no remote or credentials. The container's repo git config is
   read-only, so the agent is told (`SessionConfigFactory.DOCKER_GIT_NOTE`): no remotes/upstreams/`git config`/submodule init,
   commit but never push — pushing happens outside (Git panel, or Artus for an aggregate task); a Docker session's
   `spawn_child_session` child is Docker too (never a host fallback); skills/agents are **copied** into the worktree instead of
@@ -760,6 +761,24 @@ effect on the next use with no backend restart.
   `POST /api/tickets/launches/{id}/retry`, `DELETE …`); a restart redoes an `importing` row and marks a `starting` one failed rather than guess (it may have created
   the session). A ticket whose launch is still in flight is not queued twice (the existing launch is returned). No writes to Linear; no standalone review
   sessions from the board.
+- **Auto mode** (phase 29, `docs/plan/phase-29-auto-mode.md`; **all gates implemented (S shadow, P approve, A auto)** — in `approve` the ticket board's Auto section offers Start / Post questions / Start anyway (`AutoActions`: Linear label+comment, state change, Docker sessions carrying the verdict's definition of done via `session.dod`, auto launches held by `reserveSlots`/`maxInFlight`; V31), gate A: in `auto` every verdict is acted on once without a click (`AutoModeService.actOnVerdicts`, `ticket_triage.acted_runs` V32; questions posted, `ready` at/above `confidence` launched, less sure waits with a note; switching *to* auto leaves earlier verdicts to a click), an auto-launched aggregate's `plan_children` prompt is answered by the backend only while the mode is `auto` (`AutoPlanGate`; journal `plan_auto_approved`), the topbar chip `AutoModeChip` is the kill switch, `SlackTriageCards` posts a card per verdict (buttons only in `approve`); one router at a time by default (`limits.maxRouters` 1); a filter with neither team nor project matches its labels workspace-wide; Settings dialog → "Auto mode",
+  `auto.config` setting, `GET|PATCH /api/auto/settings`, runtime `GET /api/auto/{status,triage,preview}`, `POST /api/auto/poll`, `/triage/{ref}/{retriage,skip}`;
+  V30 `ticket_triage`; needs `ARTUS_LINEAR_API_KEY` (OAuth mode cannot run it) and a usable Docker setup) — `AutoModeService` ticks every 60 s and polls
+  Linear every `pollMinutes` (`LinearApiClient.listByFilter`: team/project + **every** label + workflow state types, paginated). Per ticket one
+  `ticket_triage` row; a ticket is (re)queued only when its **content hash** (title + description + other people's comments — never `updatedAt`, never the
+  API key owner's own comments) is new or changed (`TriageDecisions`); tickets assigned to someone else, with an open session or a launch in flight, or
+  `skipped` are left alone. A queued row gets a **router**: `sessionType: triage` (`TriageService`, session package for `Untrusted`) — scratch dir only
+  (`scratchOnly()`, repo `(triage)`), **always Docker** (creation is a 400 otherwise), hidden, never bypass, Claude only, read-only `allowedTools` + the
+  catalog data tools named in `router.tools` as `mcp__<name>`, every other prompt auto-denied (`autoDenyForLoopReviewer`, `ROUTER_DENIAL`), excluded from
+  history / `lastSessionConfig`, no Slack/reflection/code-intel, `spawn_child_session` refused. It reports through the backend-answered MCP tool
+  `submit_triage(verdict ready|needs_info|rejected, summary, confidence, dod[], services[], questions[], branchName?, kickoffPrompt?, recommendedModel?)`
+  (`TriageMcpTools`; validated in `TriageService.validate` — a ready ticket needs a DoD, needs_info 1–5 questions; unknown service hints are dropped, and
+  naming no service is fine: decision D10, an unknown-services ticket becomes an aggregate in gate P). A silent router is reminded once, then its row fails;
+  a router that reported is closed when its turn settles; `reconcile()` (every tick) fails/re-queues rows whose router is gone or crashed. Ticket text reaches
+  the router wrapped with `Untrusted.wrap`. Capacity: a router starts only while live sessions < `ARTUS_MAX_SESSIONS − reserveSlots`, at most
+  `limits.maxInFlight` at once (gate S meaning), and not once today's router cost (journal, running ones included) reaches `dailyBudgetUsd`. Only `off` and
+  `shadow` can be saved so far; **shadow writes nothing to Linear and starts no session other than routers**. The ticket board shows an "Auto" section
+  (status line, verdict chip with confidence, details: summary/DoD/questions, Re-triage, Skip) — its tickets need not be assigned to you.
 - **OAuth toggle** (Settings dialog → "Linear integration") — alternative to
   `ARTUS_LINEAR_API_KEY` for SSO-gated Linear accounts (e.g. Google identity): omits
   the Authorization header, relying on the ambient `claude` CLI's own cached OAuth

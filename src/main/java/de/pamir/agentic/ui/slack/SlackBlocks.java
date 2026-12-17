@@ -38,6 +38,12 @@ final class SlackBlocks {
 	static final String BLOCK_PERM = "perm";
 	static final String BLOCK_PLAN = "plan";
 	static final String BLOCK_ASK = "ask";
+	/** Phase 29 auto mode: a triage verdict's card. Its block id is {@code triage:<ticketRef>}. */
+	static final String BLOCK_TRIAGE = "triage";
+	static final String TRIAGE_START = "auto_start";
+	static final String TRIAGE_START_ANYWAY = "auto_start_anyway";
+	static final String TRIAGE_QUESTIONS = "auto_questions";
+	static final String TRIAGE_SKIP = "auto_skip";
 
 	static final int SECTION_MAX = 2900;        // Slack's limit is 3000 chars of mrkdwn per section
 	static final int PLAN_INLINE_MAX = 12_000;  // longer plans: first chunk inline + the rest as a snippet
@@ -176,6 +182,60 @@ final class SlackBlocks {
 	}
 
 	// ------------------------------------------------------------------ notices
+
+	/** What a triage card shows; every text is router- or ticket-written, so it is escaped and clipped here. */
+	record TriageCard(String ticketRef, String title, String url, String state, double confidence, String summary, java.util.List<String> dod,
+					  java.util.List<String> questions, String mode, java.util.List<String> buttons, String footer) {
+	}
+
+	/** {@code buttons} ∈ {start, start_anyway, questions, skip}; an empty list = information only (shadow / auto). */
+	static SlackMessage triageCard(TriageCard c) {
+		ArrayNode blocks = MAPPER.createArrayNode();
+		String chip = switch (c.state()) {
+			case "ready" -> ":white_check_mark: ready";
+			case "needs_info" -> ":question: needs info";
+			case "rejected" -> ":no_entry_sign: rejected";
+			default -> esc(c.state());
+		};
+		String head = "<" + c.url() + "|" + esc(c.ticketRef()) + ">  " + esc(c.title() == null ? "" : c.title()) + "\n*" + chip + "* · "
+				+ Math.round(c.confidence() * 100) + "% · auto mode `" + esc(c.mode()) + "`";
+		blocks.add(section(SlackToolSummary.truncate(head, SECTION_MAX)));
+		if (c.summary() != null && !c.summary().isBlank()) {
+			blocks.add(section(SlackToolSummary.truncate("> " + esc(c.summary()).replace("\n", "\n> "), SECTION_MAX)));
+		}
+		if (!c.dod().isEmpty()) {
+			StringBuilder sb = new StringBuilder("*Definition of done*");
+			c.dod().forEach(d -> sb.append("\n• ").append(esc(d)));
+			blocks.add(section(SlackToolSummary.truncate(sb.toString(), SECTION_MAX)));
+		}
+		if (!c.questions().isEmpty()) {
+			StringBuilder sb = new StringBuilder("*Questions*");
+			c.questions().forEach(q -> sb.append("\n• ").append(esc(q)));
+			blocks.add(section(SlackToolSummary.truncate(sb.toString(), SECTION_MAX)));
+		}
+		if (!c.buttons().isEmpty()) {
+			ArrayNode elements = MAPPER.createArrayNode();
+			for (String which : c.buttons()) {
+				switch (which) {
+					case "start" -> elements.add(button(TRIAGE_START, "Start", c.ticketRef(), "primary", null));
+					case "questions" -> elements.add(button(TRIAGE_QUESTIONS, "Post questions", c.ticketRef(), "primary", null));
+					case "start_anyway" -> {
+						ObjectNode b = button(TRIAGE_START_ANYWAY, "Start anyway", c.ticketRef(), null, null);
+						b.set("confirm", confirm("Start despite the verdict?", "The router did not find this ticket ready. A Docker session starts and works on it.", "Start"));
+						elements.add(b);
+					}
+					case "skip" -> elements.add(button(TRIAGE_SKIP, "Skip", c.ticketRef(), null, null));
+					default -> {
+					}
+				}
+			}
+			blocks.add(actions(BLOCK_TRIAGE + ":" + c.ticketRef(), elements));
+		}
+		if (c.footer() != null && !c.footer().isBlank()) {
+			blocks.add(context(esc(c.footer())));
+		}
+		return new SlackMessage(c.ticketRef() + " — " + c.state(), blocks);
+	}
 
 	/** A one-section message; {@code mrkdwn} must already be escaped/formatted by the caller. */
 	static SlackMessage notice(String fallbackText, String mrkdwn) {

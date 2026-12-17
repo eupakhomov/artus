@@ -67,10 +67,26 @@ public final class ToolCatalog {
 			out.add(new ToolEntry(n.path("name").asText("").strip(), n.path("kind").asText(ToolEntry.MCP),
 					n.path("description").asText(""), n.hasNonNull("server") ? n.get("server") : null, enabled,
 					n.path("preApprove").asBoolean(false), n.hasNonNull("source") ? n.get("source").asText() : null,
-					n.hasNonNull("path") ? n.get("path").asText() : null, n.path("docker").asBoolean(false)));
+					n.hasNonNull("path") ? n.get("path").asText() : null, n.path("docker").asBoolean(false), n.path("notes").asText(""), parseBridge(n.get("bridge"))));
 		}
 		validate(out);
 		return out;
+	}
+
+	private static BridgeSpec parseBridge(JsonNode b) {
+		if (b == null || b.isNull()) {
+			return null;
+		}
+		List<String> args = new ArrayList<>();
+		if (b.path("args").isArray()) {
+			b.get("args").forEach(a -> args.add(a.asText("")));
+		}
+		Map<String, String> env = new LinkedHashMap<>();
+		if (b.path("env").isObject()) {
+			b.get("env").properties().forEach(e -> env.put(e.getKey(), e.getValue().asText("")));
+		}
+		return new BridgeSpec(b.path("command").asText(""), args, env, b.hasNonNull("port") ? b.get("port").asInt() : null,
+				b.path("autostart").asBoolean(false), b.path("signInPattern").asText(""));
 	}
 
 	public static void validate(List<ToolEntry> entries) {
@@ -104,10 +120,29 @@ public final class ToolCatalog {
 					throw new IllegalArgumentException("tool '" + e.name() + "': server needs exactly one of 'command' or 'url'");
 				}
 				checkVarSyntax(e.name(), s);
+				if (e.bridge() != null) {
+					if (!http) {
+						throw new IllegalArgumentException("tool '" + e.name() + "': a bridge serves HTTP — the server block needs a 'url', not a 'command'");
+					}
+					e.bridge().validate(e.name(), s.path("url").asText(""));
+					checkVarSyntax(e.name(), mapperless(e.bridge()));
+				}
 			} else {
 				throw new IllegalArgumentException("tool '" + e.name() + "': unknown kind '" + e.kind() + "'");
 			}
 		}
+	}
+
+	/** The bridge's free-text parts as a node, so the same ${VAR} syntax check covers its args and env. */
+	private static JsonNode mapperless(BridgeSpec b) {
+		ObjectMapper m = new tools.jackson.databind.json.JsonMapper();
+		ObjectNode o = m.createObjectNode();
+		o.put("command", b.command());
+		ArrayNode a = o.putArray("args");
+		b.args().forEach(a::add);
+		ObjectNode env = o.putObject("env");
+		b.env().forEach(env::put);
+		return o;
 	}
 
 	/** A stray '${' that is not a well-formed reference would be sent verbatim to the server — reject it. */

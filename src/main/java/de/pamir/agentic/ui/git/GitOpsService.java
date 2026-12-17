@@ -139,8 +139,48 @@ public class GitOpsService {
 		if (remotes.stdout().isBlank()) {
 			throw new GitException("this repository has no git remote configured");
 		}
+		String synced = syncWithRemote(worktree, branch);
 		git.runOrThrow(worktree, "push", "-u", "origin", branch);
-		return "pushed " + branch + " to origin";
+		return "pushed " + branch + " to origin" + synced;
+	}
+
+	/**
+	 * The branch on the remote may have moved since the agent last saw it (a CI formatting commit, a human fix): a plain push is then
+	 * rejected as non-fast-forward. Before pushing, rebase the local-only commits onto the remote branch — they exist nowhere else, so
+	 * rewriting them is safe, and nothing is ever force-pushed. Done on the host, so a Docker session (no remote, no credentials) never
+	 * needs network access itself. Skipped when the branch is not on the remote yet, the worktree is dirty (a rebase would refuse; the
+	 * plain push then behaves as before) or nothing diverged. A conflict aborts the rebase (the worktree is left as it was) and fails
+	 * with the conflicting files named, for the agent or the user to resolve.
+	 *
+	 * @return a note for the push message, empty when nothing was rebased
+	 */
+	String syncWithRemote(Path worktree, String branch) {
+		if (!git.run(worktree, "fetch", "origin", "--", branch).ok()) {
+			return ""; // not on the remote yet (first push) or unreachable: the push itself reports what is wrong
+		}
+		String remoteRef = "refs/remotes/origin/" + branch;
+		if (!git.run(worktree, "rev-parse", "--verify", "--quiet", remoteRef).ok()) {
+			return "";
+		}
+		if (git.run(worktree, "merge-base", "--is-ancestor", remoteRef, "HEAD").ok()
+				|| git.run(worktree, "merge-base", "--is-ancestor", "HEAD", remoteRef).ok()) {
+			return ""; // up to date, ahead only, or behind only (nothing of ours to push)
+		}
+		if (!git.runOrThrow(worktree, "status", "--porcelain").stdout().isBlank()) {
+			return "";
+		}
+		String ours = git.runOrThrow(worktree, "rev-list", "--count", remoteRef + "..HEAD").stdout().strip();
+		String theirs = git.runOrThrow(worktree, "rev-list", "--count", "HEAD.." + remoteRef).stdout().strip();
+		GitCommandRunner.GitResult rebase = git.run(worktree, "rebase", remoteRef);
+		if (!rebase.ok()) {
+			String files = git.run(worktree, "diff", "--name-only", "--diff-filter=U").stdout().lines().filter(l -> !l.isBlank())
+					.collect(java.util.stream.Collectors.joining(", "));
+			git.run(worktree, "rebase", "--abort");
+			throw new GitException("the remote branch has " + theirs + " newer commit(s) and rebasing your " + ours + " onto them conflicts"
+					+ (files.isEmpty() ? "" : " in: " + files) + ". Nothing was changed. Run `git fetch` and `git rebase origin/" + branch
+					+ "`, resolve the conflicts, commit, and request the push again (a session without git access cannot: tell the user)");
+		}
+		return " (first rebased " + ours + " local commit(s) onto " + theirs + " newer commit(s) on the remote)";
 	}
 
 	/** Pushes, then creates a PR via the gh CLI (uses the user's gh auth). Returns the PR URL. */

@@ -35,6 +35,12 @@ public class LinearApiClient {
 			+ "filter: { state: { type: { nin: [\"completed\", \"canceled\"] } } }) "
 			+ "{ nodes { identifier title url priority priorityLabel updatedAt state { name type } team { key name } "
 			+ "project { name } labels { nodes { name } } } } } }";
+	/** Phase 29: the auto-mode poll — one filtered page of issues with what the content hash and the verdict need. */
+	private static final String FILTER_QUERY = "query($filter: IssueFilter, $after: String) { viewer { id } "
+			+ "issues(first: 25, after: $after, orderBy: updatedAt, filter: $filter) { pageInfo { hasNextPage endCursor } "
+			+ "nodes { id identifier title description url updatedAt state { name type } team { id key name } project { name } "
+			+ "assignee { id } labels { nodes { name } } comments(first: 50) { nodes { id body createdAt user { id name } } } } } }";
+	private static final int MAX_PAGES = 4;
 	private static final String ISSUE_QUERY = "query($id: String!) { issue(id: $id) { identifier title url description "
 			+ "state { name } labels { nodes { name } } "
 			+ "comments(first: 100) { nodes { body createdAt user { name } } } } }";
@@ -52,7 +58,7 @@ public class LinearApiClient {
 	public static class LinearApiException extends RuntimeException {
 		private final boolean auth;
 
-		LinearApiException(String message, boolean auth) {
+		public LinearApiException(String message, boolean auth) {
 			super(message);
 			this.auth = auth;
 		}
@@ -72,6 +78,20 @@ public class LinearApiClient {
 	}
 
 	public record Comment(String author, String createdAt, String body) {
+	}
+
+	/** A comment with the id of its author (so auto mode can leave its own comments out of the content hash) and its own id (to edit it). */
+	public record TriageComment(String id, String authorId, String author, String createdAt, String body) {
+	}
+
+	/** An issue as auto mode sees it. {@code linearId} is the UUID the mutations need; {@code assigneeId} null = unassigned. */
+	public record TriageTicket(String linearId, String identifier, String title, String description, String url, String updatedAt,
+							   String stateName, String stateType, String teamId, String teamKey, String project, String assigneeId,
+							   List<String> labels, List<TriageComment> comments) {
+	}
+
+	/** {@code viewerId}: the API key's owner. */
+	public record Listing(String viewerId, List<TriageTicket> tickets) {
 	}
 
 	public record Issue(String identifier, String title, String state, String description,
@@ -150,6 +170,181 @@ public class LinearApiClient {
 					blankToNull(n.path("updatedAt").asText(null))));
 		}
 		return out;
+	}
+
+	/**
+	 * Tickets matching one auto-mode selection: team (key or name) and/or project (name), carrying EVERY label, in one of the workflow
+	 * state types. Up to {@value #MAX_PAGES} pages of 25 (newest-updated first); comments are the first 50 of each.
+	 */
+	public Listing listByFilter(String team, String project, List<String> labels, List<String> stateTypes) {
+		var filter = mapper.createObjectNode();
+		var and = filter.putArray("and");
+		if (team != null) {
+			var or = and.addObject().putArray("or");
+			or.addObject().putObject("team").putObject("key").put("eqIgnoreCase", team);
+			or.addObject().putObject("team").putObject("name").put("eqIgnoreCase", team);
+		}
+		if (project != null) {
+			and.addObject().putObject("project").putObject("name").put("eqIgnoreCase", project);
+		}
+		for (String label : labels) {
+			and.addObject().putObject("labels").putObject("name").put("eqIgnoreCase", label);
+		}
+		var types = and.addObject().putObject("state").putObject("type").putArray("in");
+		stateTypes.forEach(types::add);
+
+		List<TriageTicket> out = new ArrayList<>();
+		String viewerId = null;
+		String after = null;
+		for (int page = 0; page < MAX_PAGES; page++) {
+			var variables = mapper.createObjectNode();
+			variables.set("filter", filter);
+			if (after != null) {
+				variables.put("after", after);
+			}
+			JsonNode data = query(FILTER_QUERY, variables);
+			viewerId = blankToNull(data.path("viewer").path("id").asText(null));
+			JsonNode issues = data.path("issues");
+			for (JsonNode n : issues.path("nodes")) {
+				String ref = n.path("identifier").asText("").strip();
+				String title = n.path("title").asText("").strip();
+				if (ref.isBlank() || title.isBlank()) {
+					continue;
+				}
+				List<String> issueLabels = new ArrayList<>();
+				n.path("labels").path("nodes").forEach(l -> issueLabels.add(l.path("name").asText()));
+				List<TriageComment> comments = new ArrayList<>();
+				n.path("comments").path("nodes").forEach(c -> comments.add(new TriageComment(c.path("id").asText(""),
+						c.path("user").path("id").asText(""), c.path("user").path("name").asText("unknown"), c.path("createdAt").asText(""),
+						c.path("body").asText(""))));
+				comments.sort(Comparator.comparing(TriageComment::createdAt));
+				out.add(new TriageTicket(n.path("id").asText(""), ref, title, n.path("description").asText(""), blankToNull(n.path("url").asText(null)),
+						blankToNull(n.path("updatedAt").asText(null)), n.path("state").path("name").asText(""), n.path("state").path("type").asText(""),
+						n.path("team").path("id").asText(""), n.path("team").path("key").asText(""), blankToNull(n.path("project").path("name").asText(null)),
+						blankToNull(n.path("assignee").path("id").asText(null)), issueLabels, comments));
+			}
+			if (!issues.path("pageInfo").path("hasNextPage").asBoolean(false)) {
+				break;
+			}
+			after = blankToNull(issues.path("pageInfo").path("endCursor").asText(null));
+			if (after == null) {
+				break;
+			}
+		}
+		return new Listing(viewerId, out);
+	}
+
+	// ------------------------------------------------------------------ writes (phase 29 gate P: the only ones Artus makes)
+
+	/** Linear's {@code position} orders a team's states; the first state of a type is where a ticket of that type naturally goes. */
+	public String workflowStateId(String teamId, String stateType) {
+		var vars = mapper.createObjectNode().put("teamId", teamId).put("type", stateType);
+		JsonNode nodes = query("query($teamId: ID!, $type: String!) { workflowStates(first: 20, filter: { team: { id: { eq: $teamId } }, "
+				+ "type: { eq: $type } }) { nodes { id name position } } }", vars).path("workflowStates").path("nodes");
+		String best = null;
+		double bestPosition = Double.MAX_VALUE;
+		for (JsonNode n : nodes) {
+			double position = n.path("position").asDouble(Double.MAX_VALUE);
+			if (best == null || position < bestPosition) {
+				best = n.path("id").asText(null);
+				bestPosition = position;
+			}
+		}
+		if (best == null) {
+			throw new LinearApiException("the team has no '" + stateType + "' workflow state", false);
+		}
+		return best;
+	}
+
+	/** The API key owner's user id (the assignee of tickets auto mode starts). */
+	public String viewerId() {
+		String id = blankToNull(query("query { viewer { id } }", null).path("viewer").path("id").asText(null));
+		if (id == null) {
+			throw new LinearApiException("Linear did not say who the API key belongs to", false);
+		}
+		return id;
+	}
+
+	/** The id of the label named {@code name} for this team (a workspace label counts); created for the team when it does not exist yet. */
+	public String labelId(String teamId, String name) {
+		String found = findLabelId(teamId, name);
+		return found != null ? found : createLabel(teamId, name);
+	}
+
+	/** Like {@link #labelId} but never creates: null when no such label exists. */
+	public String findLabelId(String teamId, String name) {
+		var vars = mapper.createObjectNode().put("name", name);
+		JsonNode nodes = query("query($name: String!) { issueLabels(first: 25, filter: { name: { eqIgnoreCase: $name } }) "
+				+ "{ nodes { id team { id } } } }", vars).path("issueLabels").path("nodes");
+		String workspace = null;
+		for (JsonNode n : nodes) {
+			String team = n.path("team").path("id").asText("");
+			if (team.equals(teamId)) {
+				return n.path("id").asText();
+			}
+			if (team.isEmpty() && workspace == null) {
+				workspace = n.path("id").asText();
+			}
+		}
+		return workspace;
+	}
+
+	private String createLabel(String teamId, String name) {
+		var input = mapper.createObjectNode();
+		input.putObject("input").put("name", name).put("teamId", teamId);
+		JsonNode created = query("mutation($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { success issueLabel { id } } }", input)
+				.path("issueLabelCreate");
+		if (!created.path("success").asBoolean(false)) {
+			throw new LinearApiException("could not create the label '" + name + "'", false);
+		}
+		return created.path("issueLabel").path("id").asText();
+	}
+
+	public void addLabel(String issueId, String labelId) {
+		success(query("mutation($id: String!, $labelId: String!) { issueAddLabel(id: $id, labelId: $labelId) { success } }",
+				mapper.createObjectNode().put("id", issueId).put("labelId", labelId)).path("issueAddLabel"), "add the label");
+	}
+
+	public void removeLabel(String issueId, String labelId) {
+		success(query("mutation($id: String!, $labelId: String!) { issueRemoveLabel(id: $id, labelId: $labelId) { success } }",
+				mapper.createObjectNode().put("id", issueId).put("labelId", labelId)).path("issueRemoveLabel"), "remove the label");
+	}
+
+	/** @return the new comment's id */
+	public String createComment(String issueId, String body) {
+		var vars = mapper.createObjectNode();
+		vars.putObject("input").put("issueId", issueId).put("body", body);
+		JsonNode created = query("mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }", vars)
+				.path("commentCreate");
+		success(created, "post the comment");
+		return created.path("comment").path("id").asText();
+	}
+
+	public void updateComment(String commentId, String body) {
+		var vars = mapper.createObjectNode().put("id", commentId);
+		vars.putObject("input").put("body", body);
+		success(query("mutation($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success } }", vars)
+				.path("commentUpdate"), "edit the comment");
+	}
+
+	/** Moves the ticket to {@code stateId} and/or assigns it; a null argument is left as it is. */
+	public void updateIssue(String issueId, String stateId, String assigneeId) {
+		var vars = mapper.createObjectNode().put("id", issueId);
+		var input = vars.putObject("input");
+		if (stateId != null) {
+			input.put("stateId", stateId);
+		}
+		if (assigneeId != null) {
+			input.put("assigneeId", assigneeId);
+		}
+		success(query("mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }", vars)
+				.path("issueUpdate"), "update the ticket");
+	}
+
+	private static void success(JsonNode result, String what) {
+		if (!result.path("success").asBoolean(false)) {
+			throw new LinearApiException("Linear did not " + what, false);
+		}
 	}
 
 	private static String blankToNull(String s) {

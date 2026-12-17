@@ -211,6 +211,10 @@ public class AggregatePrService {
 		sb.append(field(h, "contractChanges", "Contract changes"));
 		sb.append(field(h, "openIssues", "Open issues"));
 		sb.append(field(h, "testStatus", "Tests"));
+		String checklist = de.pamir.agentic.ui.auto.Dod.prChecklist(aggregate.dod()); // phase 29: the ticket's definition of done
+		if (!checklist.isEmpty()) {
+			sb.append("\n").append(defang(checklist));
+		}
 		sb.append(reviewSection(task, outstanding != null && !outstanding.isEmpty() ? outstanding : task.handover() == null ? null : task.handover().get("reviewOutstanding")));
 		sb.append("\n---\nPart of the cross-service change **").append(defang(aggregate.name())).append("** (an Artus aggregate session).\n");
 		if (ordered != null && urls != null) {

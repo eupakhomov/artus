@@ -292,4 +292,76 @@ class TicketLaunchServiceTest {
 		assertThat(mapper.readTree(json.getValue()).path("ENG").get(0).asText()).isEqualTo("/eco/orders");
 		assertThat(mapper.readTree(json.getValue()).path("OPS").get(0).asText()).isEqualTo("/eco/x"); // the other teams are kept
 	}
+
+	// ------------------------------------------------------------------ phase 29: auto-origin launches keep slots free
+
+	private Launch autoLaunch() {
+		return new Launch(UUID.randomUUID(), "ENG-1", "Fix it", "ENG", List.of("/eco/orders"), null, "eng-1-fix", "Fix it", null, mapper.readTree("{}"), null,
+				"queued", null, null, null, Instant.now(), Instant.now(), "auto", null);
+	}
+
+	private void autoLimits(int reserve, int inFlight) {
+		de.pamir.agentic.ui.auto.AutoSettingsService auto = mock(de.pamir.agentic.ui.auto.AutoSettingsService.class);
+		de.pamir.agentic.ui.auto.AutoConfig d = de.pamir.agentic.ui.auto.AutoConfig.defaults();
+		when(auto.current()).thenReturn(new de.pamir.agentic.ui.auto.AutoConfig("approve", d.filters(), 10, d.rubric(), 0.75, d.router(), d.session(),
+				d.linear(), new de.pamir.agentic.ui.auto.AutoConfig.Limits(inFlight, 60, reserve, 3, 2)));
+		service.setAutoSettings(auto);
+		when(sessionService.maxSessions()).thenReturn(4);
+	}
+
+	@Test
+	void anAutoLaunchWaitsRatherThanTakeTheSlotKeptFreeForInteractiveWork() {
+		autoLimits(1, 2);
+		when(sessionService.liveSessionCount()).thenReturn(3L); // 3 of 4 live, one reserved: nothing left for auto
+
+		boolean goOn = service.process(autoLaunch());
+
+		assertThat(goOn).isTrue(); // the pass continues: a board launch behind it may still start
+		verify(repo).setNote(any(), org.mockito.ArgumentMatchers.contains("keeps 1 session slot(s) free"));
+		verify(sessionService, never()).create(any());
+		verify(repo, never()).transition(any(), eq("queued"), eq("importing"), any(), any());
+	}
+
+	@Test
+	void aBoardLaunchIsNotHeldByTheReserveAndAnAutoOneStartsWhenThereIsRoom() {
+		autoLimits(1, 2);
+		when(sessionService.liveSessionCount()).thenReturn(3L);
+		assertThat(service.autoHold(launch(List.of("/eco/orders"), "b", "p", "{}"))).isNull(); // origin board
+
+		when(sessionService.liveSessionCount()).thenReturn(2L);
+		when(sessionService.countOpenWithoutPr(any())).thenReturn(0L);
+		assertThat(service.autoHold(autoLaunch())).isNull();
+	}
+
+	@Test
+	void anAutoLaunchWaitsWhileTheInFlightCapOfSessionsWithoutAPullRequestIsReached() {
+		autoLimits(0, 2);
+		when(sessionService.liveSessionCount()).thenReturn(0L);
+		when(sessionService.countOpenWithoutPr(any())).thenReturn(2L);
+
+		assertThat(service.autoHold(autoLaunch())).contains("2 auto session(s) are still open without a pull request");
+	}
+
+	@Test
+	void theDefinitionOfDoneReachesTheSessionAndALaunchedEventIsPublished() {
+		var events = mock(org.springframework.context.ApplicationEventPublisher.class);
+		service.setEvents(events);
+		autoLimits(0, 5);
+		when(sessionService.liveSessionCount()).thenReturn(0L);
+		when(sessionService.countOpenWithoutPr(any())).thenReturn(0L);
+		Launch l = new Launch(UUID.randomUUID(), "ENG-1", "Fix it", "ENG", List.of("/eco/orders"), null, "eng-1-fix", "Fix it", null, mapper.readTree("{}"), null,
+				"queued", null, null, null, Instant.now(), Instant.now(), "auto", mapper.readTree("[{\"item\":\"x\",\"check\":\"y\"}]"));
+		when(repo.find(any())).thenReturn(Optional.of(l));
+		when(repo.get(any())).thenReturn(l);
+
+		service.process(l);
+
+		ArgumentCaptor<SessionService.CreateOptions> options = ArgumentCaptor.forClass(SessionService.CreateOptions.class);
+		verify(sessionService).create(options.capture());
+		assertThat(options.getValue().overrides().path("dod").get(0).path("item").asText()).isEqualTo("x");
+		ArgumentCaptor<TicketLaunched> event = ArgumentCaptor.forClass(TicketLaunched.class);
+		verify(events).publishEvent(event.capture());
+		assertThat(event.getValue().origin()).isEqualTo("auto");
+		assertThat(event.getValue().sessionId()).isEqualTo(sessionId);
+	}
 }

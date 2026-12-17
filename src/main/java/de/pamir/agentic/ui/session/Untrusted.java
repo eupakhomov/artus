@@ -8,7 +8,7 @@ import java.util.UUID;
  * a fake one: every run of three or more {@code <} / {@code >} is collapsed to two (a single replace of {@code <<<} is
  * not enough — {@code <<<<} would come out as {@code <<<}), and the markers carry a random per-message nonce.
  */
-final class Untrusted {
+public final class Untrusted {
 
 	private Untrusted() {
 	}
@@ -30,7 +30,7 @@ final class Untrusted {
 	 * {@code @} that starts a name ({@code @user}, {@code @org/team}, {@code @@user}), not after one inside a word (an e-mail address).
 	 * The one rule for every piece of agent-, reviewer-, bot- or child-written text Artus posts.
 	 */
-	static String defangMentions(String text) {
+	public static String defangMentions(String text) {
 		return text == null ? "" : MENTION.matcher(text).replaceAll("@\u200B");
 	}
 

@@ -1,7 +1,7 @@
 # Phase 29 — Auto mode (ticket triage and unattended launches)
 
-Status: **planned (2026-12-15)**. Decisions D1–D15 agreed with the user on 2026-12-15 (D10–D15 resolved the first
-draft's open questions); no open questions left.
+Status: **gates S, P and A implemented 2026-12-15**; S and P live-verified on the TES test project, the data tools and managed bridges live-verified, gate A verified by unit tests only — its live run is the final all-gates test (see "As built"). Decisions D1–D15
+agreed with the user on 2026-12-15 (D10–D15 resolved the first draft's open questions); no open questions left.
 Feasibility checked against the code as of commit `5d59f15`. Three gates, each with its own DoD and manual script:
 **S** (shadow — triage only, nothing is written or started), **P** (approve — a human clicks Start / Post questions),
 **A** (auto — Artus acts on confident verdicts by itself). S is useful on its own: run it for a week and compare the
@@ -209,6 +209,26 @@ and the right session(s) start. Otherwise the ticket is marked as needing more i
 28. **Slack** (approve mode, when Slack is on): one message per verdict with Start / Post questions / Skip; first-wins with
     the board.
 
+## As built — gate S (2026-12-15)
+
+Done, unit/DB tested (1157 backend tests, 242 frontend, both frontend builds, full Spring context boot) and **run live** on the Linear project "Test automation
+project" (label "Automation run", tickets TES-1/TES-2): both routers started in Docker, reported within ~15 s ($0.15–0.17 each, Sonnet-tier "standard"), were
+closed and hidden, and no container was left; TES-2 ("Investigate performance issue.") came back `needs_info` with five targeted questions, TES-1 (count Java files, post
+as a comment) `rejected` as not code work; Re-triage added a second run to the history; the poll query passes Linear's complexity limit. Found live and fixed: the
+per-ticket cost was read before the turn was booked (now added once the router's turn settles; the daily budget always read the journal); the preview flagged any
+assignee as "someone else". **Not verified live: the data tools** — the catalog's `bigquery` (local command) and `datadog` (plugin) entries are refused for Docker, as
+proposal 22–23 predicted; they need an HTTP catalog entry each (Datadog with `${DD_API_KEY}`/`${DD_APPLICATION_KEY}` headers, BigQuery through the host bridge).
+Where it differs from the proposals above:
+- **V30 holds `ticket_triage` only.** `session.dod` and `ticket_launch.origin/dod` come with gate P (nothing reads them before).
+- **`approve` and `auto` cannot be saved yet** (400 naming the gate) — saving them would look like it works while nothing starts or posts.
+- **`limits.maxInFlight` means "routers at once" in gate S**; its proposal-18 meaning (auto sessions without a PR) arrives with the launches.
+- **A `ready` verdict is requeued when the ticket changes** (proposal 12 listed only needs_info/rejected/failed): an edit before anyone acted makes it stale.
+- **Router approvals**: the router's catalog tools are pre-approved as `mcp__<server>` (not via the entry's `preApprove`), so the catalog needs no flag.
+- **Daily spend** is computed from the journal cost of router sessions created today (running ones included), not stored on the row.
+- **The board's Auto section is its own table**, not a column: auto tickets need not be assigned to you. Linear links are `linear.app/issue/<ref>`.
+- Settings PATCH deep-merges nested objects (`{"limits":{"maxInFlight":3}}` changes one key).
+- Not built in S (as planned): confidence threshold use, Linear writes, launches, DoD propagation, Slack cards, kill-switch chip, `queueLimit` (no auto launches yet).
+
 ## Steps
 
 ### Step S0 — Spike (results recorded here)
@@ -280,3 +300,106 @@ frontend tests, `npm run build` + `build:demo`, CI green.
 
 The first draft's questions Q1–Q6 are decisions D10–D15 above (Q1 widened by D10: unknown services start an aggregate
 instead of blocking the ticket).
+
+## As built — gate P (2026-12-15)
+
+- **Schema:** V31 adds `ticket_launch.origin` ('board' | 'auto'), `ticket_launch.dod` and `session.dod` (the plan's V30 columns went into V31 because V30 was already shipped with gate S).
+- **Actions** (`AutoActions`, `POST /api/auto/triage/{ref}/start` with `{anyway}` and `…/post-questions`; board buttons Start / Post questions · Update questions / Start anyway, shown only in `approve`/`auto`):
+  - *Post questions* (needs_info): adds the needs-info label and posts ONE comment, edited in place on a re-post (`comment_id`).
+  - *Start* (ready; `anyway` also for needs_info/rejected): one service with confidence ≥ `confidence` → a development session, otherwise an aggregate (D10; service hints go into the prompt). Always Docker, the configured permission mode, tools, cost budget and review block (else the Review defaults). On launch the ticket moves to the started state (assigned to the API key owner when `assignOnStart`) and the needs-info label is removed.
+  - A Linear failure after a session started only sets a note — the session is never undone.
+- **Capacity:** auto-origin launches wait in the existing queue while live sessions ≥ `ARTUS_MAX_SESSIONS − reserveSlots` or `limits.maxInFlight` auto sessions are open without a PR; routers are capped separately by `limits.maxRouters` (default 1 — the scheduler routes one ticket at a time; absent in older stored configs → `maxInFlight`); routers are not queued while `limits.queueLimit` auto launches wait. Board launches are never held by these.
+- **Definition of done** travels with the launch into the session (`session.dod`): a `## Definition of done` block in the kickoff prompt, a reviewer instruction (a `major` finding per unmet item) and an unticked checklist in the PR body (`auto/Dod`). Items are never pre-ticked — a human ticks them.
+- **Not built:** Slack approval cards (plan S2) — deferred; the board is the approval surface for now. `auto` mode is still refused until gate A.
+
+## Tools — spike results and managed bridges (2026-12-15)
+
+### Spike results (D22/D23 answered)
+
+- **BigQuery, option A works.** `uvx mcp-proxy --host 127.0.0.1 --port 8765 --stateless -- uvx … mcp-server-bigquery …` serves the stdio server as streamable
+  HTTP; catalog entry `bigquery-http` (`http`, `http://127.0.0.1:8765/mcp`). A Docker session called `execute-query` through
+  `/api/mcp/proxy/bigquery-http` — the proxy does forward to a loopback non-Artus port, and no credential entered the container.
+- **Datadog needs no API keys.** The remote MCP (`https://mcp.datadoghq.eu/v1/mcp`) answers 401 with OAuth resource metadata. `mcp-remote` does the browser
+  sign-in once and caches the token on the host; behind `mcp-proxy` (stateful — no `--stateless`: the remote needs a session) it is another loopback HTTP
+  server. Catalog entry `datadog-http` with a 29-tool read-only allow-list (no notebook/dashboard writes, no `execute_code_write`). A Docker session counted
+  72 monitors through it. The CLI's own OAuth token is never read or reused — the bridge holds its own sign-in.
+- **Truncation:** Datadog cuts results at ~16 KB, BigQuery `list-tables` returns 11k+ names. Fixed by the **usage notes** catalog field (appended to the system
+  prompt of every session/router that selects the tool; `ToolEntry.notes`, `ToolCatalogService.notesBlock`), `list-tables` out of the allow-list, and a router
+  rule that a truncated check is reported as incomplete, never as "no data".
+- **Open problem:** the bridges are hand-started background processes — gone after a reboot, nothing shows when one is down, and a sign-in that expires has no
+  prompt.
+
+### Managed bridges (planned; D13's option B, generalised)
+
+26. **A catalog entry may carry a `bridge` block** — `{command, args, env, port?, autostart, signIn?}` — next to its `http` `server`. The `server.url` may use
+    `{port}`; with no port given Artus picks a free loopback port at start and writes it into the URL it hands out. The command must serve MCP over streamable
+    HTTP on `127.0.0.1:{port}` (`mcp-proxy` for a stdio server, `mcp-remote` behind it for an OAuth remote — both are just commands Artus runs; nothing about
+    them is built in). No OS service manager anywhere: the same on macOS, Linux and WSL.
+27. **`BridgeSupervisor`** (a `SmartLifecycle`, started after the DB, stopped before the sidecars): starts `autostart` bridges at boot and the others on the first
+    session/router that selects them; a health probe (the `McpProbe` handshake) every 30 s; restart with backoff (2 s → 60 s, reset after 5 min up) and a cap of
+    5 failures in a row → `failed` until the user restarts it; SIGTERM then SIGKILL after 5 s on shutdown; orphan sweep at startup (processes recorded in a pid
+    file under `<log-dir>/bridge/`). Output goes to `logs/bridge/<name>.log`. Only the entry's own `env` plus a minimal base environment (`PATH`, `HOME`) is passed —
+    never the backend's full environment, so a bridge cannot pick up `ARTUS_TOKEN` or the Linear key.
+28. **Safety posture.** The bind address is forced to loopback (the command line is checked for `--host`/`--bind` values other than loopback; a violation is a 400 on
+    save); a bridge is a host process that holds the user's credentials (gcloud ADC, a Datadog login), so adding one is the same trust act as adding a stdio tool —
+    Settings → Tools states that, and a bridge entry is never importable from a scan. Docker sessions still reach it only through `McpProxyController`.
+29. **Sign-in.** A bridge whose log prints an authorisation URL (pattern `https://…/authorize?…`, configurable via `signIn.pattern`) shows state `needs sign-in` with
+    that link in Settings → Tools; the bridge's own browser launch normally opens it already. The state returns to `running` when the probe passes. A token that
+    later expires is the same state — the router/sessions meanwhile see the tool as failing, and a ticket is not judged on a check that could not run (the
+    usage-notes rule above).
+30. **Status and control.** `GET /api/tools/bridges` (state, pid, port, last probe, last log lines), `POST /api/tools/bridges/{name}/restart|stop`; Settings → Tools shows a chip per bridge entry
+    (running / starting / needs sign-in / failed) and Restart. Auto mode's `problems()` lists a configured router tool whose bridge is `failed`, so mode `approve`/`auto`
+    cannot silently run without its data. Session creation with a failed bridge tool is a 400 naming it (never a silent drop).
+31. **Prerequisites** are checked, not assumed: the first word of `command` must resolve on `PATH` (`uvx`, `npx`, …) — otherwise the entry's chip reads
+    "`uvx` not found" and the save warns (it is allowed: another machine may have it).
+
+### Steps
+
+- **T1** — `BridgeSpec` on `ToolEntry` (+ parsing, validation incl. loopback check, `{port}` substitution) with tests; catalog editor "Bridge" group.
+- **T2** — `BridgeSupervisor` (process start/stop, health probe, backoff, pid-file sweep, env filtering, log files) with a fake-command test (a tiny script that serves
+  and dies on demand); lifecycle ordering.
+- **T3** — REST + Settings → Tools chips, sign-in link, Restart; auto-mode `problems()` integration; session-creation 400.
+- **T4** — convert `bigquery-http` / `datadog-http` to bridge entries, remove the hand-started processes, live test: reboot-equivalent (backend restart brings both
+  up), kill a bridge (restarts), expire the Datadog sign-in (state + link), Docker session through each.
+- **T5** — docs: DEPLOY.md bridge section, CLAUDE.md/AGENTS.md paragraph.
+
+### Open questions
+
+- Does `mcp-remote` print its authorise URL on every run or only the first? (Decides whether `needs sign-in` can be detected from the log alone or needs the probe's 401.)
+- `mcp-proxy` stateful mode with several concurrent sessions over one `mcp-remote` child — fine for one router + a few sessions in the proof; check it under
+  parallel use before relying on it for a queue of routers.
+
+### As built — managed bridges (2026-12-15)
+
+T1–T3 and the T4 live conversion are done: `BridgeSpec` (on `ToolEntry`, validated in `ToolCatalog`), `BridgeSupervisor`, `/api/tools/bridges`, Settings → Tools chips,
+auto-mode `problems()` via `ToolCatalogService.bridgeProblem`, session creation → 400. Both hand-started processes were replaced by `autostart` bridge entries
+(`bigquery-http`, `datadog-http`): they came up by themselves with no new Datadog sign-in (`mcp-remote`'s cached token), a killed bridge came back on the same
+port within a tick, and one Docker session called a BigQuery and a Datadog tool through the Artus proxy. Differences from the plan: the supervisor stops with phase
+`DEFAULT_PHASE - 100` (after the sidecars, before the web server); `ensure()` starts a lazy bridge and waits up to 90 s for the handshake; a bridge that is up
+but not answering is shown (error text) rather than restarted. Answers to the open questions: `mcp-remote` prints its authorisation URL on every run, so "needs sign-in" is only reported once a failing handshake has lasted 20 s after the URL appeared
+(`signInGrace`); `autostart` after a backend restart verified live (same ports, no orphans); a stateful bridge under parallel routers is not tested — the expectation is one router at a time
+(`limits.maxRouters`), so it is treated as a corner case.
+
+## As built — gate A, Slack cards and the smaller items (2026-12-15)
+
+- **Auto mode** is selectable and saves. `AutoModeService.actOnVerdicts` (every tick, mode `auto` only): `needs_info` → `postQuestions`; `ready` with confidence ≥ `confidence` →
+  `start`; below it → a note ("confidence 60% is below the 75% threshold — waiting for you to press Start") and the board's Start. Each verdict is acted on once
+  (`ticket_triage.acted_runs`, V32) whatever the outcome; a failure leaves a note and the board's buttons, never a retry loop. Switching **to** `auto` marks every earlier verdict as
+  handled (`AutoModeChanged`) — only verdicts that arrive while auto mode is on are acted on without a click.
+- **Aggregate plan approval** (proposal 19): `AutoPlanGate`/`AutoPlanApproval` + `SessionService.autoApprovePlan` answer `plan_children` with allow when the aggregate is in
+  `ticket_launch` with `origin = 'auto'` and the mode is `auto` right now; the tool still validates (`AggregateService.validatePlan`) and returns its error to the aggregate, so an
+  approved prompt never runs an invalid plan. Journal `plan_auto_approved`. No Slack button for it — the aggregate's own thread shows the prompt settled automatically.
+- **Kill switch**: topbar `AutoModeChip` (hidden while `off`, tone = active in auto / attention when paused), click → confirm → mode `off` (stops polling, triage and launches at the next tick).
+- **Slack** (`SlackTriageCards`, `SlackBlocks.triageCard`, `AutoEvents`): a card per verdict; buttons only in `approve` (same actions as the board, allowlisted users only, card rewritten as
+  settled); thread lines for what was done. Decision: cards go to the channel, not into a session thread, because a verdict has no session.
+- **Router defaults**: `limits.maxRouters` 1. Prompt: failed/cut-off checks reported as incomplete; services named when the ticket mentions them.
+- **Filters**: team and project are both optional (label-only = every team and project).
+- **Docs**: ARCHITECTURE §3o, PROTOCOL events, SLACK.md, DEPLOY §8f-1, CLAUDE.md/AGENTS.md.
+
+### Definition of Done — status
+
+Verified live (2026-12-15, TES test project): Gate S router behaviour and no-writes in shadow; Gate P — start on a ready ticket (Docker + bypass, DoD in the kickoff), post questions
+(label + comment), router Docker access to BigQuery/Datadog without credentials in the container. **Not yet verified live**: reviewer DoD findings / PR checklist, the capacity
+scenarios with `ARTUS_MAX_SESSIONS=3`, multi-service → aggregate, an invalid auto plan, restart recovery, and all of gate A (unit tests only) — the all-gates run on the `Artus`
+label is where these get exercised.
+

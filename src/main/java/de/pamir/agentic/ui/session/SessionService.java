@@ -531,9 +531,77 @@ public class SessionService {
 		return session.parentSessionId() != null && sessions.find(session.parentSessionId()).map(SessionEntity::isAggregate).orElse(false);
 	}
 
+	static final String PLAN_CHILDREN_TOOL = "mcp__memory__plan_children";
+
+	private AutoPlanGate autoPlanGate;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	void setAutoPlanGate(AutoPlanGate gate) {
+		this.autoPlanGate = gate;
+	}
+
+	/** What an unattended auto-mode session is told when it asks a person a question (found live: an aggregate sat at AskUserQuestion). */
+	static final String UNATTENDED_NOTE = "Nobody can answer this: the session was started by Artus's auto mode and nobody is watching it. Do not ask — "
+			+ "pick the most reasonable option yourself, write the assumption down in your result, and carry on. If you truly cannot go on without "
+			+ "an answer, finish what you can and report the task as blocked, saying exactly what is missing.";
+
+	/** A question to a person from a session auto mode started, while the mode is {@code auto}: declined at once with {@link #UNATTENDED_NOTE}. */
+	private boolean autoDeclineQuestion(UUID id, JsonNode event) {
+		if (autoPlanGate == null || !"AskUserQuestion".equals(event.path("toolName").asText("")) || !autoPlanGate.approves(id)) {
+			return false;
+		}
+		try {
+			boolean answered = respondPermissionIfPending(id, mapper.createObjectNode().put("type", "permission_response")
+					.put("requestId", event.path("requestId").asText("")).put("behavior", "deny").put("message", UNATTENDED_NOTE).put("source", "auto"));
+			if (answered) {
+				record(id, "warning", mapper.createObjectNode().put("message", "declined a question to a person automatically — this session was started by auto mode"));
+			}
+			return answered;
+		} catch (RuntimeException e) {
+			log.warn("session {}: could not decline the question: {}", id, e.getMessage());
+			return false;
+		}
+	}
+
+	/**
+	 * Phase 29 gate A (proposal 19): the plan of an aggregate that auto mode started is approved here, while the mode is {@code auto}. The tool
+	 * still validates the plan itself ({@code AggregateService.validatePlan}) and hands its error to the aggregate when it is wrong, so an
+	 * approved prompt never means an invalid plan runs. Journaled ({@code plan_auto_approved}, with the task list) and noted in its transcript.
+	 */
+	private boolean autoApprovePlan(UUID id, JsonNode event) {
+		String tool = event.path("toolName").asText("");
+		if (autoPlanGate == null) {
+			return false;
+		}
+		SessionEntity session = sessions.find(id).orElse(null);
+		if (session == null || !session.isAggregate()) {
+			return false;
+		}
+		boolean plan = PLAN_CHILDREN_TOOL.equals(tool);
+		if (plan ? !autoPlanGate.approves(id) : !autoPlanGate.approvesTool(id, tool)) {
+			return false;
+		}
+		try {
+			boolean answered = respondPermissionIfPending(id, mapper.createObjectNode().put("type", "permission_response")
+					.put("requestId", event.path("requestId").asText("")).put("behavior", "allow").put("source", "auto"));
+			if (answered && plan) {
+				ObjectNode payload = mapper.createObjectNode();
+				var tasks = payload.putArray("tasks");
+				event.path("input").path("tasks").forEach(t -> tasks.addObject().put("key", t.path("key").asText(""))
+						.put("servicePath", t.path("servicePath").asText("")).put("branch", t.path("branch").asText("")));
+				record(id, "plan_auto_approved", payload);
+			}
+			return answered;
+		} catch (RuntimeException e) {
+			log.warn("session {}: could not auto-approve the plan: {}", id, e.getMessage());
+			return false;
+		}
+	}
+
 	/** The review loop's own tools: answered by the backend (phase 28 proposal 10a) — Codex has no allowedTools to pre-approve them. */
+	static final String SUBMIT_TRIAGE_TOOL = "mcp__memory__submit_triage";
 	static final java.util.Set<String> LOOP_TOOLS = java.util.Set.of("mcp__memory__request_review", "mcp__memory__submit_review",
-			"mcp__memory__message_child");
+			"mcp__memory__message_child", SUBMIT_TRIAGE_TOOL);
 
 	/**
 	 * Allows exactly the loop's own tools for a session that is part of a loop (a developer with a {@code review} config, or
@@ -552,6 +620,7 @@ public class SessionService {
 		}
 		boolean allowed = REPORT_RESULT_TOOL.equals(tool)
 				? isAggregateChild(session)
+				: SUBMIT_TRIAGE_TOOL.equals(tool) ? session.triage()
 				: session.reviewOf() != null || session.reviewConfig() != null;
 		if (!allowed) {
 			return false;
@@ -570,6 +639,11 @@ public class SessionService {
 			+ "anything outside your read-only tools. Do not retry it or work around it — review by reading the code and the diff, then call "
 			+ "submit_review.";
 
+	/** What an auto-mode router is told when it asks for anything outside its read-only toolset (phase 29). */
+	static final String ROUTER_DENIAL = "Denied automatically: this is an unattended triage session and nobody is there to approve "
+			+ "anything outside your read-only tools. Do not retry it or work around it — judge the ticket by reading the code and "
+			+ "querying with the tools you were given, then call submit_triage.";
+
 	/**
 	 * A review loop's reviewer is unattended (phase 28, found live: a reviewer asked to run {@code node -e …} and the whole loop sat at the
 	 * prompt): whatever it asks approval for — anything outside its pre-approved read-only set (Claude) or outside the sandbox (Codex) —
@@ -580,16 +654,17 @@ public class SessionService {
 	 */
 	private boolean autoDenyForLoopReviewer(UUID id, JsonNode event) {
 		SessionEntity session = sessions.find(id).orElse(null);
-		if (session == null || session.reviewOf() == null) {
+		if (session == null || (session.reviewOf() == null && !session.triage())) {
 			return false;
 		}
 		try {
+			boolean router = session.triage(); // phase 29: an auto-mode router is just as unattended and reads text strangers wrote
 			boolean answered = respondPermissionIfPending(id, mapper.createObjectNode().put("type", "permission_response")
-					.put("requestId", event.path("requestId").asText("")).put("behavior", "deny").put("message", REVIEWER_DENIAL)
-					.put("source", "auto"));
+					.put("requestId", event.path("requestId").asText("")).put("behavior", "deny")
+					.put("message", router ? ROUTER_DENIAL : REVIEWER_DENIAL).put("source", "auto"));
 			if (answered) {
 				record(id, "warning", mapper.createObjectNode().put("message", "denied " + event.path("toolName").asText("a tool")
-						+ " automatically — a review-loop reviewer only has its read-only tools"));
+						+ " automatically — " + (router ? "a triage router" : "a review-loop reviewer") + " only has its read-only tools"));
 			}
 			return answered;
 		} catch (RuntimeException e) {
@@ -841,7 +916,7 @@ public class SessionService {
 				}
 			}
 			case "permission_request" -> {
-				if (!autoApproveLoopTool(id, event) && !autoDenyForLoopReviewer(id, event)) {
+				if (!autoApprovePlan(id, event) && !autoDeclineQuestion(id, event) && !autoApproveLoopTool(id, event) && !autoDenyForLoopReviewer(id, event)) {
 					transition(id, SessionState.WAITING_INPUT);
 				}
 			}
@@ -1144,7 +1219,7 @@ public class SessionService {
 	 * or an approval prompt ({@link #transition}) — and the developer shows "reviewer needs you".
 	 */
 	static boolean startsHidden(SessionEntity entity) {
-		return entity.reviewOf() != null;
+		return entity.reviewOf() != null || entity.triage(); // a router is shown on the ticket board, not the dashboard
 	}
 
 	/**
@@ -1208,6 +1283,23 @@ public class SessionService {
 		ObjectNode payload = mapper.createObjectNode();
 		payload.set("queued", mapper.valueToTree(sessions.queued(id)));
 		record(id, "queue_updated", payload);
+	}
+
+	/** Sessions with a live sidecar right now (phase 29: auto mode keeps {@code reserveSlots} of the cap free for interactive work). */
+	public long liveSessionCount() {
+		return sessions.countByStates(List.copyOf(SessionState.LIVE));
+	}
+
+	public int maxSessions() {
+		return props.maxSessions();
+	}
+
+	/** Of these sessions, how many are still open and have no pull request yet (phase 29's in-flight cap on auto sessions). */
+	public long countOpenWithoutPr(java.util.Collection<UUID> ids) {
+		return ids.stream().map(sessions::find).flatMap(java.util.Optional::stream)
+				.filter(s -> s.state() != SessionState.CLOSED && s.state() != SessionState.CLOSING && s.state() != SessionState.FAILED
+						&& (s.prUrl() == null || s.prUrl().isBlank()))
+				.count();
 	}
 
 	/** True when no further user session may start right now (phase 27: the aggregate scheduler queues instead of failing). */
@@ -1275,7 +1367,7 @@ public class SessionService {
 	 */
 	public JsonNode lastSessionConfig() {
 		return sessions.findAll().stream()
-				.filter(s -> !"system".equals(s.kind()) && s.reviewOf() == null) // a loop's reviewer never seeds a quick session
+				.filter(s -> !"system".equals(s.kind()) && s.reviewOf() == null && !s.triage()) // a reviewer / router never seeds a quick session
 				.findFirst()
 				.<JsonNode>map(configFactory::configOverridesFrom)
 				.orElseGet(mapper::createObjectNode);

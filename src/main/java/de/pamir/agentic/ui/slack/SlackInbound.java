@@ -275,13 +275,43 @@ public class SlackInbound implements SlackEvent.Listener {
 		}
 		String user = payload.path("user").path("id").asText("");
 		String responseUrl = payload.path("response_url").asText("");
+		String messageTs = payload.path("message").path("ts").asText("");
 		for (JsonNode action : payload.path("actions")) {
 			try {
+				if (action.path("action_id").asText("").startsWith("auto_")) {
+					onTriageAction(user, responseUrl, action, messageTs);
+					continue;
+				}
 				onAction(user, channel, responseUrl, action);
 			} catch (RuntimeException e) {
 				log.warn("slack: action '{}' failed: {}", action.path("action_id").asText(""), e.getMessage());
 				ephemeral(responseUrl, ":warning: That did not work — " + e.getMessage());
 			}
+		}
+	}
+
+	private SlackTriageCards triageCards;
+
+	@Autowired(required = false)
+	void setTriageCards(SlackTriageCards cards) {
+		this.triageCards = cards;
+	}
+
+	/** A button on a triage verdict card (phase 29): allowlisted users only, answered privately; the card itself is rewritten as settled. */
+	private void onTriageAction(String user, String responseUrl, JsonNode action, String messageTs) {
+		if (triageCards == null) {
+			return;
+		}
+		if (!allowed(user)) {
+			log.warn("slack: ignoring a triage button click from non-allowlisted user {}", user);
+			return;
+		}
+		String ref = action.path("value").asText("");
+		try {
+			String done = triageCards.handle(user, action.path("action_id").asText(""), ref, messageTs);
+			ephemeral(responseUrl, ":white_check_mark: " + done + " — " + SlackBlocks.esc(ref));
+		} catch (RuntimeException e) {
+			ephemeral(responseUrl, ":warning: " + SlackBlocks.esc(e.getMessage() == null ? "that did not work" : e.getMessage()));
 		}
 	}
 

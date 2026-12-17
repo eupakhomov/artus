@@ -71,6 +71,11 @@ public class TicketImportService {
 	@Value("${artus.linear.branch-template:}")
 	private String branchTemplate = "";
 
+	/** The branch name {@code artus.linear.branch-template} gives for this Linear issue URL; empty with no template or no usable URL (phase 29). */
+	public java.util.Optional<String> templatedBranch(String issueUrl) {
+		return LinearBranchNames.fromUrl(issueUrl, branchTemplate);
+	}
+
 	void setBranchTemplate(String template) {
 		this.branchTemplate = template == null ? "" : template;
 	}

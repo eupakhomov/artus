@@ -334,7 +334,7 @@ approval round-trip. Full mapping tables and rationale:
   (`stage` `A` = the reviewer session — `verdict` `approve|changes_requested`; `B` = the PR bot, no verdict, `source: bot|ci`; a CI-only round
   is stored as stage `C` and announced by `ci_failure_delivered`), `review_held {stage, round}` / `review_released {stage, round, delivered}`
   (`review.pauseBeforeFix`), `review_pr_opened {url, opened}` (`opened:false` = an existing PR was adopted; `state` = `MERGED|CLOSED` when the
-  loop ended because of it), `bot_review_triggered {comment?}`, `ci_failure_delivered {round, sha}`, `ci_report_only {checks, sha}` (only vulnerability/compliance gates are red: reported to the agent, loop done) and `review_attention {reviewerId,
+  loop ended because of it), `bot_review_triggered {comment?, reason?}`, `bot_output_classified {round, state, findings}` (the bot's output matched no strict signal and the background lane read it), `ci_failure_delivered {round, sha}`, `ci_report_only {checks, sha}` (only vulnerability/compliance gates are red: reported to the agent, loop done) and `review_attention {reviewerId,
   reviewerName, state}` (the reviewer is `WAITING_INPUT`/`CRASHED`). Review rounds are `review_round` rows (V28), read through
   `GET /api/sessions/{id}/review` → `{state, config, rounds[{stage, round, state, sha, verdict, summary, answer, reviewerId, findings, heldFindings}]}`.
   Finding ids: `R<round>-<n>` (reviewer), `gh-<comment id>` / `review-<id>` / `comment-<id>` / `summary-<comment id>-<n>` (bot), `ci-<n>` (CI).
@@ -358,6 +358,9 @@ approval round-trip. Full mapping tables and rationale:
   the child's turn settles (several approval prompts within one turn are one note). Both render as
   transcript notes; the parent's model is not told. `report_result` also un-hides a hidden parent
   (`visibility_changed {hidden:false}`) — the report starts a turn there.
+  `triage_verdict {ticketRef, state, confidence, summary}` (phase 29) — journaled on the router session when `submit_triage` is accepted (`state` ∈ `ready|needs_info|rejected`);
+  `plan_auto_approved {tasks: [{key, servicePath, branch}]}` — an aggregate started by an auto-mode launch had its `plan_children` prompt answered by the backend (mode `auto`
+  only; the tool still validates the plan and returns its error to the aggregate if it is invalid).
   `code_intel_status {tool, status, nodes?, edges?, durationMs?, message?}` — emitted by
   `GraphifyService` on every transition of a `codeIntel: "graphify"` session's background
   graph build: `status` is `BUILDING|READY|FAILED`, `nodes`/`edges` are the last known
