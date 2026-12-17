@@ -699,7 +699,7 @@ effect on the next use with no backend restart.
   only in the session's worktree root — the nested repo's child git is refused) plus pinned `core.fsmonitor=false`,
   `diff.ignoreSubmodules=all`, `submodule.recurse=false`. Which cwd is guarded is looked up per call (Docker sessions not CLOSED;
   a failed lookup guards); an unbuildable guard refuses git there and refuses Docker creation. Consequence: a Docker session's
-  real submodules are not recursed into (and a push to a *local-path* remote fails). The container's repo git config is
+  real submodules are not recursed into (and a push to a *local-path* remote fails). **Every push Artus does** (`GitOpsService.push`: Git panel, `request_review`, Retry, PR opening) first fetches the branch on the host and rebases the unpushed local commits onto a remote that moved (a CI formatting commit, a human fix) — never forced; dirty worktree or branch not on the remote yet = plain push as before; a conflict aborts the rebase (worktree untouched) and fails with the files named. Agents are not told to `git pull` themselves: a Docker session has no remote or credentials. The container's repo git config is
   read-only, so the agent is told (`SessionConfigFactory.DOCKER_GIT_NOTE`): no remotes/upstreams/`git config`/submodule init,
   commit but never push — pushing happens outside (Git panel, or Artus for an aggregate task); a Docker session's
   `spawn_child_session` child is Docker too (never a host fallback); skills/agents are **copied** into the worktree instead of
