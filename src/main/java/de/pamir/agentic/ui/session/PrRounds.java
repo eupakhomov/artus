@@ -166,7 +166,9 @@ final class PrRounds {
 				loopState.set(dev, BOT_WAITING, timedOut.round() + 1, 0);
 				return "pushed the agent's new commit and waiting for the bot";
 			}
-			rounds.restart(timedOut.id(), Instant.now().minusSeconds(5));
+			// same head: keep the round's original window, so an answer the bot gave earlier for this commit (which an earlier
+			// reading did not recognise) still counts instead of being cut off by the retry
+			rounds.restart(timedOut.id(), timedOut.startedAt());
 			loopState.set(dev, BOT_WAITING, timedOut.round(), 0);
 			return "waiting for the bot again";
 		}

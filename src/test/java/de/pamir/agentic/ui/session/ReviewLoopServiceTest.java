@@ -972,7 +972,9 @@ class ReviewLoopServiceTest {
 		assertThat(rounds.rows.get(0).state()).isEqualTo("timeout");
 
 		head = "pr-head"; // nothing new committed: the same round is asked again
+		Instant window = rounds.rows.get(0).startedAt();
 		loop.retry(dev.id());
+		assertThat(rounds.rows.get(0).startedAt()).isEqualTo(window); // an earlier answer for this commit still counts
 		verify(gitOps).commentOnPr(any(), eq(PR), eq("/review"));
 		verify(gitOps, never()).push(any(), any());
 		assertThat(rounds.rows.get(0).state()).isEqualTo("waiting");
