@@ -135,6 +135,7 @@ final class PrRounds {
 				return null;
 			}
 			gitOps.push(Path.of(dev.worktreePath()), dev.branch());
+			head = work.requireCommitted(dev); // the push may have rebased onto newer remote commits
 			sessions.attachPr(dev.id(), dev.prUrl(), head);
 			pushedAt.put(dev.id(), Instant.now());
 			journal.record(dev.id(), "review_fixes_pushed", mapper.createObjectNode().put("sha", head));
@@ -195,6 +196,7 @@ final class PrRounds {
 			boolean nothingNew = head.equals(dev.prHeadSha());
 			if (!nothingNew) {
 				gitOps.push(worktree, dev.branch()); // a failure reaches the agent; the loop stays in bot_fixing, so it can simply retry
+				head = work.requireCommitted(dev); // the push may have rebased onto newer remote commits: HEAD is a new commit now
 			}
 			BotProfile profile = botProfile(dev);
 			boolean trigger;
